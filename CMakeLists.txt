@@ -94,6 +94,7 @@ if(NOT MSVC)
     else()
         target_compile_options(micant_freestanding_headers_verify PRIVATE
             -ffreestanding -fno-exceptions -fno-rtti
+            -D_MM_MALLOC_H_INCLUDED
             -Wall -Wextra -Werror
             -Wno-unused-parameter -Wno-missing-field-initializers
         )
@@ -151,8 +152,8 @@ if(NOT MSVC)
     if(WIN32)
         target_compile_definitions(micant_sys_samples_compile_verify PRIVATE _HAS_EXCEPTIONS=0)
     else()
-        # Allow PE32+ __declspec(dllimport) declarations to compile cleanly under Linux ELF compilers
-        target_compile_options(micant_sys_samples_compile_verify PRIVATE "-D__declspec(x)=")
+        # Allow PE32+ __declspec(dllimport) & freestanding GCC SSE2 (<emmintrin.h> skips hosted mm_malloc.h)
+        target_compile_options(micant_sys_samples_compile_verify PRIVATE "-D__declspec(x)=" -D_MM_MALLOC_H_INCLUDED)
     endif()
 else()
     target_compile_options(micant_sys_samples_compile_verify PRIVATE /W4 /WX)
