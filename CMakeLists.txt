@@ -105,7 +105,33 @@ else()
     target_compile_options(micant_freestanding_headers_verify PRIVATE /W4 /WX /wd4201 /wd4100)
 endif()
 
-# 5. Freestanding .sys Sample Driver Compilation Verification (all 6 DDK samples, 0 warnings / 0 errors)
+# 4b. xHCI Bare-Metal Driver (-fno-exceptions -fno-rtti -Werror across all compilers)
+add_library(micant_xhci_noexcept_verify OBJECT tests/test_xhci_noexcept_verify.cpp)
+target_include_directories(micant_xhci_noexcept_verify PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+if(NOT MSVC)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        target_compile_options(micant_xhci_noexcept_verify PRIVATE
+            -ffreestanding -fno-exceptions -fno-rtti
+            -Wall -Wextra -Wpedantic -Werror
+            -Wno-unused-parameter -Wno-missing-field-initializers
+            -Wno-gnu-anonymous-struct -Wno-nested-anon-types
+            -Wno-language-extension-token
+        )
+    else()
+        target_compile_options(micant_xhci_noexcept_verify PRIVATE
+            -fno-exceptions -fno-rtti
+            -Wall -Wextra -Werror
+            -Wno-unused-parameter -Wno-missing-field-initializers
+        )
+    endif()
+    if(WIN32)
+        target_compile_definitions(micant_xhci_noexcept_verify PRIVATE _HAS_EXCEPTIONS=0)
+    endif()
+else()
+    target_compile_options(micant_xhci_noexcept_verify PRIVATE /W4 /WX /wd4201 /wd4100)
+endif()
+
+# 5. Freestanding .sys Sample Driver Compilation Verification (all 7 DDK samples, 0 warnings / 0 errors)
 set(MICANT_SYS_SAMPLE_SOURCES
     ddk/samples/driver_template.cpp
     ddk/samples/null_driver.cpp
@@ -113,6 +139,7 @@ set(MICANT_SYS_SAMPLE_SOURCES
     ddk/samples/micadiag_driver.cpp
     ddk/samples/crypto_driver.cpp
     ddk/samples/prismx_driver.cpp
+    ddk/samples/ext4fs_driver.cpp
 )
 add_library(micant_sys_samples_compile_verify OBJECT ${MICANT_SYS_SAMPLE_SOURCES})
 target_include_directories(micant_sys_samples_compile_verify PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -154,6 +181,7 @@ if(Python3_FOUND)
                 "${MICANT_SYS_OUT_DIR}/micadiag.sys"
                 "${MICANT_SYS_OUT_DIR}/micacrypto.sys"
                 "${MICANT_SYS_OUT_DIR}/prismx.sys"
+                "${MICANT_SYS_OUT_DIR}/ext4fs.sys"
             )
             add_custom_command(
                 OUTPUT ${MICANT_SYS_OUTPUTS}
@@ -166,7 +194,7 @@ if(Python3_FOUND)
                     ${CMAKE_CURRENT_SOURCE_DIR}/include/micant/shared/prismx_rt.hpp
                     ${CMAKE_CURRENT_SOURCE_DIR}/scripts/build_sys_samples.py
                     ${MICANT_SYS_SAMPLE_SOURCES}
-                COMMENT "Linking 6 freestanding PE32+ IMAGE_SUBSYSTEM_NATIVE .sys drivers with ntoskrnl.exe IAT"
+                COMMENT "Linking 7 freestanding PE32+ IMAGE_SUBSYSTEM_NATIVE .sys drivers with ntoskrnl.exe IAT"
                 VERBATIM
             )
             add_custom_target(micant_pe_sys_drivers ALL DEPENDS ${MICANT_SYS_OUTPUTS})

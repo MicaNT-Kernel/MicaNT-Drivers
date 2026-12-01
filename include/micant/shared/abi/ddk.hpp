@@ -25,8 +25,11 @@ inline constexpr uint32_t MICA_FILE_DEVICE_UNKNOWN = 0x00000022u;
 
 inline constexpr uint32_t MICA_IOCTL_BEEP_SET      = 0x00010000u;
 inline constexpr uint32_t MICA_IOCTL_DIAG_PING     = 0x00220004u;
-inline constexpr uint32_t MICA_IOCTL_CRYPTO_HASH   = 0x00220008u;
+inline constexpr uint32_t MICA_IOCTL_CRYPTO_HASH     = 0x00220008u;
 inline constexpr uint32_t MICA_IOCTL_PRISMX_RENDER3D = 0x0022000Cu;
+inline constexpr uint32_t MICA_IOCTL_EXT4_STAT       = 0x00220010u;
+inline constexpr uint32_t MICA_IOCTL_EXT4_LIST       = 0x00220014u;
+inline constexpr uint32_t MICA_IOCTL_EXT4_READ       = 0x00220018u;
 
 inline constexpr uint32_t MICA_SYSINFO_MODULE_CLASS = 11u; // SystemModuleInformation
 
@@ -139,6 +142,27 @@ struct MicaPrismXRenderReply {
     uint64_t timestampTsc;
 };
 
+struct MicaExt4StatReply {
+    uint32_t magic;
+    uint32_t blockSize;
+    uint32_t blocksCount;
+    uint32_t inodesCount;
+    uint32_t crc32cValid;
+    uint32_t dirEntryCount;
+    uint32_t diskId;
+    uint32_t reserved;
+    uint64_t diskSectors;
+    char     volumeName[24];
+};
+
+struct MicaExt4ReadReply {
+    uint32_t fileSize;
+    uint32_t bytesReturned;
+    uint32_t crc32;
+    uint32_t inodeNum;
+    char     data[384];
+};
+
 struct MicaSystemModuleSnapshot {
     uint32_t              moduleCount;
     uint32_t              smepCoresMask;
@@ -161,6 +185,8 @@ static_assert(sizeof(MicaLoadedModuleEntry) == 136, "MicaLoadedModuleEntry ABI m
 static_assert(sizeof(MicaDeviceIoControlReq) == 80, "MicaDeviceIoControlReq ABI mismatch");
 static_assert(sizeof(MicaCryptoHashReply) == 24, "MicaCryptoHashReply ABI mismatch");
 static_assert(sizeof(MicaPrismXRenderReply) == 32, "MicaPrismXRenderReply ABI mismatch");
+static_assert(sizeof(MicaExt4StatReply) == 64, "MicaExt4StatReply ABI mismatch");
+static_assert(sizeof(MicaExt4ReadReply) == 400, "MicaExt4ReadReply ABI mismatch");
 static_assert(sizeof(MicaSystemModuleSnapshot) == 48 + 16 * 136, "MicaSystemModuleSnapshot ABI mismatch");
 
 } // namespace micant::abi

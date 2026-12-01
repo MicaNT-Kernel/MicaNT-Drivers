@@ -31,14 +31,14 @@ Every driver adheres strictly to:
 
 | Subsystem | Canonical Header / Artifact | Architecture & Capabilities |
 | :--- | :--- | :--- |
-| **Canonical PE32+ `.sys` DDK ABI** | [`include/micant/shared/abi/ddk.hpp`](include/micant/shared/abi/ddk.hpp) & [`ddk/ntoskrnl.def`](ddk/ntoskrnl.def) | Zero-STL `MicaDriverObject`, `MicaDeviceObject`, `MicaIrp`, IOCTLs, `MicaSystemModuleSnapshot`, 7-export `ntoskrnl.exe` IAT |
+| **Canonical PE32+ `.sys` DDK ABI** | [`include/micant/shared/abi/ddk.hpp`](include/micant/shared/abi/ddk.hpp) & [`ddk/ntoskrnl.def`](ddk/ntoskrnl.def) | Zero-STL `MicaDriverObject`, `MicaDeviceObject`, `MicaIrp`, IOCTLs, `MicaSystemModuleSnapshot`, 9-export `ntoskrnl.exe` IAT |
 | **NVMe 1.4 PCIe MSI-X DMA** | [`include/micant/km/drivers/storage/nvme_baremetal.hpp`](include/micant/km/drivers/storage/nvme_baremetal.hpp) | PCIe Class `01:08:02` scan, 64-entry ASQ/ACQ, PRP1/PRP2 DMA, PCIe MSI-X IRQ `0x42` |
-| **Intel AHCI 1.3.1 SATA DMA** | [`include/micant/km/drivers/storage/ahci_baremetal.hpp`](include/micant/km/drivers/storage/ahci_baremetal.hpp) | BAR5 ABAR MMIO, 48-bit LBA `READ_DMA_EXT`/`WRITE_DMA_EXT`, PRDT multi-sector DMA |
+| **Intel AHCI 1.3.1 SATA DMA** | [`include/micant/km/drivers/storage/ahci_baremetal.hpp`](include/micant/km/drivers/storage/ahci_baremetal.hpp) | BAR5 ABAR MMIO, IRQ-safe SMP spinlock, 48-bit LBA `READ_DMA_EXT`/`WRITE_DMA_EXT`, PRDT multi-sector DMA |
 | **Intel PRO/1000 e1000 + TCP/IP** | [`include/micant/km/drivers/net/e1000_baremetal.hpp`](include/micant/km/drivers/net/e1000_baremetal.hpp) | 32-entry RX/TX DMA rings, ARP, IPv4, ICMP, UDP/DHCP/DNS, RFC 793 client & server TCP |
 | **Intel xHCI USB 3.0 + HID** | [`include/micant/km/drivers/usb/xhci_baremetal.hpp`](include/micant/km/drivers/usb/xhci_baremetal.hpp) | USBLEGSUP handoff, DCBAA, Command/Event TRB rings, HID keyboard polling |
 | **Intel ICH AC'97 DMA Audio** | [`include/micant/km/drivers/audio/ac97_baremetal.hpp`](include/micant/km/drivers/audio/ac97_baremetal.hpp) | BAR0 NAMBAR / BAR1 NABMBAR, 32-entry BDL, 48 kHz 16-bit stereo PCM DMA |
 | **On-Disk NTFS 3.1 Driver** | [`include/micant/km/drivers/fs/ntfs_baremetal.hpp`](include/micant/km/drivers/fs/ntfs_baremetal.hpp) | GPT/MBR, NTFS BPB, USA fixup, MFT runlists, `$INDEX_ROOT`/`INDX`, chunked non-resident reads |
-| **PE32+ `.sys` Sample Drivers** | [`ddk/samples/`](ddk/README.md) | `driver_template.sys`, `null.sys`, `beep.sys`, `micadiag.sys`, `micacrypto.sys`, `prismx.sys` |
+| **PE32+ `.sys` Sample Drivers** | [`ddk/samples/`](ddk/README.md) | `driver_template.sys`, `null.sys`, `beep.sys`, `micadiag.sys`, `micacrypto.sys`, `prismx.sys`, `ext4fs.sys` |
 
 ---
 

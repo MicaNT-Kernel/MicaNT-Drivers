@@ -22,16 +22,28 @@
 #include "micant/km/drivers/storage/nvme_baremetal.hpp"
 #include "micant/km/drivers/storage/ahci_baremetal.hpp"
 #include "micant/km/drivers/net/e1000_baremetal.hpp"
-#include "micant/km/drivers/usb/xhci_baremetal.hpp"
 #include "micant/km/drivers/audio/ac97_baremetal.hpp"
 #include "micant/km/drivers/fs/ntfs_baremetal.hpp"
 
-// Canonical Milestone 21 PE32+ .sys DDK ABI invariants
+// Note: xhci_baremetal.hpp transitively includes hal/boot.hpp (<string>/<vector>),
+// which libstdc++ disables when _GLIBCXX_HOSTED == 0 (-ffreestanding). It is
+// verified under -ffreestanding on Clang/Windows here, and under -fno-exceptions
+// -fno-rtti on all compilers (including GCC) via test_xhci_noexcept_verify.cpp.
+#if !defined(__GLIBCXX__) || (defined(_GLIBCXX_HOSTED) && _GLIBCXX_HOSTED)
+#define MICANT_VERIFY_XHCI_FREESTANDING 1
+#include "micant/km/drivers/usb/xhci_baremetal.hpp"
+#else
+#define MICANT_VERIFY_XHCI_FREESTANDING 0
+#endif
+
+// Canonical Milestone 21/22 PE32+ .sys DDK ABI invariants
 static_assert(sizeof(micant::abi::MicaLoadedModuleEntry) == 136);
 static_assert(sizeof(micant::abi::MicaDeviceIoControlReq) == 80);
 static_assert(sizeof(micant::abi::MicaCryptoHashReply) == 24);
 static_assert(sizeof(micant::abi::MicaDiagPingReply) == 24);
 static_assert(sizeof(micant::abi::MicaPrismXRenderReply) == 32);
+static_assert(sizeof(micant::abi::MicaExt4StatReply) == 64);
+static_assert(sizeof(micant::abi::MicaExt4ReadReply) == 400);
 static_assert(sizeof(micant::abi::MicaSystemModuleSnapshot) == 48 + 16 * 136);
 
 // Hardened Milestone 21 Bare-Metal Hardware Structure invariants
@@ -51,8 +63,10 @@ static_assert(sizeof(micant::km::e1000_baremetal::TcpHdr) == 20, "TCP header mus
 static_assert(sizeof(micant::km::e1000_baremetal::UdpHdr) == 8, "UDP header must be 8 bytes");
 static_assert(sizeof(micant::km::e1000_baremetal::DnsHdr) == 12, "DNS header must be 12 bytes");
 
+#if MICANT_VERIFY_XHCI_FREESTANDING
 static_assert(sizeof(micant::km::xhci_baremetal::XhciTrb) == 16, "xHCI TRB must be 16 bytes");
 static_assert(sizeof(micant::km::xhci_baremetal::XhciErstEntry) == 16, "xHCI ERST Entry must be 16 bytes");
+#endif
 
 static_assert(sizeof(micant::km::ac97_baremetal::Ac97BdlEntry) == 8, "AC'97 BDL entry must be 8 bytes");
 

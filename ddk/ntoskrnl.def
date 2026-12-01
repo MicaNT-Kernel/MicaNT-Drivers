@@ -7,3 +7,5 @@ EXPORTS
     ExFreePool
     KeQuerySystemTime
     MmGetPhysicalAddress
+    IoReadDiskSectors
+    IoGetDiskGeometry

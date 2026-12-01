@@ -201,9 +201,37 @@ private:
     uint64_t m_port1TotalSectors{0};
     uint64_t m_micaSysLbaOffset{2099200}; // LBA of sdb2 (MICA_SYS 128 GB FAT32)
     uint64_t m_micaDataLbaOffset{270534656}; // LBA of sdb3 (MICA_DATA 1.7 TB FAT32)
+    uint64_t m_ioReadCmds{0};
+    uint64_t m_ioWriteCmds{0};
+    uint64_t m_sectorsRead{0};
+    volatile uint32_t m_lock{0};
     char     m_diskModel[41]{};
 
-    bool probeAhciDevice(uint8_t bus, uint8_t dev, uint8_t func) noexcept {
+    uint64_t lockIrqSave() noexcept {
+        uint64_t flags = 0;
+#if defined(__x86_64__) && (!defined(__STDC_HOSTED__) || __STDC_HOSTED__ == 0)
+        __asm__ __volatile__("pushfq; popq %0; cli" : "=r"(flags) :: "memory");
+#endif
+        while (__atomic_exchange_n(&m_lock, 1u, __ATOMIC_ACQUIRE) != 0u) {
+#if defined(__x86_64__)
+            __asm__ __volatile__("pause" ::: "memory");
+#endif
+        }
+        return flags;
+    }
+
+    void unlockIrqRestore(uint64_t flags) noexcept {
+        __atomic_store_n(&m_lock, 0u, __ATOMIC_RELEASE);
+#if defined(__x86_64__) && (!defined(__STDC_HOSTED__) || __STDC_HOSTED__ == 0)
+        if (flags & 0x200ULL) __asm__ __volatile__("sti" ::: "memory");
+#else
+        (void)flags;
+#endif
+    }
+
+    using MapMmioFn = uint64_t(*)(uint64_t physAddr, size_t sizeBytes) noexcept;
+
+    bool probeAhciDevice(uint8_t bus, uint8_t dev, uint8_t func, MapMmioFn mapMmioFn = nullptr) noexcept {
         uint32_t vendorDev = pciRead32(bus, dev, func, 0x00);
         uint16_t vendorId = static_cast<uint16_t>(vendorDev & 0xFFFF);
         if (vendorId == 0xFFFF || vendorId == 0x0000) {
@@ -236,7 +264,8 @@ private:
         m_vendorId = vendorId;
         m_deviceId = deviceId;
         m_abarPhys = abar;
-        m_abar = reinterpret_cast<volatile uint32_t*>(static_cast<uintptr_t>(m_abarPhys));
+        uint64_t highMmio = mapMmioFn ? mapMmioFn(abar, 8192) : 0;
+        m_abar = reinterpret_cast<volatile uint32_t*>(static_cast<uintptr_t>(highMmio ? highMmio : abar));
         return true;
     }
 
@@ -256,18 +285,20 @@ public:
     [[nodiscard]] uint16_t getDeviceId() const noexcept { return m_deviceId; }
     [[nodiscard]] uint32_t getAbarPhysical() const noexcept { return m_abarPhys; }
     [[nodiscard]] uint64_t getPort1TotalSectors() const noexcept { return m_port1TotalSectors; }
+    [[nodiscard]] uint64_t getIoReadCommands() const noexcept { return m_ioReadCmds; }
+    [[nodiscard]] uint64_t getSectorsRead() const noexcept { return m_sectorsRead; }
     [[nodiscard]] const char* getDiskModel() const noexcept { return m_diskModel; }
 
     /**
      * @brief Discover any PCI SATA AHCI 1.0+ Controller (Intel C236, ICH9, Q35, AMD, etc.)
      *        and initialize the active SATA storage port.
      */
-    bool initialize() noexcept {
+    bool initialize(MapMmioFn mapMmioFn = nullptr) noexcept {
         m_initialized = false;
         m_port1Online = false;
 
         // 1. Check Supermicro Intel C236 canonical location first (00:17.0), then scan full PCI Bus 0
-        bool found = probeAhciDevice(0, 0x17, 0);
+        bool found = probeAhciDevice(0, 0x17, 0, mapMmioFn);
         if (!found) {
             for (uint8_t dev = 0; dev < 32 && !found; ++dev) {
                 uint32_t vd0 = pciRead32(0, dev, 0, 0x00);
@@ -275,7 +306,7 @@ public:
                 uint32_t hdr = pciRead32(0, dev, 0, 0x0C);
                 uint8_t maxFunc = ((hdr >> 16) & 0x80) ? 8 : 1;
                 for (uint8_t func = 0; func < maxFunc; ++func) {
-                    if (probeAhciDevice(0, dev, func)) {
+                    if (probeAhciDevice(0, dev, func, mapMmioFn)) {
                         found = true;
                         break;
                     }
@@ -341,8 +372,9 @@ private:
     }
 
     bool startPort(volatile uint32_t* pRegs) noexcept {
-        // Wait until CR is clear before starting
-        while (pRegs[PORT_REG_CMD / 4] & PORT_CMD_CR) {
+        // Bounded wait until CR is clear before starting
+        for (int i = 0; i < 100000; ++i) {
+            if ((pRegs[PORT_REG_CMD / 4] & PORT_CMD_CR) == 0) break;
 #if defined(__x86_64__)
             __asm__ __volatile__("pause");
 #endif
@@ -487,6 +519,7 @@ public:
             return false;
         }
 
+        uint64_t irqFlags = lockIrqSave();
         volatile uint32_t* pRegs = getPortRegs(m_activePort);
         auto* cmdHeaders = reinterpret_cast<AhciCommandHeader*>(s_ahciCmdListMem);
 
@@ -541,15 +574,20 @@ public:
         }
 
         if (pRegs[PORT_REG_CI / 4] & 1) {
+            unlockIrqRestore(irqFlags);
             return false; // Timeout
         }
 
         uint32_t tfd = pRegs[PORT_REG_TFD / 4];
         if (tfd & (1 | 0x20)) { // Error (bit 0) or Drive Fault (bit 5)
+            unlockIrqRestore(irqFlags);
             return false;
         }
 
         std::memcpy(dest, s_ahciDmaBuffer, static_cast<size_t>(sectorCount) * 512);
+        ++m_ioReadCmds;
+        m_sectorsRead += sectorCount;
+        unlockIrqRestore(irqFlags);
         return true;
     }
 
@@ -561,6 +599,7 @@ public:
             return false;
         }
 
+        uint64_t irqFlags = lockIrqSave();
         volatile uint32_t* pRegs = getPortRegs(m_activePort);
         auto* cmdHeaders = reinterpret_cast<AhciCommandHeader*>(s_ahciCmdListMem);
 
@@ -615,11 +654,15 @@ public:
         }
 
         if (pRegs[PORT_REG_CI / 4] & 1) {
+            unlockIrqRestore(irqFlags);
             return false;
         }
 
         uint32_t tfd = pRegs[PORT_REG_TFD / 4];
-        return (tfd & (1 | 0x20)) == 0;
+        bool ok = (tfd & (1 | 0x20)) == 0;
+        if (ok) ++m_ioWriteCmds;
+        unlockIrqRestore(irqFlags);
+        return ok;
     }
 
     /**

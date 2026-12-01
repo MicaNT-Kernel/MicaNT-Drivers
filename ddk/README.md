@@ -9,7 +9,7 @@ Canonical Milestone 21 Driver Development Kit synchronized with `MicaNT` (`inclu
   - Canonical `MicaDriverObject`, `MicaDeviceObject`, `MicaIrp`, `MicaIoStackLocation`, `MicaIoStatusBlock`
   - IOCTL contract: `MICA_IOCTL_BEEP_SET`, `MICA_IOCTL_DIAG_PING`, `MICA_IOCTL_CRYPTO_HASH`, `MICA_IOCTL_PRISMX_RENDER3D`
   - Live `MicaSystemModuleSnapshot` telemetry (SMEP/SMAP masks, W^X pages, NVMe MSI-X IRQ vector/counters, runtime driver unload PFN reclamation & TLB shootdowns)
-- **Kernel Export Table:** [`ddk/ntoskrnl.def`](ntoskrnl.def)
+- **Kernel Export Table:** [`ddk/ntoskrnl.def`](ntoskrnl.def) (9 canonical Ring-0 exports)
   - `DbgPrint`
   - `IoCreateDevice`
   - `IoCompleteRequest`
@@ -17,6 +17,8 @@ Canonical Milestone 21 Driver Development Kit synchronized with `MicaNT` (`inclu
   - `ExFreePool`
   - `KeQuerySystemTime`
   - `MmGetPhysicalAddress`
+  - `IoReadDiskSectors`
+  - `IoGetDiskGeometry`
 
 ## 2. Freestanding PE32+ `.sys` Sample Drivers
 
@@ -25,9 +27,10 @@ Canonical Milestone 21 Driver Development Kit synchronized with `MicaNT` (`inclu
 | [`samples/driver_template.cpp`](samples/driver_template.cpp) | `driver_template.sys` | Standalone | Minimal `DriverEntry` template returning `STATUS_SUCCESS` |
 | [`samples/null_driver.cpp`](samples/null_driver.cpp) | `null.sys` | Yes | Registers `\Device\Null`, handles `CREATE`/`CLOSE`/`READ`/`WRITE` |
 | [`samples/beep_driver.cpp`](samples/beep_driver.cpp) | `beep.sys` | Yes | Registers `\Device\Beep`, handles `MICA_IOCTL_BEEP_SET` |
-| [`samples/micadiag_driver.cpp`](samples/micadiag_driver.cpp) | `micadiag.sys` | Yes (7/7 exports) | Registers `\Device\MicaDiag`, exercises full `ntoskrnl.exe` IAT |
+| [`samples/micadiag_driver.cpp`](samples/micadiag_driver.cpp) | `micadiag.sys` | Yes | Registers `\Device\MicaDiag`, exercises core `ntoskrnl.exe` IAT |
 | [`samples/crypto_driver.cpp`](samples/crypto_driver.cpp) | `micacrypto.sys` | Yes + Unload | Runtime-loadable FNV-1a64 + CRC32 digest driver (`NtLoadDriver`/`NtUnloadDriver`) |
 | [`samples/prismx_driver.cpp`](samples/prismx_driver.cpp) | `prismx.sys` | Yes + Unload | Freestanding Ring-0 PrismX 3D Blinn-Phong Z-buffered rasterizer (`prismx_rt.hpp`) |
+| [`samples/ext4fs_driver.cpp`](samples/ext4fs_driver.cpp) | `ext4fs.sys` | Yes + Unload | Runtime-loadable Ring-0 Ext4 filesystem driver (`\Device\Ext4Vol`, CRC32C superblock & extent trees) |
 
 ## 3. Hardened Milestone 21 Bare-Metal Kernel Drivers
 

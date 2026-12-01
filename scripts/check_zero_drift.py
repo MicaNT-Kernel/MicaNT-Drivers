@@ -34,6 +34,7 @@ REQUIRED_CANONICAL_FILES = [
     "ddk/samples/micadiag_driver.cpp",
     "ddk/samples/crypto_driver.cpp",
     "ddk/samples/prismx_driver.cpp",
+    "ddk/samples/ext4fs_driver.cpp",
 ]
 
 DDK_UPSTREAM_MAP = {
@@ -44,6 +45,7 @@ DDK_UPSTREAM_MAP = {
     "ddk/samples/micadiag_driver.cpp": "tools/drivers/micadiag_driver.cpp",
     "ddk/samples/crypto_driver.cpp": "tools/drivers/crypto_driver.cpp",
     "ddk/samples/prismx_driver.cpp": "tools/drivers/prismx_driver.cpp",
+    "ddk/samples/ext4fs_driver.cpp": "tools/drivers/ext4fs_driver.cpp",
 }
 
 

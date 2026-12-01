@@ -126,6 +126,7 @@ def main() -> int:
         ("micadiag.sys", True),
         ("micacrypto.sys", True),
         ("prismx.sys", True),
+        ("ext4fs.sys", True),
     ]
 
     all_errors: list[str] = []

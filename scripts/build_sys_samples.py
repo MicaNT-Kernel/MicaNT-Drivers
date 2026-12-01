@@ -32,6 +32,7 @@ SAMPLES = [
     ("micadiag_driver.cpp", "micadiag.sys",        True,  False),
     ("crypto_driver.cpp",   "micacrypto.sys",      True,  False),
     ("prismx_driver.cpp",   "prismx.sys",          True,  True),
+    ("ext4fs_driver.cpp",   "ext4fs.sys",          True,  False),
 ]
 
 
@@ -219,6 +220,44 @@ def build_msvc_lld(
         print(f"[PE32+ .sys] Built {out_name} ({out_path.stat().st_size:,} bytes) [msvc-lld]")
 
 
+def build_mingw_gcc(mingw_gxx: str, dlltool: str, repo_root: Path, out_dir: Path) -> None:
+    include_dir = repo_root / "include"
+    ntos_def = repo_root / "ddk" / "ntoskrnl.def"
+    implib = out_dir / "libntoskrnl.a"
+
+    run_checked(
+        [dlltool, "-m", "i386:x86-64", "-d", str(ntos_def), "-l", str(implib)],
+        "dlltool libntoskrnl.a",
+    )
+
+    for src_name, out_name, link_ntos, _ in SAMPLES:
+        src_path = repo_root / "ddk" / "samples" / src_name
+        out_path = out_dir / out_name
+        cmd = [
+            mingw_gxx,
+            "-std=c++23",
+            "-ffreestanding",
+            "-fno-exceptions",
+            "-fno-rtti",
+            "-fno-stack-protector",
+            "-mno-red-zone",
+            "-mno-stack-arg-probe",
+            "-nostdlib",
+            "-Wall", "-Wextra", "-Wpedantic", "-Werror",
+            "-Wl,-e,DriverEntry",
+            "-Wl,--subsystem,native",
+            "-Wl,--dynamicbase",
+            "-O2",
+            f"-I{include_dir}",
+            str(src_path),
+        ]
+        if link_ntos:
+            cmd.append(str(implib))
+        cmd.extend(["-o", str(out_path)])
+        run_checked(cmd, out_name)
+        print(f"[PE32+ .sys] Built {out_name} ({out_path.stat().st_size:,} bytes) [mingw-gcc]")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Build freestanding PE32+ .sys sample drivers")
     parser.add_argument("--out-dir", type=Path, required=True)
@@ -229,25 +268,29 @@ def main() -> int:
     args.out_dir.mkdir(parents=True, exist_ok=True)
 
     clangxx = args.clangxx or find_tool(["clang++", "clang++-19", "clang++-18", "clang++-17"])
-    if not clangxx:
-        print("[ERROR] clang++ not found for PE32+ .sys linking", file=sys.stderr)
-        return 1
-
-    hint_dir = Path(clangxx).resolve().parent
-    dlltool = find_tool(["llvm-dlltool", "llvm-dlltool-19", "llvm-dlltool-18", "llvm-dlltool-17"], hint_dir)
+    hint_dir = Path(clangxx).resolve().parent if clangxx else None
+    dlltool = find_tool(
+        ["llvm-dlltool", "llvm-dlltool-19", "llvm-dlltool-18", "llvm-dlltool-17", "x86_64-w64-mingw32-dlltool"],
+        hint_dir,
+    )
     lld_link = find_tool(["lld-link", "lld-link-19", "lld-link-18", "lld-link-17"], hint_dir)
     lib_exe = find_tool(["lib"]) if os.name == "nt" else None
+    mingw_gxx = find_tool(["x86_64-w64-mingw32-g++"])
 
-    if dlltool and probe_mingw_mode(clangxx, repo_root / "include"):
+    if clangxx and dlltool and probe_mingw_mode(clangxx, repo_root / "include"):
         build_mingw(clangxx, dlltool, repo_root, args.out_dir)
         return 0
 
-    if lld_link and (dlltool or lib_exe):
+    if mingw_gxx and dlltool:
+        build_mingw_gcc(mingw_gxx, dlltool, repo_root, args.out_dir)
+        return 0
+
+    if clangxx and lld_link and (dlltool or lib_exe):
         build_msvc_lld(clangxx, lld_link, dlltool, lib_exe, repo_root, args.out_dir)
         return 0
 
     print(
-        f"[ERROR] Unable to link PE32+ .sys drivers (clang++={clangxx}, dlltool={dlltool}, lld-link={lld_link})",
+        f"[ERROR] Unable to link PE32+ .sys drivers (clang++={clangxx}, mingw_gxx={mingw_gxx}, dlltool={dlltool}, lld-link={lld_link})",
         file=sys.stderr,
     )
     return 1
