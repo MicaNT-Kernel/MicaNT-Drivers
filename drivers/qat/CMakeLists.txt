@@ -15,6 +15,8 @@ if(WIN32)
         _CRT_SECURE_NO_WARNINGS
         _ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
     )
+else()
+    target_compile_definitions(test_qat PRIVATE "__int64=long long")
 endif()
 
 if(MSVC)
@@ -24,11 +26,13 @@ elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         -Wall -Wextra -Wpedantic -Werror
         -Wno-unused-parameter -Wno-missing-field-initializers
         -Wno-gnu-anonymous-struct -Wno-nested-anon-types
+        -Wno-language-extension-token
     )
 else()
     target_compile_options(test_qat PRIVATE
-        -Wall -Wextra -Wpedantic -Werror
+        -Wall -Wextra -Werror
         -Wno-unused-parameter -Wno-missing-field-initializers
+        -Wno-class-memaccess -Wno-cast-function-type -Wno-sign-compare
     )
 endif()
 

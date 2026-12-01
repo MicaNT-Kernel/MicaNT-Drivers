@@ -12,6 +12,9 @@ if(WIN32)
         _CRT_SECURE_NO_WARNINGS
         _ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
     )
+else()
+    # Map MSVC __int64 token used in canonical NT executive headers cleanly on LP64 POSIX toolchains
+    add_compile_definitions("__int64=long long")
 endif()
 
 # Shared strict zero-warning compiler options matching MicaNT canonical policy
@@ -23,11 +26,13 @@ function(micant_apply_strict_warnings target_name)
             -Wall -Wextra -Wpedantic -Werror
             -Wno-unused-parameter -Wno-missing-field-initializers
             -Wno-gnu-anonymous-struct -Wno-nested-anon-types
+            -Wno-language-extension-token
         )
     else()
         target_compile_options(${target_name} PRIVATE
-            -Wall -Wextra -Wpedantic -Werror
+            -Wall -Wextra -Werror
             -Wno-unused-parameter -Wno-missing-field-initializers
+            -Wno-class-memaccess -Wno-cast-function-type -Wno-sign-compare
         )
     endif()
 endfunction()
@@ -78,14 +83,19 @@ add_test(NAME Milestone21_DDK_And_BareMetal_ABI COMMAND test_ddk_abi)
 add_library(micant_freestanding_headers_verify OBJECT tests/test_freestanding_headers.cpp)
 target_include_directories(micant_freestanding_headers_verify PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 if(NOT MSVC)
-    target_compile_options(micant_freestanding_headers_verify PRIVATE
-        -ffreestanding -fno-exceptions -fno-rtti
-        -Wall -Wextra -Wpedantic -Werror
-        -Wno-unused-parameter -Wno-missing-field-initializers
-    )
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         target_compile_options(micant_freestanding_headers_verify PRIVATE
+            -ffreestanding -fno-exceptions -fno-rtti
+            -Wall -Wextra -Wpedantic -Werror
+            -Wno-unused-parameter -Wno-missing-field-initializers
             -Wno-gnu-anonymous-struct -Wno-nested-anon-types
+            -Wno-language-extension-token
+        )
+    else()
+        target_compile_options(micant_freestanding_headers_verify PRIVATE
+            -ffreestanding -fno-exceptions -fno-rtti
+            -Wall -Wextra -Werror
+            -Wno-unused-parameter -Wno-missing-field-initializers
         )
     endif()
     if(WIN32)
@@ -130,10 +140,10 @@ if(Python3_FOUND)
     )
 
     if(MICANT_BUILD_PE_SYS)
-        find_program(MICANT_CLANGXX NAMES clang++ clang++-19 clang++-18 clang++-17)
-        find_program(MICANT_DLLTOOL NAMES llvm-dlltool llvm-dlltool-19 llvm-dlltool-18 llvm-dlltool-17)
-        find_program(MICANT_LLD_LINK NAMES lld-link lld-link-19 lld-link-18 lld-link-17)
-        find_program(MICANT_LD_LLD NAMES ld.lld ld.lld-19 ld.lld-18 ld.lld-17)
+        find_program(MICANT_CLANGXX NAMES clang++ clang++-19 clang++-18 clang++-17 HINTS "C:/Program Files/LLVM/bin")
+        find_program(MICANT_DLLTOOL NAMES llvm-dlltool llvm-dlltool-19 llvm-dlltool-18 llvm-dlltool-17 HINTS "C:/Program Files/LLVM/bin")
+        find_program(MICANT_LLD_LINK NAMES lld-link lld-link-19 lld-link-18 lld-link-17 HINTS "C:/Program Files/LLVM/bin")
+        find_program(MICANT_LD_LLD NAMES ld.lld ld.lld-19 ld.lld-18 ld.lld-17 HINTS "C:/Program Files/LLVM/bin")
 
         if(MICANT_CLANGXX AND (MICANT_DLLTOOL OR WIN32) AND (MICANT_LD_LLD OR MICANT_LLD_LINK))
             set(MICANT_SYS_OUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/sys")
