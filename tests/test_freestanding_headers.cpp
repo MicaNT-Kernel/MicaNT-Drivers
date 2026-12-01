@@ -44,7 +44,11 @@ static_assert(sizeof(micant::abi::MicaDiagPingReply) == 24);
 static_assert(sizeof(micant::abi::MicaPrismXRenderReply) == 32);
 static_assert(sizeof(micant::abi::MicaExt4StatReply) == 64);
 static_assert(sizeof(micant::abi::MicaExt4ReadReply) == 400);
-static_assert(sizeof(micant::abi::MicaSystemModuleSnapshot) == 48 + 16 * 136);
+static_assert(sizeof(micant::abi::MicaExt4FileInfoReq) == 80);
+static_assert(sizeof(micant::abi::MicaExt4ReadRangeReq) == 32);
+static_assert(sizeof(micant::abi::MicaExt4WriteFileReq) == 80);
+static_assert(sizeof(micant::abi::MicaExt4ReadDirReq) == 80);
+static_assert(sizeof(micant::abi::MicaSystemModuleSnapshot) == 56 + 16 * 136);
 
 // Hardened Milestone 21 Bare-Metal Hardware Structure invariants
 static_assert(sizeof(micant::km::nvme_baremetal::NvmeSqe) == 64, "NVMe SQE must be 64 bytes");

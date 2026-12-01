@@ -37,6 +37,22 @@ using ::uint64_t;
 #  include <cstdint>
 #endif
 
+// Optional guarded SSE2 SIMD fast-paths (freestanding-safe, zero-STL, zero-heap).
+// Disabled automatically when PRISMX_RT_NO_SIMD is defined, on non-SSE2 targets,
+// or if <emmintrin.h> is unavailable.
+#if !defined(PRISMX_RT_NO_SIMD) && \
+    (defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2))
+#  if defined(__has_include)
+#    if __has_include(<emmintrin.h>)
+#      include <emmintrin.h>
+#      define PRISMX_RT_HAS_SSE2 1
+#    endif
+#  endif
+#endif
+#ifndef PRISMX_RT_HAS_SSE2
+#  define PRISMX_RT_HAS_SSE2 0
+#endif
+
 namespace prismx::rt {
 
 // ============================================================================
@@ -479,6 +495,180 @@ enum class AlphaMode : std::uint8_t {
 }
 
 // ============================================================================
+// 2b. Scalar & Guarded SSE2 Row Kernels (Exact Bit-for-Bit Parity, Zero-Heap)
+// ============================================================================
+
+namespace detail {
+
+[[nodiscard]] constexpr bool isConstantEvaluated() noexcept {
+#if defined(__cpp_if_consteval) && __cpp_if_consteval >= 202106L
+    if consteval {
+        return true;
+    } else {
+        return false;
+    }
+#else
+    return __builtin_is_constant_evaluated();
+#endif
+}
+
+namespace scalar {
+
+constexpr void fillRowU32(std::uint32_t* dst, std::uint32_t count, std::uint32_t val) noexcept {
+    for (std::uint32_t i = 0u; i < count; ++i) {
+        dst[i] = val;
+    }
+}
+
+inline void fillRowF32(float* dst, std::uint32_t count, float val) noexcept {
+    for (std::uint32_t i = 0u; i < count; ++i) {
+        dst[i] = val;
+    }
+}
+
+inline void blendRowPremul(std::uint32_t* row, std::uint32_t count, std::uint32_t srcBGRA) noexcept {
+    for (std::uint32_t i = 0u; i < count; ++i) {
+        row[i] = blendSrcOverPremul(row[i], srcBGRA);
+    }
+}
+
+inline void blendRowStraight(std::uint32_t* row, std::uint32_t count, std::uint32_t srcBGRA) noexcept {
+    for (std::uint32_t i = 0u; i < count; ++i) {
+        row[i] = blendSrcOverStraight(row[i], srcBGRA);
+    }
+}
+
+} // namespace scalar
+
+#if PRISMX_RT_HAS_SSE2
+namespace simd {
+
+#if defined(__GNUC__) || defined(__clang__)
+using UnalignedM128iPtr      = __m128i_u*;
+using ConstUnalignedM128iPtr = const __m128i_u*;
+#else
+using UnalignedM128iPtr      = __m128i*;
+using ConstUnalignedM128iPtr = const __m128i*;
+#endif
+
+[[nodiscard]] inline __m128i loadU128(const std::uint32_t* p) noexcept {
+    return _mm_loadu_si128(reinterpret_cast<ConstUnalignedM128iPtr>(p));
+}
+
+inline void storeU128(std::uint32_t* p, __m128i v) noexcept {
+    _mm_storeu_si128(reinterpret_cast<UnalignedM128iPtr>(p), v);
+}
+
+// Exact round-to-nearest division by 255 for 8 unsigned 16-bit lanes in [0, 65025].
+// Matches scalar div255(x) = (x + 128 + ((x + 128) >> 8)) >> 8 bit-for-bit.
+[[nodiscard]] inline __m128i div255Epu16(__m128i x) noexcept {
+    const __m128i c128 = _mm_set1_epi16(128);
+    const __m128i t = _mm_add_epi16(x, c128);
+    return _mm_srli_epi16(_mm_add_epi16(t, _mm_srli_epi16(t, 8)), 8);
+}
+
+inline void fillRowU32(std::uint32_t* dst, std::uint32_t count, std::uint32_t val) noexcept {
+    const __m128i v = _mm_set1_epi32(static_cast<int>(val));
+    std::uint32_t i = 0u;
+    for (; i + 4u <= count; i += 4u) {
+        storeU128(dst + i, v);
+    }
+    for (; i < count; ++i) {
+        dst[i] = val;
+    }
+}
+
+inline void fillRowF32(float* dst, std::uint32_t count, float val) noexcept {
+    const __m128 v = _mm_set1_ps(val);
+    std::uint32_t i = 0u;
+    for (; i + 4u <= count; i += 4u) {
+        _mm_storeu_ps(dst + i, v);
+    }
+    for (; i < count; ++i) {
+        dst[i] = val;
+    }
+}
+
+inline void blendRowPremul(std::uint32_t* row, std::uint32_t count, std::uint32_t srcBGRA) noexcept {
+    const std::uint32_t sa = unpackA(srcBGRA);
+    const std::uint32_t invSa = 255u - sa;
+
+    const __m128i zero    = _mm_setzero_si128();
+    const __m128i src4    = _mm_set1_epi32(static_cast<int>(srcBGRA));
+    const __m128i src16   = _mm_unpacklo_epi8(src4, zero);
+    const __m128i invSa16 = _mm_set1_epi16(static_cast<short>(invSa));
+
+    std::uint32_t i = 0u;
+    for (; i + 4u <= count; i += 4u) {
+        const __m128i dst4  = loadU128(row + i);
+        const __m128i dstLo = _mm_unpacklo_epi8(dst4, zero);
+        const __m128i dstHi = _mm_unpackhi_epi8(dst4, zero);
+
+        const __m128i scaledLo = div255Epu16(_mm_mullo_epi16(dstLo, invSa16));
+        const __m128i scaledHi = div255Epu16(_mm_mullo_epi16(dstHi, invSa16));
+
+        const __m128i outLo = _mm_add_epi16(src16, scaledLo);
+        const __m128i outHi = _mm_add_epi16(src16, scaledHi);
+
+        // Signed 16-bit values in [0, 510] saturate cleanly to [0, 255], matching clampU8 bit-for-bit.
+        storeU128(row + i, _mm_packus_epi16(outLo, outHi));
+    }
+    for (; i < count; ++i) {
+        row[i] = blendSrcOverPremul(row[i], srcBGRA);
+    }
+}
+
+inline void blendRowStraight(std::uint32_t* row, std::uint32_t count, std::uint32_t srcBGRA) noexcept {
+    const std::uint32_t sa = unpackA(srcBGRA);
+    const std::uint32_t invSa = 255u - sa;
+
+    const __m128i zero      = _mm_setzero_si128();
+    const __m128i src4      = _mm_set1_epi32(static_cast<int>(srcBGRA));
+    const __m128i alphaMask = _mm_set1_epi32(static_cast<int>(0xFF000000u));
+    const __m128i invSa16   = _mm_set1_epi16(static_cast<short>(invSa));
+
+    const std::uint16_t sB = static_cast<std::uint16_t>(static_cast<std::uint32_t>(unpackB(srcBGRA)) * sa);
+    const std::uint16_t sG = static_cast<std::uint16_t>(static_cast<std::uint32_t>(unpackG(srcBGRA)) * sa);
+    const std::uint16_t sR = static_cast<std::uint16_t>(static_cast<std::uint32_t>(unpackR(srcBGRA)) * sa);
+    const std::uint16_t sA = static_cast<std::uint16_t>(255u * sa);
+    const __m128i srcMulSa16 = _mm_set_epi16(
+        static_cast<short>(sA), static_cast<short>(sR), static_cast<short>(sG), static_cast<short>(sB),
+        static_cast<short>(sA), static_cast<short>(sR), static_cast<short>(sG), static_cast<short>(sB));
+
+    std::uint32_t i = 0u;
+    for (; i + 4u <= count; i += 4u) {
+        const __m128i dst4      = loadU128(row + i);
+        const __m128i dstAlphas = _mm_and_si128(dst4, alphaMask);
+        if (_mm_movemask_epi8(_mm_cmpeq_epi32(dstAlphas, alphaMask)) == 0xFFFF) {
+            const __m128i dstLo = _mm_unpacklo_epi8(dst4, zero);
+            const __m128i dstHi = _mm_unpackhi_epi8(dst4, zero);
+
+            const __m128i sumLo = _mm_add_epi16(srcMulSa16, _mm_mullo_epi16(dstLo, invSa16));
+            const __m128i sumHi = _mm_add_epi16(srcMulSa16, _mm_mullo_epi16(dstHi, invSa16));
+
+            const __m128i outLo = div255Epu16(sumLo);
+            const __m128i outHi = div255Epu16(sumHi);
+            storeU128(row + i, _mm_packus_epi16(outLo, outHi));
+        } else if (_mm_movemask_epi8(_mm_cmpeq_epi32(dstAlphas, zero)) == 0xFFFF) {
+            storeU128(row + i, src4);
+        } else {
+            row[i + 0u] = blendSrcOverStraight(row[i + 0u], srcBGRA);
+            row[i + 1u] = blendSrcOverStraight(row[i + 1u], srcBGRA);
+            row[i + 2u] = blendSrcOverStraight(row[i + 2u], srcBGRA);
+            row[i + 3u] = blendSrcOverStraight(row[i + 3u], srcBGRA);
+        }
+    }
+    for (; i < count; ++i) {
+        row[i] = blendSrcOverStraight(row[i], srcBGRA);
+    }
+}
+
+} // namespace simd
+#endif // PRISMX_RT_HAS_SSE2
+
+} // namespace detail
+
+// ============================================================================
 // 3. RectI & Surface32 (Caller-Owned BGRA32 Framebuffer Descriptor)
 // ============================================================================
 
@@ -572,11 +762,16 @@ struct Surface32 {
         if (!isValid()) {
             return;
         }
-        for (std::uint32_t y = 0u; y < height; ++y) {
-            std::uint32_t* row = rowPtr(y);
-            for (std::uint32_t x = 0u; x < width; ++x) {
-                row[x] = bgra;
+#if PRISMX_RT_HAS_SSE2
+        if (!detail::isConstantEvaluated()) {
+            for (std::uint32_t y = 0u; y < height; ++y) {
+                detail::simd::fillRowU32(rowPtr(y), width, bgra);
             }
+            return;
+        }
+#endif
+        for (std::uint32_t y = 0u; y < height; ++y) {
+            detail::scalar::fillRowU32(rowPtr(y), width, bgra);
         }
     }
 
@@ -595,13 +790,18 @@ struct Surface32 {
         }
         const std::uint32_t x0 = static_cast<std::uint32_t>(r.x);
         const std::uint32_t y0 = static_cast<std::uint32_t>(r.y);
-        const std::uint32_t x1 = x0 + static_cast<std::uint32_t>(r.w);
+        const std::uint32_t rw = static_cast<std::uint32_t>(r.w);
         const std::uint32_t y1 = y0 + static_cast<std::uint32_t>(r.h);
-        for (std::uint32_t py = y0; py < y1; ++py) {
-            std::uint32_t* row = rowPtr(py);
-            for (std::uint32_t px = x0; px < x1; ++px) {
-                row[px] = bgra;
+#if PRISMX_RT_HAS_SSE2
+        if (!detail::isConstantEvaluated()) {
+            for (std::uint32_t py = y0; py < y1; ++py) {
+                detail::simd::fillRowU32(rowPtr(py) + x0, rw, bgra);
             }
+            return;
+        }
+#endif
+        for (std::uint32_t py = y0; py < y1; ++py) {
+            detail::scalar::fillRowU32(rowPtr(py) + x0, rw, bgra);
         }
     }
 };
@@ -653,22 +853,26 @@ inline void fillRectAlpha(
 
     const std::uint32_t x0 = static_cast<std::uint32_t>(r.x);
     const std::uint32_t y0 = static_cast<std::uint32_t>(r.y);
-    const std::uint32_t x1 = x0 + static_cast<std::uint32_t>(r.w);
+    const std::uint32_t rw = static_cast<std::uint32_t>(r.w);
     const std::uint32_t y1 = y0 + static_cast<std::uint32_t>(r.h);
 
     if (mode == AlphaMode::Premultiplied) {
         for (std::uint32_t py = y0; py < y1; ++py) {
-            std::uint32_t* row = dst.rowPtr(py);
-            for (std::uint32_t px = x0; px < x1; ++px) {
-                row[px] = blendSrcOverPremul(row[px], srcBGRA);
-            }
+            std::uint32_t* row = dst.rowPtr(py) + x0;
+#if PRISMX_RT_HAS_SSE2
+            detail::simd::blendRowPremul(row, rw, srcBGRA);
+#else
+            detail::scalar::blendRowPremul(row, rw, srcBGRA);
+#endif
         }
     } else {
         for (std::uint32_t py = y0; py < y1; ++py) {
-            std::uint32_t* row = dst.rowPtr(py);
-            for (std::uint32_t px = x0; px < x1; ++px) {
-                row[px] = blendSrcOverStraight(row[px], srcBGRA);
-            }
+            std::uint32_t* row = dst.rowPtr(py) + x0;
+#if PRISMX_RT_HAS_SSE2
+            detail::simd::blendRowStraight(row, rw, srcBGRA);
+#else
+            detail::scalar::blendRowStraight(row, rw, srcBGRA);
+#endif
         }
     }
 }
@@ -1021,6 +1225,12 @@ inline void applyMicaBackdropBlur(
     const bool applyTint = (tintA > 0u) || (params.tintMode == AlphaMode::Premultiplied && params.tintBGRA != 0u);
 
     if (!applyLuma && !applyTint) {
+        return;
+    }
+
+    // Fast path when luminosity adjustment is disabled: delegate tint pass directly to fillRectAlpha (SSE2-accelerated).
+    if (!applyLuma && applyTint) {
+        fillRectAlpha(surface, r.x, r.y, r.w, r.h, params.tintBGRA, params.tintMode);
         return;
     }
 
@@ -1527,9 +1737,11 @@ inline void clearDepthBuffer(
     const std::uint32_t stride = (pitchPixels >= width) ? pitchPixels : width;
     for (std::uint32_t y = 0u; y < height; ++y) {
         float* row = depthBuf + static_cast<std::size_t>(y) * static_cast<std::size_t>(stride);
-        for (std::uint32_t x = 0u; x < width; ++x) {
-            row[x] = clearValue;
-        }
+#if PRISMX_RT_HAS_SSE2
+        detail::simd::fillRowF32(row, width, clearValue);
+#else
+        detail::scalar::fillRowF32(row, width, clearValue);
+#endif
     }
 }
 

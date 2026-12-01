@@ -43,6 +43,7 @@ inline constexpr uint32_t REG_CTRL     = 0x00000;
 inline constexpr uint32_t REG_STATUS   = 0x00008;
 inline constexpr uint32_t REG_EERD     = 0x00014;
 inline constexpr uint32_t REG_ICR      = 0x000C0;
+inline constexpr uint32_t REG_IMS      = 0x000D0;
 inline constexpr uint32_t REG_IMC      = 0x000D8;
 inline constexpr uint32_t REG_RCTL     = 0x00100;
 inline constexpr uint32_t REG_TCTL     = 0x00400;
@@ -300,6 +301,9 @@ private:
     bool     m_isI210;
     bool     m_initialized;
     bool     m_linkUp;
+    bool     m_msiEnabled;
+    uint8_t  m_msiVector;
+    volatile uint64_t m_msiIrqCount;
 
     uint8_t  m_mac[6];
     uint8_t  m_gatewayMac[6];
@@ -1009,7 +1013,9 @@ public:
         return instance;
     }
 
-    bool initialize() noexcept {
+    using MapMmioFn = uint64_t(*)(uint64_t physAddr, size_t sizeBytes) noexcept;
+
+    bool initialize(MapMmioFn mapMmioFn = nullptr) noexcept {
         std::memset(this, 0, sizeof(*this));
         std::memset(s_e1000RxRing, 0, sizeof(s_e1000RxRing));
         std::memset(s_e1000TxRing, 0, sizeof(s_e1000TxRing));
@@ -1055,7 +1061,8 @@ public:
         uint32_t bar0 = pciRead32(m_pciBus, m_pciDev, m_pciFunc, 0x10);
         m_mmioPhys = static_cast<uint64_t>(bar0 & ~0xFu);
         if (m_mmioPhys == 0) return false;
-        m_mmio = reinterpret_cast<volatile uint32_t*>(m_mmioPhys);
+        uint64_t highMmio = mapMmioFn ? mapMmioFn(m_mmioPhys, 131072) : 0;
+        m_mmio = reinterpret_cast<volatile uint32_t*>(static_cast<uintptr_t>(highMmio ? highMmio : m_mmioPhys));
 
         // 3. Hardware reset & mask NIC interrupts (clean polled DMA driver)
         wr32(REG_IMC, 0xFFFFFFFFu);
@@ -1653,9 +1660,67 @@ public:
         info.dnsResolved = m_dnsResolved;
     }
 
+    bool enableMsiInterrupts(uint8_t vector, uint8_t targetApicId = 0) noexcept {
+        if (!m_initialized || !m_mmio) return false;
+        uint32_t cmdStatus = pciRead32(m_pciBus, m_pciDev, m_pciFunc, 0x04);
+        if (((cmdStatus >> 16) & 0x0010u) == 0) return false; // No PCI Capabilities List
+
+        uint8_t capPtr = static_cast<uint8_t>(pciRead32(m_pciBus, m_pciDev, m_pciFunc, 0x34) & 0xFCu);
+        uint8_t msiCap = 0;
+        for (int hops = 0; hops < 48 && capPtr >= 0x40u; ++hops) {
+            uint32_t hdr = pciRead32(m_pciBus, m_pciDev, m_pciFunc, capPtr);
+            uint8_t capId = static_cast<uint8_t>(hdr & 0xFFu);
+            if (capId == 0x05u) {
+                msiCap = capPtr;
+                break;
+            }
+            capPtr = static_cast<uint8_t>((hdr >> 8) & 0xFCu);
+        }
+        if (msiCap == 0) return false;
+
+        uint32_t capDw0 = pciRead32(m_pciBus, m_pciDev, m_pciFunc, msiCap);
+        uint16_t msgCtrl = static_cast<uint16_t>((capDw0 >> 16) & 0xFFFFu);
+        bool is64 = (msgCtrl & 0x0080u) != 0;
+
+        const uint32_t lapicMsgAddr = 0xFEE00000u | (static_cast<uint32_t>(targetApicId) << 12);
+        const uint32_t lapicMsgData = static_cast<uint32_t>(vector);
+
+        pciWrite32(m_pciBus, m_pciDev, m_pciFunc, static_cast<uint8_t>(msiCap + 4), lapicMsgAddr);
+        if (is64) {
+            pciWrite32(m_pciBus, m_pciDev, m_pciFunc, static_cast<uint8_t>(msiCap + 8), 0u);
+            pciWrite32(m_pciBus, m_pciDev, m_pciFunc, static_cast<uint8_t>(msiCap + 12), lapicMsgData);
+        } else {
+            pciWrite32(m_pciBus, m_pciDev, m_pciFunc, static_cast<uint8_t>(msiCap + 8), lapicMsgData);
+        }
+
+        // Enable single-vector MSI & disable legacy PCI INTx
+        msgCtrl = static_cast<uint16_t>((msgCtrl & ~0x0070u) | 0x0001u);
+        capDw0 = (capDw0 & 0x0000FFFFu) | (static_cast<uint32_t>(msgCtrl) << 16);
+        pciWrite32(m_pciBus, m_pciDev, m_pciFunc, msiCap, capDw0);
+        pciWrite32(m_pciBus, m_pciDev, m_pciFunc, 0x04, (cmdStatus & 0xFFFFu) | 0x0406u);
+
+        // Clear stale ICR & unmask TXDW(0x01) | LSC(0x04) | RXDMT0(0x10) | RXT0(0x80)
+        (void)rd32(REG_ICR);
+        wr32(REG_IMS, 0x00000095u);
+
+        m_msiEnabled = true;
+        m_msiVector  = vector;
+        return true;
+    }
+
+    void onMsiInterrupt() noexcept {
+        if (m_mmio) {
+            (void)m_mmio[REG_ICR / 4]; // Read-to-clear Intel PRO/1000 ICR
+        }
+        __atomic_fetch_add(&m_msiIrqCount, 1ULL, __ATOMIC_ACQ_REL);
+    }
+
     [[nodiscard]] bool     isInitialized() const noexcept { return m_initialized; }
     [[nodiscard]] bool     isLinkUp() const noexcept { return m_linkUp; }
     [[nodiscard]] bool     isDhcpBound() const noexcept { return m_dhcpBound; }
+    [[nodiscard]] bool     isMsiEnabled() const noexcept { return m_msiEnabled; }
+    [[nodiscard]] uint8_t  getMsiVector() const noexcept { return m_msiVector; }
+    [[nodiscard]] uint64_t getMsiIrqCount() const noexcept { return __atomic_load_n(&m_msiIrqCount, __ATOMIC_ACQUIRE); }
     [[nodiscard]] uint32_t getLocalIp() const noexcept { return m_ip; }
     [[nodiscard]] uint32_t getDnsIp() const noexcept { return m_dnsIp; }
     [[nodiscard]] uint32_t getDhcpLeaseSeconds() const noexcept { return m_dhcpLeaseSeconds; }

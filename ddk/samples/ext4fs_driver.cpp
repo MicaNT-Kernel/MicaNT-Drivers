@@ -1,20 +1,21 @@
 /**
  * @file ext4fs_driver.cpp
- * @brief Sovereign Dynamically-Loaded Ring-0 Ext4 Kernel Filesystem Driver
+ * @brief Sovereign Dynamically-Loaded Ring-0 Writable Ext4 Kernel Filesystem Driver
  *        (C:\Windows\System32\drivers\ext4fs.sys).
  *
  * Loaded AT RUNTIME from Ring 3 via `sc.exe load` -> NtLoadDriver (SSN 0x7A)
  * into canonical high-half PML4[501] (0xFFFFFA80'...), bound to live ntoskrnl.exe
  * exports via PE32+ IAT (`DbgPrint`, `IoCreateDevice`, `IoCompleteRequest`,
- * `IoReadDiskSectors`, `IoGetDiskGeometry`), and executed while hardware
- * CR4.SMEP & CR4.SMAP are LOCKED (RFLAGS.AC = 0).
+ * `IoReadDiskSectors`, `IoWriteDiskSectors`, `IoGetDiskGeometry`), and executed
+ * while hardware CR4.SMEP & CR4.SMAP are LOCKED (RFLAGS.AC = 0).
  *
- * Mounts Disk 1 (ICH9 AHCI SATA Bus-Master DMA) directly from Ring 0:
+ * Mounts Disk 1 (ICH9 AHCI SATA Bus-Master DMA) directly from Ring 0 as `\Device\Ext4Vol`
+ * (routed by ntoskrnl.exe VFS from `\DosDevices\E:` / `E:\`):
  *  - Parses genuine Ext4 Superblock (magic 0xEF53 @ offset 1024)
- *  - Verifies Linux Castagnoli CRC32C (`0x82F63B78`) superblock checksum
- *  - Reads Block Group Descriptor Table (BGDT) & 256-byte Inode Table
- *  - Traverses Ext4 Extent Trees (`0xF30A`, depth-0 inline & depth-1 leaf)
- *  - Serves live STAT, LIST, and full-extent READ + IEEE CRC32 IOCTLs on `\Device\Ext4Vol`
+ *  - Verifies AND re-seals Linux Castagnoli CRC32C (`0x82F63B78`) superblock checksum
+ *  - Reads & updates BGDT, Block/Inode Bitmaps, 256-byte Inode Table, & Root Directory
+ *  - Traverses & allocates Ext4 Extent Trees (`0xF30A`, depth-0 inline & depth-1 leaf)
+ *  - Serves STAT, LIST, READ, plus full Win32 VFS OPEN_STAT, READ_RANGE, WRITE_FILE, & READDIR_AT
  *  - Supports clean runtime unload (`NtUnloadDriver`, SSN 0x7C) with full PFN reclaim!
  */
 
@@ -47,6 +48,7 @@ __declspec(dllimport) int32_t IoCreateDevice(
 ) noexcept;
 __declspec(dllimport) void    IoCompleteRequest(micant::abi::MicaIrp* irp, int8_t priorityBoost) noexcept;
 __declspec(dllimport) int32_t IoReadDiskSectors(uint32_t diskId, uint64_t startLba, uint32_t sectorCount, void* dst) noexcept;
+__declspec(dllimport) int32_t IoWriteDiskSectors(uint32_t diskId, uint64_t startLba, uint32_t sectorCount, const void* src) noexcept;
 __declspec(dllimport) int32_t IoGetDiskGeometry(uint32_t diskId, uint64_t* outTotalSectors, uint32_t* outSectorSize) noexcept;
 
 } // extern "C"
@@ -56,6 +58,7 @@ namespace {
 constexpr uint32_t EXT4_DISK_ID = 1u; // Secondary ICH9 AHCI SATA Disk
 constexpr uint16_t EXT4_MAGIC = 0xEF53u;
 constexpr uint16_t EXT4_EXTENT_MAGIC = 0xF30Au;
+constexpr uint32_t EXT4_EXTENTS_FL = 0x00080000u;
 
 #pragma pack(push, 1)
 struct Ext4ExtentHeader {
@@ -96,11 +99,14 @@ struct MountedExt4State {
     uint32_t blockSize{4096};
     uint32_t blocksCount{0};
     uint32_t inodesCount{0};
+    uint32_t freeBlocksCount{0};
+    uint32_t freeInodesCount{0};
     uint32_t inodesPerGroup{0};
     uint32_t inodeSize{256};
-    uint32_t descSize{32};
     uint32_t roCompatFeatures{0};
     bool     crc32cValid{false};
+    uint32_t bg0BlockBitmapBlk{0};
+    uint32_t bg0InodeBitmapBlk{0};
     uint32_t bg0InodeTableBlk{0};
     uint32_t rootDirEntryCount{0};
     char     volumeName[24]{};
@@ -110,7 +116,8 @@ MountedExt4State s_vol{};
 alignas(16) uint8_t s_blkBuf[4096];
 alignas(16) uint8_t s_dirBuf[4096];
 alignas(16) uint8_t s_extLeafBuf[4096];
-alignas(16) uint8_t s_inodeBuf[512];
+alignas(16) uint8_t s_bmpBuf[4096];
+alignas(16) uint8_t s_inodeBuf[256];
 
 uint16_t rd16(const uint8_t* p, size_t off) noexcept {
     return static_cast<uint16_t>(p[off]) | (static_cast<uint16_t>(p[off + 1]) << 8);
@@ -121,6 +128,18 @@ uint32_t rd32(const uint8_t* p, size_t off) noexcept {
            (static_cast<uint32_t>(p[off + 1]) << 8) |
            (static_cast<uint32_t>(p[off + 2]) << 16) |
            (static_cast<uint32_t>(p[off + 3]) << 24);
+}
+
+void wr16(uint8_t* p, size_t off, uint16_t v) noexcept {
+    p[off]     = static_cast<uint8_t>(v & 0xFFu);
+    p[off + 1] = static_cast<uint8_t>((v >> 8) & 0xFFu);
+}
+
+void wr32(uint8_t* p, size_t off, uint32_t v) noexcept {
+    p[off]     = static_cast<uint8_t>(v & 0xFFu);
+    p[off + 1] = static_cast<uint8_t>((v >> 8) & 0xFFu);
+    p[off + 2] = static_cast<uint8_t>((v >> 16) & 0xFFu);
+    p[off + 3] = static_cast<uint8_t>((v >> 24) & 0xFFu);
 }
 
 uint32_t computeCrc32cRaw(const uint8_t* data, size_t len) noexcept {
@@ -150,6 +169,12 @@ bool readBlock(uint64_t blkNum, void* dst) noexcept {
     return IoReadDiskSectors(s_vol.diskId, blkNum * secsPerBlk, secsPerBlk, dst) == 0;
 }
 
+bool writeBlock(uint64_t blkNum, const void* src) noexcept {
+    uint32_t secsPerBlk = s_vol.blockSize / 512u;
+    if (secsPerBlk == 0 || secsPerBlk > 8u) return false;
+    return IoWriteDiskSectors(s_vol.diskId, blkNum * secsPerBlk, secsPerBlk, src) == 0;
+}
+
 bool readInode(uint32_t ino, uint8_t outInode[256]) noexcept {
     if (ino == 0 || ino > s_vol.inodesCount || s_vol.inodesPerGroup == 0) return false;
     uint32_t idxInGrp = (ino - 1u) % s_vol.inodesPerGroup;
@@ -162,6 +187,83 @@ bool readInode(uint32_t ino, uint8_t outInode[256]) noexcept {
     memset(outInode, 0, 256);
     memcpy(outInode, s_blkBuf + inBlkOff, copyLen);
     return true;
+}
+
+bool writeInode(uint32_t ino, const uint8_t inInode[256]) noexcept {
+    if (ino == 0 || ino > s_vol.inodesCount || s_vol.inodesPerGroup == 0) return false;
+    uint32_t idxInGrp = (ino - 1u) % s_vol.inodesPerGroup;
+    uint64_t byteOff  = static_cast<uint64_t>(idxInGrp) * s_vol.inodeSize;
+    uint64_t blkOff   = byteOff / s_vol.blockSize;
+    uint32_t inBlkOff = static_cast<uint32_t>(byteOff % s_vol.blockSize);
+    if (!readBlock(s_vol.bg0InodeTableBlk + blkOff, s_blkBuf)) return false;
+    uint32_t copyLen = (s_vol.inodeSize < 256u) ? s_vol.inodeSize : 256u;
+    if (inBlkOff + copyLen > s_vol.blockSize) return false;
+    memcpy(s_blkBuf + inBlkOff, inInode, copyLen);
+    return writeBlock(s_vol.bg0InodeTableBlk + blkOff, s_blkBuf);
+}
+
+bool flushSuperblockAndBgdt() noexcept {
+    // 1. Update Superblock free counts & re-seal exact Linux Castagnoli CRC32C @ 0x3FC!
+    if (IoReadDiskSectors(s_vol.diskId, 0, 8, s_blkBuf) != 0) return false;
+    uint8_t* sb = s_blkBuf + 1024;
+    wr32(sb, 0x0C, s_vol.freeBlocksCount);
+    wr32(sb, 0x10, s_vol.freeInodesCount);
+    if ((s_vol.roCompatFeatures & 0x0400u) != 0) {
+        uint32_t crc = computeCrc32cRaw(sb, 0x3FC);
+        wr32(sb, 0x3FC, crc);
+    }
+    if (IoWriteDiskSectors(s_vol.diskId, 0, 8, s_blkBuf) != 0) return false;
+
+    // 2. Update Group 0 BGDT free counts
+    uint64_t bgdtBlk = (s_vol.blockSize == 1024u) ? 2ULL : 1ULL;
+    if (!readBlock(bgdtBlk, s_blkBuf)) return false;
+    wr16(s_blkBuf, 0x0C, static_cast<uint16_t>(s_vol.freeBlocksCount & 0xFFFFu));
+    wr16(s_blkBuf, 0x0E, static_cast<uint16_t>(s_vol.freeInodesCount & 0xFFFFu));
+    return writeBlock(bgdtBlk, s_blkBuf);
+}
+
+bool allocFreeInode(uint32_t& outIno) noexcept {
+    if (s_vol.bg0InodeBitmapBlk == 0 || s_vol.freeInodesCount == 0) return false;
+    if (!readBlock(s_vol.bg0InodeBitmapBlk, s_bmpBuf)) return false;
+    uint32_t maxIdx = (s_vol.inodesPerGroup < s_vol.blockSize * 8u) ? s_vol.inodesPerGroup : (s_vol.blockSize * 8u);
+    for (uint32_t idx = 11u; idx < maxIdx; ++idx) {
+        if ((s_bmpBuf[idx >> 3] & (1u << (idx & 7u))) == 0) {
+            s_bmpBuf[idx >> 3] |= static_cast<uint8_t>(1u << (idx & 7u));
+            if (!writeBlock(s_vol.bg0InodeBitmapBlk, s_bmpBuf)) return false;
+            s_vol.freeInodesCount--;
+            outIno = idx + 1u;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool allocContiguousBlocks(uint32_t count, uint32_t& outStartBlk) noexcept {
+    if (count == 0 || count > 32u || s_vol.bg0BlockBitmapBlk == 0 || s_vol.freeBlocksCount < count) return false;
+    if (!readBlock(s_vol.bg0BlockBitmapBlk, s_bmpBuf)) return false;
+    uint32_t maxBlk = (s_vol.blocksCount < s_vol.blockSize * 8u) ? s_vol.blocksCount : (s_vol.blockSize * 8u);
+    uint32_t runStart = 0;
+    uint32_t runLen = 0;
+    for (uint32_t b = 69u; b < maxBlk; ++b) {
+        bool used = (s_bmpBuf[b >> 3] & (1u << (b & 7u))) != 0;
+        if (!used) {
+            if (runLen == 0) runStart = b;
+            runLen++;
+            if (runLen == count) {
+                for (uint32_t k = 0; k < count; ++k) {
+                    uint32_t tb = runStart + k;
+                    s_bmpBuf[tb >> 3] |= static_cast<uint8_t>(1u << (tb & 7u));
+                }
+                if (!writeBlock(s_vol.bg0BlockBitmapBlk, s_bmpBuf)) return false;
+                s_vol.freeBlocksCount -= count;
+                outStartBlk = runStart;
+                return true;
+            }
+        } else {
+            runLen = 0;
+        }
+    }
+    return false;
 }
 
 bool resolveInodeExtentBlock(const uint8_t inode[256], uint32_t logicalBlk, uint64_t& outPhysBlk) noexcept {
@@ -197,14 +299,170 @@ bool resolveInodeExtentBlock(const uint8_t inode[256], uint32_t logicalBlk, uint
     return false;
 }
 
-bool eqName(const char* a, uint8_t aLen, const char* b) noexcept {
+char toLowerAscii(char c) noexcept {
+    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+}
+
+bool eqName(const char* a, uint8_t aLen, const char* b, bool ignoreCase) noexcept {
     if (!a || !b) return false;
     size_t i = 0;
     while (i < aLen && b[i] != '\0') {
-        if (a[i] != b[i]) return false;
+        char ca = ignoreCase ? toLowerAscii(a[i]) : a[i];
+        char cb = ignoreCase ? toLowerAscii(b[i]) : b[i];
+        if (ca != cb) return false;
         ++i;
     }
     return (i == aLen && b[i] == '\0');
+}
+
+uint32_t findInRootDir(const char* cleanName) noexcept {
+    if (!cleanName || cleanName[0] == '\0') return 0;
+    if (!readInode(2u, s_inodeBuf)) return 0;
+    uint64_t rootBlk = 0;
+    if (!resolveInodeExtentBlock(s_inodeBuf, 0, rootBlk) || !readBlock(rootBlk, s_dirBuf)) return 0;
+
+    // Pass 1: exact case-sensitive match; Pass 2: case-insensitive Win32 compatibility
+    for (int pass = 0; pass < 2; ++pass) {
+        size_t pos = 0;
+        while (pos + sizeof(Ext4DirEntry2) <= s_vol.blockSize) {
+            const auto* de = reinterpret_cast<const Ext4DirEntry2*>(s_dirBuf + pos);
+            if (de->rec_len < 8 || pos + de->rec_len > s_vol.blockSize) break;
+            if (de->inode != 0 && de->name_len > 0) {
+                const char* nm = reinterpret_cast<const char*>(s_dirBuf + pos + 8);
+                if (eqName(nm, de->name_len, cleanName, pass == 1)) {
+                    return de->inode;
+                }
+            }
+            pos += de->rec_len;
+        }
+    }
+    return 0;
+}
+
+bool createEmptyFileInRoot(const char* cleanName, uint32_t& outIno) noexcept {
+    size_t nameLen = 0;
+    while (cleanName[nameLen] && nameLen < 56) ++nameLen;
+    if (nameLen == 0 || nameLen >= 56) return false;
+
+    uint32_t newIno = 0;
+    uint32_t startBlk = 0;
+    if (!allocFreeInode(newIno)) return false;
+    if (!allocContiguousBlocks(1u, startBlk)) return false;
+
+    // Zero initial 4 KiB data block on disk
+    memset(s_blkBuf, 0, s_vol.blockSize);
+    if (!writeBlock(startBlk, s_blkBuf)) return false;
+
+    // Build canonical 256-byte regular-file Ext4 inode with inline depth-0 extent tree
+    uint8_t rawIno[256]{};
+    wr16(rawIno, 0x00, 0x81A4u); // S_IFREG | 0644 (0o100644)
+    wr32(rawIno, 0x04, 0u);      // i_size_lo = 0
+    wr32(rawIno, 0x08, 1735689600u);
+    wr32(rawIno, 0x0C, 1735689600u);
+    wr32(rawIno, 0x10, 1735689600u);
+    wr16(rawIno, 0x1A, 1u);      // i_links_count = 1
+    wr32(rawIno, 0x1C, s_vol.blockSize / 512u); // i_blocks_lo
+    wr32(rawIno, 0x20, EXT4_EXTENTS_FL);
+    auto* eh = reinterpret_cast<Ext4ExtentHeader*>(rawIno + 0x28);
+    eh->eh_magic      = EXT4_EXTENT_MAGIC;
+    eh->eh_entries    = 1u;
+    eh->eh_max        = 4u;
+    eh->eh_depth      = 0u;
+    eh->eh_generation = 0u;
+    auto* ex = reinterpret_cast<Ext4Extent*>(rawIno + 0x28 + sizeof(Ext4ExtentHeader));
+    ex->ee_block    = 0u;
+    ex->ee_len      = 1u;
+    ex->ee_start_hi = 0u;
+    ex->ee_start_lo = startBlk;
+    wr16(rawIno, 0x80, 32u);     // i_extra_isize = 32
+    if (!writeInode(newIno, rawIno)) return false;
+
+    // Append Ext4DirEntry2 to Root Directory Block (Inode 2)
+    if (!readInode(2u, s_inodeBuf)) return false;
+    uint64_t rootBlk = 0;
+    if (!resolveInodeExtentBlock(s_inodeBuf, 0, rootBlk) || !readBlock(rootBlk, s_dirBuf)) return false;
+
+    uint16_t newEntryMinLen = static_cast<uint16_t>(((8u + nameLen + 3u) / 4u) * 4u);
+    size_t pos = 0;
+    size_t lastPos = 0;
+    bool inserted = false;
+    while (pos + sizeof(Ext4DirEntry2) <= s_vol.blockSize) {
+        auto* de = reinterpret_cast<Ext4DirEntry2*>(s_dirBuf + pos);
+        if (de->rec_len < 8 || pos + de->rec_len > s_vol.blockSize) break;
+        lastPos = pos;
+        if (pos + de->rec_len == s_vol.blockSize) {
+            uint16_t actualLen = static_cast<uint16_t>(((8u + de->name_len + 3u) / 4u) * 4u);
+            if (de->rec_len >= actualLen + newEntryMinLen) {
+                uint16_t slack = static_cast<uint16_t>(de->rec_len - actualLen);
+                de->rec_len = actualLen;
+                size_t newPos = lastPos + actualLen;
+                auto* ne = reinterpret_cast<Ext4DirEntry2*>(s_dirBuf + newPos);
+                ne->inode     = newIno;
+                ne->rec_len   = slack;
+                ne->name_len  = static_cast<uint8_t>(nameLen);
+                ne->file_type = 1u; // EXT4_FT_REG_FILE
+                memcpy(s_dirBuf + newPos + 8, cleanName, nameLen);
+                inserted = true;
+            }
+            break;
+        }
+        pos += de->rec_len;
+    }
+    if (!inserted) return false;
+    if (!writeBlock(rootBlk, s_dirBuf)) return false;
+    s_vol.rootDirEntryCount++;
+    if (!flushSuperblockAndBgdt()) return false;
+    outIno = newIno;
+    return true;
+}
+
+bool writeFileContents(const char* cleanName, const uint8_t* data, uint32_t len, uint32_t& outIno) noexcept {
+    if (!cleanName || cleanName[0] == '\0' || len > 65536u) return false;
+    uint32_t ino = findInRootDir(cleanName);
+    if (ino == 0) {
+        if (!createEmptyFileInRoot(cleanName, ino)) return false;
+    }
+    if (!readInode(ino, s_inodeBuf)) return false;
+
+    auto* eh = reinterpret_cast<Ext4ExtentHeader*>(s_inodeBuf + 0x28);
+    if (eh->eh_magic != EXT4_EXTENT_MAGIC || eh->eh_depth != 0 || eh->eh_entries == 0) return false;
+    auto* ex = reinterpret_cast<Ext4Extent*>(s_inodeBuf + 0x28 + sizeof(Ext4ExtentHeader));
+
+    uint32_t blocksNeeded = (len == 0) ? 1u : ((len + s_vol.blockSize - 1u) / s_vol.blockSize);
+    uint32_t curLen = ex->ee_len & 0x7FFFu;
+    uint32_t startBlk = ex->ee_start_lo;
+
+    bool allocatedNew = false;
+    if (blocksNeeded > curLen) {
+        uint32_t newStart = 0;
+        if (!allocContiguousBlocks(blocksNeeded, newStart)) return false;
+        startBlk = newStart;
+        ex->ee_block    = 0u;
+        ex->ee_len      = static_cast<uint16_t>(blocksNeeded);
+        ex->ee_start_hi = 0u;
+        ex->ee_start_lo = startBlk;
+        wr32(s_inodeBuf, 0x1C, blocksNeeded * (s_vol.blockSize / 512u));
+        allocatedNew = true;
+    }
+
+    for (uint32_t b = 0; b < blocksNeeded; ++b) {
+        memset(s_blkBuf, 0, s_vol.blockSize);
+        uint32_t off = b * s_vol.blockSize;
+        if (off < len && data) {
+            uint32_t chunk = (len - off < s_vol.blockSize) ? (len - off) : s_vol.blockSize;
+            memcpy(s_blkBuf, data + off, chunk);
+        }
+        if (!writeBlock(static_cast<uint64_t>(startBlk) + b, s_blkBuf)) return false;
+    }
+
+    wr32(s_inodeBuf, 0x04, len); // i_size_lo
+    wr32(s_inodeBuf, 0x6C, 0u);  // i_size_high
+    if (!writeInode(ino, s_inodeBuf)) return false;
+    if (allocatedNew) {
+        if (!flushSuperblockAndBgdt()) return false;
+    }
+    outIno = ino;
+    return true;
 }
 
 bool mountAhciExt4() noexcept {
@@ -229,6 +487,8 @@ bool mountAhciExt4() noexcept {
     s_vol.blockSize        = 1024u << logBlk;
     s_vol.inodesCount      = rd32(sb, 0x00);
     s_vol.blocksCount      = rd32(sb, 0x04);
+    s_vol.freeBlocksCount  = rd32(sb, 0x0C);
+    s_vol.freeInodesCount  = rd32(sb, 0x10);
     s_vol.inodesPerGroup   = rd32(sb, 0x28);
     s_vol.inodeSize        = rd16(sb, 0x58);
     if (s_vol.inodeSize == 0) s_vol.inodeSize = 128u;
@@ -255,7 +515,9 @@ bool mountAhciExt4() noexcept {
     // Read BGDT (Block 1 for 4 KiB blocks, Block 2 for 1 KiB blocks)
     uint64_t bgdtBlk = (s_vol.blockSize == 1024u) ? 2ULL : 1ULL;
     if (!readBlock(bgdtBlk, s_blkBuf)) return false;
-    s_vol.bg0InodeTableBlk = rd32(s_blkBuf, 0x08);
+    s_vol.bg0BlockBitmapBlk = rd32(s_blkBuf, 0x00);
+    s_vol.bg0InodeBitmapBlk = rd32(s_blkBuf, 0x04);
+    s_vol.bg0InodeTableBlk  = rd32(s_blkBuf, 0x08);
     if (s_vol.bg0InodeTableBlk == 0) return false;
 
     // Read Root Directory Inode 2 & count live entries
@@ -297,6 +559,11 @@ void appendDec(char* dst, size_t& pos, size_t cap, uint64_t val) noexcept {
     dst[pos] = '\0';
 }
 
+const char* stripLeadingSlashes(const char* p) noexcept {
+    while (p && (*p == '/' || *p == '\\')) ++p;
+    return p;
+}
+
 int32_t Ext4DeviceControl(micant::abi::MicaDeviceObject* /*dev*/, micant::abi::MicaIrp* irp) noexcept {
     if (!s_vol.mounted || !irp->currentStack.systemBuffer) {
         irp->ioStatus.status = static_cast<int32_t>(0xC0000010u);
@@ -306,6 +573,7 @@ int32_t Ext4DeviceControl(micant::abi::MicaDeviceObject* /*dev*/, micant::abi::M
     }
 
     uint32_t code = irp->currentStack.ioControlCode;
+
     if (code == micant::abi::MICA_IOCTL_EXT4_STAT &&
         irp->currentStack.outputLength >= sizeof(micant::abi::MicaExt4StatReply)) {
         auto* rep = static_cast<micant::abi::MicaExt4StatReply*>(irp->currentStack.systemBuffer);
@@ -331,7 +599,6 @@ int32_t Ext4DeviceControl(micant::abi::MicaDeviceObject* /*dev*/, micant::abi::M
         size_t outPos = 0;
         out[0] = '\0';
 
-        // Re-read root directory live via AHCI DMA
         if (readInode(2u, s_inodeBuf)) {
             uint64_t rootBlk = 0;
             if (resolveInodeExtentBlock(s_inodeBuf, 0, rootBlk) && readBlock(rootBlk, s_dirBuf)) {
@@ -375,31 +642,9 @@ int32_t Ext4DeviceControl(micant::abi::MicaDeviceObject* /*dev*/, micant::abi::M
         memcpy(targetName, irp->currentStack.systemBuffer, nLen);
         targetName[nLen] = '\0';
 
-        // Strip optional leading '/' or '\'
-        const char* cleanName = targetName;
-        while (*cleanName == '/' || *cleanName == '\\') ++cleanName;
-
-        uint32_t foundIno = 0;
-        if (readInode(2u, s_inodeBuf)) {
-            uint64_t rootBlk = 0;
-            if (resolveInodeExtentBlock(s_inodeBuf, 0, rootBlk) && readBlock(rootBlk, s_dirBuf)) {
-                size_t pos = 0;
-                while (pos + sizeof(Ext4DirEntry2) <= s_vol.blockSize) {
-                    const auto* de = reinterpret_cast<const Ext4DirEntry2*>(s_dirBuf + pos);
-                    if (de->rec_len < 8 || pos + de->rec_len > s_vol.blockSize) break;
-                    if (de->inode != 0 && de->name_len > 0) {
-                        const char* nm = reinterpret_cast<const char*>(s_dirBuf + pos + 8);
-                        if (eqName(nm, de->name_len, cleanName)) {
-                            foundIno = de->inode;
-                            break;
-                        }
-                    }
-                    pos += de->rec_len;
-                }
-            }
-        }
+        uint32_t foundIno = findInRootDir(stripLeadingSlashes(targetName));
         if (foundIno == 0 || !readInode(foundIno, s_inodeBuf)) {
-            irp->ioStatus.status = static_cast<int32_t>(0xC0000034u); // STATUS_OBJECT_NAME_NOT_FOUND
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000034u);
             irp->ioStatus.information = 0;
             IoCompleteRequest(irp, 0);
             return irp->ioStatus.status;
@@ -443,6 +688,153 @@ int32_t Ext4DeviceControl(micant::abi::MicaDeviceObject* /*dev*/, micant::abi::M
         return 0;
     }
 
+    // --- VFS Bridge IOCTLs for Standard Win32 E:\ Routing (\DosDevices\E:) ---
+
+    if (code == micant::abi::MICA_IOCTL_EXT4_OPEN_STAT &&
+        irp->currentStack.inputLength >= sizeof(micant::abi::MicaExt4FileInfoReq)) {
+        auto* req = static_cast<micant::abi::MicaExt4FileInfoReq*>(irp->currentStack.systemBuffer);
+        req->name[sizeof(req->name) - 1] = '\0';
+        const char* clean = stripLeadingSlashes(req->name);
+        if (clean[0] == '\0') {
+            req->inodeNum    = 2u;
+            req->fileSize    = s_vol.blockSize;
+            req->isDirectory = 1u;
+            irp->ioStatus.status = 0;
+            irp->ioStatus.information = sizeof(*req);
+            IoCompleteRequest(irp, 0);
+            return 0;
+        }
+        uint32_t ino = findInRootDir(clean);
+        if (ino == 0 && req->createIfMissing != 0) {
+            if (!createEmptyFileInRoot(clean, ino)) {
+                irp->ioStatus.status = static_cast<int32_t>(0xC0000185u);
+                irp->ioStatus.information = 0;
+                IoCompleteRequest(irp, 0);
+                return irp->ioStatus.status;
+            }
+        }
+        if (ino == 0 || !readInode(ino, s_inodeBuf)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000034u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+        uint16_t mode = rd16(s_inodeBuf, 0x00);
+        req->inodeNum    = ino;
+        req->fileSize    = rd32(s_inodeBuf, 0x04);
+        req->isDirectory = ((mode & 0xF000u) == 0x4000u) ? 1u : 0u;
+        irp->ioStatus.status = 0;
+        irp->ioStatus.information = sizeof(*req);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (code == micant::abi::MICA_IOCTL_EXT4_READ_RANGE &&
+        irp->currentStack.inputLength >= sizeof(micant::abi::MicaExt4ReadRangeReq)) {
+        auto* req = static_cast<micant::abi::MicaExt4ReadRangeReq*>(irp->currentStack.systemBuffer);
+        req->outBytesRead = 0;
+        if (req->dstKernelPtr == 0 || !readInode(req->inodeNum, s_inodeBuf)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC000000Du);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+        uint32_t fileSize = rd32(s_inodeBuf, 0x04);
+        if (req->byteOffset >= fileSize || req->length == 0) {
+            irp->ioStatus.status = 0;
+            irp->ioStatus.information = sizeof(*req);
+            IoCompleteRequest(irp, 0);
+            return 0;
+        }
+        uint32_t avail = fileSize - req->byteOffset;
+        uint32_t toRead = (req->length < avail) ? req->length : avail;
+        auto* dst = reinterpret_cast<uint8_t*>(req->dstKernelPtr);
+        uint32_t copied = 0;
+        while (copied < toRead) {
+            uint32_t curOff = req->byteOffset + copied;
+            uint32_t lb     = curOff / s_vol.blockSize;
+            uint32_t inBlk  = curOff % s_vol.blockSize;
+            uint64_t physBlk = 0;
+            if (!resolveInodeExtentBlock(s_inodeBuf, lb, physBlk) || !readBlock(physBlk, s_blkBuf)) {
+                irp->ioStatus.status = static_cast<int32_t>(0xC0000185u);
+                irp->ioStatus.information = 0;
+                IoCompleteRequest(irp, 0);
+                return irp->ioStatus.status;
+            }
+            uint32_t chunk = s_vol.blockSize - inBlk;
+            if (chunk > toRead - copied) chunk = toRead - copied;
+            memcpy(dst + copied, s_blkBuf + inBlk, chunk);
+            copied += chunk;
+        }
+        req->outBytesRead = copied;
+        irp->ioStatus.status = 0;
+        irp->ioStatus.information = sizeof(*req);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (code == micant::abi::MICA_IOCTL_EXT4_WRITE_FILE &&
+        irp->currentStack.inputLength >= sizeof(micant::abi::MicaExt4WriteFileReq)) {
+        auto* req = static_cast<micant::abi::MicaExt4WriteFileReq*>(irp->currentStack.systemBuffer);
+        req->name[sizeof(req->name) - 1] = '\0';
+        const auto* src = reinterpret_cast<const uint8_t*>(req->srcKernelPtr);
+        uint32_t outIno = 0;
+        if (!writeFileContents(stripLeadingSlashes(req->name), src, req->length, outIno)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000185u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+        req->outInodeNum = outIno;
+        irp->ioStatus.status = 0;
+        irp->ioStatus.information = sizeof(*req);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (code == micant::abi::MICA_IOCTL_EXT4_READDIR_AT &&
+        irp->currentStack.inputLength >= sizeof(micant::abi::MicaExt4ReadDirReq)) {
+        auto* req = static_cast<micant::abi::MicaExt4ReadDirReq*>(irp->currentStack.systemBuffer);
+        req->found = 0;
+        req->fileSize = 0;
+        req->isDirectory = 0;
+        req->name[0] = '\0';
+        if (readInode(2u, s_inodeBuf)) {
+            uint64_t rootBlk = 0;
+            if (resolveInodeExtentBlock(s_inodeBuf, 0, rootBlk) && readBlock(rootBlk, s_dirBuf)) {
+                uint32_t cur = 0;
+                size_t pos = 0;
+                while (pos + sizeof(Ext4DirEntry2) <= s_vol.blockSize) {
+                    const auto* de = reinterpret_cast<const Ext4DirEntry2*>(s_dirBuf + pos);
+                    if (de->rec_len < 8 || pos + de->rec_len > s_vol.blockSize) break;
+                    if (de->inode != 0 && de->name_len > 0 && de->name_len < sizeof(req->name)) {
+                        const char* nm = reinterpret_cast<const char*>(s_dirBuf + pos + 8);
+                        if (!(de->name_len == 1 && nm[0] == '.') &&
+                            !(de->name_len == 2 && nm[0] == '.' && nm[1] == '.')) {
+                            if (cur == req->index) {
+                                memcpy(req->name, nm, de->name_len);
+                                req->name[de->name_len] = '\0';
+                                uint8_t fIno[256]{};
+                                if (readInode(de->inode, fIno)) {
+                                    req->fileSize    = rd32(fIno, 0x04);
+                                    req->isDirectory = ((rd16(fIno, 0x00) & 0xF000u) == 0x4000u) ? 1u : 0u;
+                                }
+                                req->found = 1u;
+                                break;
+                            }
+                            cur++;
+                        }
+                    }
+                    pos += de->rec_len;
+                }
+            }
+        }
+        irp->ioStatus.status = req->found ? 0 : static_cast<int32_t>(0x80000006u); // STATUS_NO_MORE_FILES
+        irp->ioStatus.information = sizeof(*req);
+        IoCompleteRequest(irp, 0);
+        return irp->ioStatus.status;
+    }
+
     irp->ioStatus.status = static_cast<int32_t>(0xC0000010u);
     irp->ioStatus.information = 0;
     IoCompleteRequest(irp, 0);
@@ -469,6 +861,6 @@ extern "C" int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* /
 
     drv->driverUnload = &Ext4DriverUnload;
     drv->majorFunction[micant::abi::MICA_IRP_MJ_DEVICE_CONTROL] = &Ext4DeviceControl;
-    DbgPrint("[ext4fs.sys] Runtime DriverEntry OK -> Mounted Disk 1 AHCI Ext4 (CRC32C OK) as \\Device\\Ext4Vol!");
+    DbgPrint("[ext4fs.sys] Runtime DriverEntry OK -> Mounted Disk 1 AHCI Ext4 (R/W CRC32C OK) as \\Device\\Ext4Vol!");
     return 0;
 }

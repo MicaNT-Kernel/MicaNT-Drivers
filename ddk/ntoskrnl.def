@@ -8,4 +8,5 @@ EXPORTS
     KeQuerySystemTime
     MmGetPhysicalAddress
     IoReadDiskSectors
+    IoWriteDiskSectors
     IoGetDiskGeometry

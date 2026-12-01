@@ -30,6 +30,10 @@ inline constexpr uint32_t MICA_IOCTL_PRISMX_RENDER3D = 0x0022000Cu;
 inline constexpr uint32_t MICA_IOCTL_EXT4_STAT       = 0x00220010u;
 inline constexpr uint32_t MICA_IOCTL_EXT4_LIST       = 0x00220014u;
 inline constexpr uint32_t MICA_IOCTL_EXT4_READ       = 0x00220018u;
+inline constexpr uint32_t MICA_IOCTL_EXT4_OPEN_STAT  = 0x0022001Cu;
+inline constexpr uint32_t MICA_IOCTL_EXT4_READ_RANGE = 0x00220020u;
+inline constexpr uint32_t MICA_IOCTL_EXT4_WRITE_FILE = 0x00220024u;
+inline constexpr uint32_t MICA_IOCTL_EXT4_READDIR_AT = 0x00220028u;
 
 inline constexpr uint32_t MICA_SYSINFO_MODULE_CLASS = 11u; // SystemModuleInformation
 
@@ -163,6 +167,38 @@ struct MicaExt4ReadReply {
     char     data[384];
 };
 
+struct MicaExt4FileInfoReq {
+    char     name[64];
+    uint32_t inodeNum;
+    uint32_t fileSize;
+    uint32_t isDirectory;
+    uint32_t createIfMissing;
+};
+
+struct MicaExt4ReadRangeReq {
+    uint32_t inodeNum;
+    uint32_t byteOffset;
+    uint32_t length;
+    uint32_t outBytesRead;
+    uint64_t dstKernelPtr;
+    uint64_t reserved;
+};
+
+struct MicaExt4WriteFileReq {
+    char     name[64];
+    uint32_t length;
+    uint32_t outInodeNum;
+    uint64_t srcKernelPtr;
+};
+
+struct MicaExt4ReadDirReq {
+    uint32_t index;
+    uint32_t fileSize;
+    uint32_t isDirectory;
+    uint32_t found;
+    char     name[64];
+};
+
 struct MicaSystemModuleSnapshot {
     uint32_t              moduleCount;
     uint32_t              smepCoresMask;
@@ -176,6 +212,8 @@ struct MicaSystemModuleSnapshot {
     uint32_t              reclaimedDriverPages;
     uint32_t              tlbShootdowns;
     uint32_t              nvmeMsiVector;
+    uint32_t              nicMsiIrqs;
+    uint32_t              nicMsiVector;
     MicaLoadedModuleEntry modules[16];
 };
 
@@ -187,6 +225,10 @@ static_assert(sizeof(MicaCryptoHashReply) == 24, "MicaCryptoHashReply ABI mismat
 static_assert(sizeof(MicaPrismXRenderReply) == 32, "MicaPrismXRenderReply ABI mismatch");
 static_assert(sizeof(MicaExt4StatReply) == 64, "MicaExt4StatReply ABI mismatch");
 static_assert(sizeof(MicaExt4ReadReply) == 400, "MicaExt4ReadReply ABI mismatch");
-static_assert(sizeof(MicaSystemModuleSnapshot) == 48 + 16 * 136, "MicaSystemModuleSnapshot ABI mismatch");
+static_assert(sizeof(MicaExt4FileInfoReq) == 80, "MicaExt4FileInfoReq ABI mismatch");
+static_assert(sizeof(MicaExt4ReadRangeReq) == 32, "MicaExt4ReadRangeReq ABI mismatch");
+static_assert(sizeof(MicaExt4WriteFileReq) == 80, "MicaExt4WriteFileReq ABI mismatch");
+static_assert(sizeof(MicaExt4ReadDirReq) == 80, "MicaExt4ReadDirReq ABI mismatch");
+static_assert(sizeof(MicaSystemModuleSnapshot) == 56 + 16 * 136, "MicaSystemModuleSnapshot ABI mismatch");
 
 } // namespace micant::abi
