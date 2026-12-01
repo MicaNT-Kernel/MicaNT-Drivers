@@ -152,7 +152,7 @@ if(NOT MSVC)
         target_compile_definitions(micant_sys_samples_compile_verify PRIVATE _HAS_EXCEPTIONS=0)
     else()
         # Allow PE32+ __declspec(dllimport) declarations to compile cleanly under Linux ELF compilers
-        target_compile_definitions(micant_sys_samples_compile_verify PRIVATE "__declspec(x)=")
+        target_compile_options(micant_sys_samples_compile_verify PRIVATE "-D__declspec(x)=")
     endif()
 else()
     target_compile_options(micant_sys_samples_compile_verify PRIVATE /W4 /WX)
