@@ -2,7 +2,7 @@
 
 > **Sovereign Codename:** `TitanSRIOV / NexusSVA`  
 > **Driver Binary:** `pci_sriov.sys`  
-> **Header:** `sriov.hpp`  
+> **Canonical Header:** `include/micant/km/drivers/bus/sriov.hpp`  
 > **Class:** `System` (`{4D36E97D-E325-11CE-BFC1-08002BE10318}`)  
 > **Start Type:** `SERVICE_BOOT_START`  
 
@@ -34,15 +34,14 @@ This driver binds to the following hardware IDs via `sriov.inf`:
 
 ```
 drivers/sriov/
-├── sriov.hpp               # Standalone Driver Core Implementation
 ├── sriov.inf               # Windows Setup & PnP Installation INF File
 ├── CMakeLists.txt             # Standalone Driver CMake Build Specification
 ├── README.md                  # Subsystem Architecture Documentation
-├── include/
-│   └── micant/drivers/
-│       └── sriov.hpp
 └── tests/
     └── test_sriov.cpp      # Comprehensive Standalone Verification Suite
+
+Canonical header (single source of truth, zero drift with MicaNT):
+└── include/micant/km/drivers/bus/sriov.hpp
 ```
 
 ---

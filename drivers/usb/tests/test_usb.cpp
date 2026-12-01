@@ -12,7 +12,7 @@
 #include <map>
 #include <unordered_map>
 
-#include "micant/usb.hpp"
+#include "micant/km/drivers/usb/usb.hpp"
 
 using namespace micant;
 

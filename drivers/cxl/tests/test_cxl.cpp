@@ -12,7 +12,7 @@
 #include <map>
 #include <unordered_map>
 
-#include "micant/cxl.hpp"
+#include "micant/km/drivers/bus/cxl.hpp"
 
 using namespace micant;
 

@@ -12,7 +12,7 @@
 #include <map>
 #include <unordered_map>
 
-#include "micant/pmem.hpp"
+#include "micant/km/drivers/storage/pmem.hpp"
 
 using namespace micant;
 

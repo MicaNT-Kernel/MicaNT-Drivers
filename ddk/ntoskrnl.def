@@ -1,0 +1,9 @@
+LIBRARY ntoskrnl.exe
+EXPORTS
+    DbgPrint
+    IoCreateDevice
+    IoCompleteRequest
+    ExAllocatePoolWithTag
+    ExFreePool
+    KeQuerySystemTime
+    MmGetPhysicalAddress

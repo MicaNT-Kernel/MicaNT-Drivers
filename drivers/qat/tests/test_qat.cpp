@@ -12,7 +12,7 @@
 #include <map>
 #include <unordered_map>
 
-#include "micant/qat.hpp"
+#include "micant/km/drivers/compute/qat.hpp"
 
 using namespace micant;
 

@@ -2,7 +2,7 @@
 
 > **Sovereign Codename:** `TitanDSA / NexusDSA`  
 > **Driver Binary:** `intel_dsa.sys`  
-> **Header:** `dsa.hpp`  
+> **Canonical Header:** `include/micant/km/drivers/compute/dsa.hpp`  
 > **Class:** `System` (`{4D36E97D-E325-11CE-BFC1-08002BE10318}`)  
 > **Start Type:** `SERVICE_SYSTEM_START`  
 
@@ -33,15 +33,14 @@ This driver binds to the following hardware IDs via `dsa.inf`:
 
 ```
 drivers/dsa/
-├── dsa.hpp               # Standalone Driver Core Implementation
 ├── dsa.inf               # Windows Setup & PnP Installation INF File
 ├── CMakeLists.txt             # Standalone Driver CMake Build Specification
 ├── README.md                  # Subsystem Architecture Documentation
-├── include/
-│   └── micant/drivers/
-│       └── dsa.hpp
 └── tests/
     └── test_dsa.cpp      # Comprehensive Standalone Verification Suite
+
+Canonical header (single source of truth, zero drift with MicaNT):
+└── include/micant/km/drivers/compute/dsa.hpp
 ```
 
 ---

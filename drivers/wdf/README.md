@@ -2,7 +2,7 @@
 
 > **Sovereign Codename:** `TitanWDF / AegisWDF`  
 > **Driver Binary:** `Wdf01000.sys`  
-> **Header:** `wdf.hpp`  
+> **Canonical Header:** `include/micant/km/executive/wdf.hpp`  
 > **Class:** `System` (`{4D36E97D-E325-11CE-BFC1-08002BE10318}`)  
 > **Start Type:** `SERVICE_BOOT_START`  
 
@@ -33,15 +33,14 @@ This driver binds to the following hardware IDs via `wdf.inf`:
 
 ```
 drivers/wdf/
-├── wdf.hpp               # Standalone Driver Core Implementation
 ├── wdf.inf               # Windows Setup & PnP Installation INF File
 ├── CMakeLists.txt             # Standalone Driver CMake Build Specification
 ├── README.md                  # Subsystem Architecture Documentation
-├── include/
-│   └── micant/drivers/
-│       └── wdf.hpp
 └── tests/
     └── test_wdf.cpp      # Comprehensive Standalone Verification Suite
+
+Canonical header (single source of truth, zero drift with MicaNT):
+└── include/micant/km/executive/wdf.hpp
 ```
 
 ---

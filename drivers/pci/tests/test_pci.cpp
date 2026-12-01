@@ -12,7 +12,7 @@
 #include <map>
 #include <unordered_map>
 
-#include "micant/pci.hpp"
+#include "micant/km/hal/pci.hpp"
 
 using namespace micant;
 

@@ -2,7 +2,7 @@
 
 > **Sovereign Codename:** `TitanNDIS / RazzleNet`  
 > **Driver Binary:** `ndis.sys`  
-> **Header:** `ndis.hpp`  
+> **Canonical Header:** `include/micant/km/drivers/net/ndis.hpp`  
 > **Class:** `Net` (`{4D36E972-E325-11CE-BFC1-08002BE10318}`)  
 > **Start Type:** `SERVICE_BOOT_START`  
 
@@ -33,15 +33,14 @@ This driver binds to the following hardware IDs via `ndis.inf`:
 
 ```
 drivers/ndis/
-├── ndis.hpp               # Standalone Driver Core Implementation
 ├── ndis.inf               # Windows Setup & PnP Installation INF File
 ├── CMakeLists.txt             # Standalone Driver CMake Build Specification
 ├── README.md                  # Subsystem Architecture Documentation
-├── include/
-│   └── micant/drivers/
-│       └── ndis.hpp
 └── tests/
     └── test_ndis.cpp      # Comprehensive Standalone Verification Suite
+
+Canonical header (single source of truth, zero drift with MicaNT):
+└── include/micant/km/drivers/net/ndis.hpp
 ```
 
 ---

@@ -2,7 +2,7 @@
 
 > **Sovereign Codename:** `TitanUSB / NexusUSB`  
 > **Driver Binary:** `usbxhci.sys`  
-> **Header:** `usb.hpp`  
+> **Canonical Header:** `include/micant/km/drivers/usb/usb.hpp`  
 > **Class:** `USB` (`{36FC9E60-C465-11CF-8056-444553540000}`)  
 > **Start Type:** `SERVICE_BOOT_START`  
 
@@ -33,15 +33,14 @@ This driver binds to the following hardware IDs via `usb.inf`:
 
 ```
 drivers/usb/
-├── usb.hpp               # Standalone Driver Core Implementation
 ├── usb.inf               # Windows Setup & PnP Installation INF File
 ├── CMakeLists.txt             # Standalone Driver CMake Build Specification
 ├── README.md                  # Subsystem Architecture Documentation
-├── include/
-│   └── micant/drivers/
-│       └── usb.hpp
 └── tests/
     └── test_usb.cpp      # Comprehensive Standalone Verification Suite
+
+Canonical header (single source of truth, zero drift with MicaNT):
+└── include/micant/km/drivers/usb/usb.hpp
 ```
 
 ---

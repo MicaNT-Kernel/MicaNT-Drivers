@@ -2,7 +2,7 @@
 
 > **Sovereign Codename:** `TitanIOMMU / AegisIOMMU`  
 > **Driver Binary:** `dmar.sys`  
-> **Header:** `iommu.hpp`  
+> **Canonical Header:** `include/micant/km/hal/iommu.hpp`  
 > **Class:** `System` (`{4D36E97D-E325-11CE-BFC1-08002BE10318}`)  
 > **Start Type:** `SERVICE_BOOT_START`  
 
@@ -34,15 +34,14 @@ This driver binds to the following hardware IDs via `iommu.inf`:
 
 ```
 drivers/iommu/
-├── iommu.hpp               # Standalone Driver Core Implementation
 ├── iommu.inf               # Windows Setup & PnP Installation INF File
 ├── CMakeLists.txt             # Standalone Driver CMake Build Specification
 ├── README.md                  # Subsystem Architecture Documentation
-├── include/
-│   └── micant/drivers/
-│       └── iommu.hpp
 └── tests/
     └── test_iommu.cpp      # Comprehensive Standalone Verification Suite
+
+Canonical header (single source of truth, zero drift with MicaNT):
+└── include/micant/km/hal/iommu.hpp
 ```
 
 ---

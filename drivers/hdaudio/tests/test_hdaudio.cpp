@@ -12,7 +12,7 @@
 #include <map>
 #include <unordered_map>
 
-#include "micant/hdaudio.hpp"
+#include "micant/km/drivers/audio/hdaudio.hpp"
 
 using namespace micant;
 

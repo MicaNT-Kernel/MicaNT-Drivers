@@ -2,7 +2,7 @@
 
 > **Sovereign Codename:** `TitanQAT / NexusQAT`  
 > **Driver Binary:** `intel_qat.sys`  
-> **Header:** `qat.hpp`  
+> **Canonical Header:** `include/micant/km/drivers/compute/qat.hpp`  
 > **Class:** `System` (`{4D36E97D-E325-11CE-BFC1-08002BE10318}`)  
 > **Start Type:** `SERVICE_SYSTEM_START`  
 
@@ -33,15 +33,14 @@ This driver binds to the following hardware IDs via `qat.inf`:
 
 ```
 drivers/qat/
-├── qat.hpp               # Standalone Driver Core Implementation
 ├── qat.inf               # Windows Setup & PnP Installation INF File
 ├── CMakeLists.txt             # Standalone Driver CMake Build Specification
 ├── README.md                  # Subsystem Architecture Documentation
-├── include/
-│   └── micant/drivers/
-│       └── qat.hpp
 └── tests/
     └── test_qat.cpp      # Comprehensive Standalone Verification Suite
+
+Canonical header (single source of truth, zero drift with MicaNT):
+└── include/micant/km/drivers/compute/qat.hpp
 ```
 
 ---

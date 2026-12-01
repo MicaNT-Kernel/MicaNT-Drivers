@@ -1,0 +1,2059 @@
+// ============================================================================
+// PrismX: Freestanding Real-Time 2D Mica Compositor & 3D Software Rasterizer
+//
+// Zero-STL, Zero-Heap, Freestanding ISO C++23 Rendering Core.
+// Designed for both hosted PrismX applications/DLLs and bare-metal freestanding
+// MicaNT Ring-0 / Ring-3 display engines (-ffreestanding -fno-exceptions
+// -fno-rtti -nostdlib).
+//
+// Dependencies: ONLY <cstdint> and <cstddef> (guaranteed freestanding in C++23).
+// Zero <vector>, <string>, <iostream>, <cmath>, <cstring>, or heap allocations.
+// ============================================================================
+
+#pragma once
+
+#if defined(__has_include)
+#  if __has_include(<cstddef>) && __has_include(<cstdint>)
+#    include <cstddef>
+#    include <cstdint>
+#  else
+#    include <stddef.h>
+#    include <stdint.h>
+namespace std {
+using ::size_t;
+using ::ptrdiff_t;
+using ::int8_t;
+using ::uint8_t;
+using ::int16_t;
+using ::uint16_t;
+using ::int32_t;
+using ::uint32_t;
+using ::int64_t;
+using ::uint64_t;
+} // namespace std
+#  endif
+#else
+#  include <cstddef>
+#  include <cstdint>
+#endif
+
+namespace prismx::rt {
+
+// ============================================================================
+// 1. Freestanding IEEE-754 Math Helpers (Zero <cmath> / libm Dependencies)
+// ============================================================================
+
+namespace math {
+
+inline constexpr float kPi       = 3.14159265358979323846f;
+inline constexpr float kTwoPi    = 6.28318530717958647692f;
+inline constexpr float kHalfPi   = 1.57079632679489661923f;
+inline constexpr float kDegToRad = kPi / 180.0f;
+inline constexpr float kRadToDeg = 180.0f / kPi;
+
+[[nodiscard]] constexpr std::uint32_t bitCastU32(float f) noexcept {
+    return __builtin_bit_cast(std::uint32_t, f);
+}
+
+[[nodiscard]] constexpr float bitCastF32(std::uint32_t u) noexcept {
+    return __builtin_bit_cast(float, u);
+}
+
+[[nodiscard]] constexpr bool isFinite(float x) noexcept {
+    return (bitCastU32(x) & 0x7F800000u) != 0x7F800000u;
+}
+
+[[nodiscard]] constexpr bool isNaN(float x) noexcept {
+    return (bitCastU32(x) & 0x7FFFFFFFu) > 0x7F800000u;
+}
+
+[[nodiscard]] constexpr float absf(float x) noexcept {
+    return bitCastF32(bitCastU32(x) & 0x7FFFFFFFu);
+}
+
+[[nodiscard]] constexpr float minf(float a, float b) noexcept {
+    return (a < b) ? a : b;
+}
+
+[[nodiscard]] constexpr float maxf(float a, float b) noexcept {
+    return (a > b) ? a : b;
+}
+
+[[nodiscard]] constexpr float clampf(float x, float lo, float hi) noexcept {
+    return (x < lo) ? lo : ((x > hi) ? hi : x);
+}
+
+[[nodiscard]] constexpr float lerpf(float a, float b, float t) noexcept {
+    return a + (b - a) * t;
+}
+
+[[nodiscard]] constexpr std::int32_t minI32(std::int32_t a, std::int32_t b) noexcept {
+    return (a < b) ? a : b;
+}
+
+[[nodiscard]] constexpr std::int32_t maxI32(std::int32_t a, std::int32_t b) noexcept {
+    return (a > b) ? a : b;
+}
+
+[[nodiscard]] constexpr std::int32_t clampI32(std::int32_t x, std::int32_t lo, std::int32_t hi) noexcept {
+    return (x < lo) ? lo : ((x > hi) ? hi : x);
+}
+
+[[nodiscard]] constexpr std::uint32_t minU32(std::uint32_t a, std::uint32_t b) noexcept {
+    return (a < b) ? a : b;
+}
+
+[[nodiscard]] constexpr std::uint32_t maxU32(std::uint32_t a, std::uint32_t b) noexcept {
+    return (a > b) ? a : b;
+}
+
+[[nodiscard]] constexpr float floorf(float x) noexcept {
+    if (!isFinite(x) || absf(x) >= 8388608.0f) {
+        return x;
+    }
+    const std::int32_t i = static_cast<std::int32_t>(x);
+    const float fi = static_cast<float>(i);
+    return (x < fi) ? (fi - 1.0f) : fi;
+}
+
+[[nodiscard]] constexpr float ceilf(float x) noexcept {
+    if (!isFinite(x) || absf(x) >= 8388608.0f) {
+        return x;
+    }
+    const std::int32_t i = static_cast<std::int32_t>(x);
+    const float fi = static_cast<float>(i);
+    return (x > fi) ? (fi + 1.0f) : fi;
+}
+
+[[nodiscard]] constexpr std::int32_t floorToInt(float x) noexcept {
+    if (!isFinite(x)) {
+        return 0;
+    }
+    const float c = clampf(x, -1000000000.0f, 1000000000.0f);
+    const std::int32_t i = static_cast<std::int32_t>(c);
+    return (c < static_cast<float>(i)) ? (i - 1) : i;
+}
+
+[[nodiscard]] constexpr std::int32_t ceilToInt(float x) noexcept {
+    if (!isFinite(x)) {
+        return 0;
+    }
+    const float c = clampf(x, -1000000000.0f, 1000000000.0f);
+    const std::int32_t i = static_cast<std::int32_t>(c);
+    return (c > static_cast<float>(i)) ? (i + 1) : i;
+}
+
+[[nodiscard]] constexpr std::uint8_t floatToU8(float v) noexcept {
+    const float clamped = clampf(v, 0.0f, 1.0f);
+    return static_cast<std::uint8_t>(clamped * 255.0f + 0.5f);
+}
+
+[[nodiscard]] inline float sqrtf(float x) noexcept {
+    if (isNaN(x)) {
+        return x;
+    }
+    if (x <= 0.0f) {
+        return 0.0f;
+    }
+    if (!isFinite(x)) {
+        return x;
+    }
+
+    float scale = 1.0f;
+    if (x < 1.17549435e-38f) {
+        x *= 16777216.0f;     // 2^24
+        scale = 0.000244140625f; // 2^-12
+    }
+
+    const std::uint32_t u = bitCastU32(x);
+    float g = bitCastF32((u >> 1) + 0x1FC00000u);
+    g = 0.5f * (g + x / g);
+    g = 0.5f * (g + x / g);
+    g = 0.5f * (g + x / g);
+    g = 0.5f * (g + x / g);
+    return g * scale;
+}
+
+[[nodiscard]] inline float rsqrtf(float x) noexcept {
+    const float s = sqrtf(x);
+    return (s > 1e-20f) ? (1.0f / s) : 0.0f;
+}
+
+[[nodiscard]] inline float sinf(float x) noexcept {
+    if (!isFinite(x)) {
+        return 0.0f;
+    }
+    constexpr double kPiD       = 3.1415926535897932384626433832795;
+    constexpr double kTwoPiD    = 6.2831853071795864769252867665590;
+    constexpr double kHalfPiD   = 1.5707963267948966192313216916398;
+    constexpr double kInvTwoPiD = 1.0 / kTwoPiD;
+
+    const double d = static_cast<double>(x);
+    const double cycles = d * kInvTwoPiD;
+    double r = d;
+    if (cycles > -4.5e15 && cycles < 4.5e15) {
+        const std::int64_t q = static_cast<std::int64_t>(cycles >= 0.0 ? (cycles + 0.5) : (cycles - 0.5));
+        r = d - static_cast<double>(q) * kTwoPiD;
+    }
+    if (r > kHalfPiD) {
+        r = kPiD - r;
+    } else if (r < -kHalfPiD) {
+        r = -kPiD - r;
+    }
+
+    const double r2 = r * r;
+    const double poly =
+        1.0 + r2 * (-1.0 / 6.0
+            + r2 * ( 1.0 / 120.0
+            + r2 * (-1.0 / 5040.0
+            + r2 * ( 1.0 / 362880.0
+            + r2 * (-1.0 / 39916800.0
+            + r2 * ( 1.0 / 6227020800.0))))));
+    return static_cast<float>(r * poly);
+}
+
+[[nodiscard]] inline float cosf(float x) noexcept {
+    if (!isFinite(x)) {
+        return 1.0f;
+    }
+    constexpr double kPiD       = 3.1415926535897932384626433832795;
+    constexpr double kTwoPiD    = 6.2831853071795864769252867665590;
+    constexpr double kHalfPiD   = 1.5707963267948966192313216916398;
+    constexpr double kInvTwoPiD = 1.0 / kTwoPiD;
+
+    const double d = static_cast<double>(x);
+    const double cycles = d * kInvTwoPiD;
+    double r = d;
+    if (cycles > -4.5e15 && cycles < 4.5e15) {
+        const std::int64_t q = static_cast<std::int64_t>(cycles >= 0.0 ? (cycles + 0.5) : (cycles - 0.5));
+        r = d - static_cast<double>(q) * kTwoPiD;
+    }
+    if (r < 0.0) {
+        r = -r;
+    }
+    double sign = 1.0;
+    if (r > kHalfPiD) {
+        r = kPiD - r;
+        sign = -1.0;
+    }
+
+    const double r2 = r * r;
+    const double poly =
+        1.0 + r2 * (-0.5
+            + r2 * ( 1.0 / 24.0
+            + r2 * (-1.0 / 720.0
+            + r2 * ( 1.0 / 40320.0
+            + r2 * (-1.0 / 3628800.0
+            + r2 * ( 1.0 / 479001600.0
+            + r2 * (-1.0 / 87178291200.0)))))));
+    return static_cast<float>(sign * poly);
+}
+
+[[nodiscard]] inline float tanf(float x) noexcept {
+    const float c = cosf(x);
+    const float s = sinf(x);
+    if (absf(c) < 1e-12f) {
+        return (s >= 0.0f) ? 1e12f : -1e12f;
+    }
+    return s / c;
+}
+
+[[nodiscard]] inline float powf(float base, float exponent) noexcept {
+    if (exponent == 0.0f) {
+        return 1.0f;
+    }
+    if (!isFinite(base) || !isFinite(exponent) || base <= 0.0f) {
+        return 0.0f;
+    }
+    if (base == 1.0f) {
+        return 1.0f;
+    }
+    if (exponent == 1.0f) {
+        return base;
+    }
+
+    std::int32_t expBiasAdjust = 0;
+    if (base < 1.17549435e-38f) {
+        base *= 16777216.0f; // 2^24
+        expBiasAdjust = -24;
+    }
+
+    const std::uint32_t u = bitCastU32(base);
+    const std::int32_t e = static_cast<std::int32_t>((u >> 23) & 0xFFu) - 127 + expBiasAdjust;
+    const float mf = bitCastF32((u & 0x007FFFFFu) | 0x3F800000u);
+
+    const double m = static_cast<double>(mf);
+    const double y = (m - 1.0) / (m + 1.0);
+    const double y2 = y * y;
+    const double lnM = 2.0 * y * (
+        1.0 + y2 * (1.0 / 3.0
+            + y2 * (1.0 / 5.0
+            + y2 * (1.0 / 7.0
+            + y2 * (1.0 / 9.0
+            + y2 * (1.0 / 11.0
+            + y2 * (1.0 / 13.0)))))));
+
+    constexpr double kLn2 = 0.69314718055994530941723212145818;
+    const double lnBase = lnM + static_cast<double>(e) * kLn2;
+    const double t = (static_cast<double>(exponent) * lnBase) / kLn2;
+
+    if (t < -126.0) {
+        return 0.0f;
+    }
+    if (t > 127.0) {
+        return 3.402823466e+38f;
+    }
+
+    const std::int32_t n = static_cast<std::int32_t>(t >= 0.0 ? (t + 0.5) : (t - 0.5));
+    const double f = (t - static_cast<double>(n)) * kLn2;
+    const double ef =
+        1.0 + f * (1.0
+            + f * (0.5
+            + f * (1.0 / 6.0
+            + f * (1.0 / 24.0
+            + f * (1.0 / 120.0
+            + f * (1.0 / 720.0
+            + f * (1.0 / 5040.0
+            + f * (1.0 / 40320.0))))))));
+
+    const float pow2n = bitCastF32(static_cast<std::uint32_t>(n + 127) << 23);
+    return static_cast<float>(ef * static_cast<double>(pow2n));
+}
+
+} // namespace math
+
+// ============================================================================
+// 2. BGRA32 Pixel Packing & Exact Fixed-Point Alpha Arithmetic
+//    Little-endian word layout: 0xAARRGGBB (memory bytes: [B, G, R, A])
+//    Matches Windows DIB / DXGI_FORMAT_B8G8R8A8_UNORM / UEFI GOP BGRX8.
+// ============================================================================
+
+[[nodiscard]] constexpr std::uint32_t packBGRA(
+    std::uint8_t b, std::uint8_t g, std::uint8_t r, std::uint8_t a = 255u) noexcept {
+    return (static_cast<std::uint32_t>(a) << 24) |
+           (static_cast<std::uint32_t>(r) << 16) |
+           (static_cast<std::uint32_t>(g) << 8)  |
+            static_cast<std::uint32_t>(b);
+}
+
+[[nodiscard]] constexpr std::uint32_t packRGBA(
+    std::uint8_t r, std::uint8_t g, std::uint8_t b, std::uint8_t a = 255u) noexcept {
+    return packBGRA(b, g, r, a);
+}
+
+[[nodiscard]] constexpr std::uint8_t unpackB(std::uint32_t px) noexcept {
+    return static_cast<std::uint8_t>(px & 0xFFu);
+}
+
+[[nodiscard]] constexpr std::uint8_t unpackG(std::uint32_t px) noexcept {
+    return static_cast<std::uint8_t>((px >> 8) & 0xFFu);
+}
+
+[[nodiscard]] constexpr std::uint8_t unpackR(std::uint32_t px) noexcept {
+    return static_cast<std::uint8_t>((px >> 16) & 0xFFu);
+}
+
+[[nodiscard]] constexpr std::uint8_t unpackA(std::uint32_t px) noexcept {
+    return static_cast<std::uint8_t>((px >> 24) & 0xFFu);
+}
+
+// Exact round-to-nearest division by 255 for all x in [0, 65025].
+[[nodiscard]] constexpr std::uint32_t div255(std::uint32_t x) noexcept {
+    return (x + 128u + ((x + 128u) >> 8)) >> 8;
+}
+
+[[nodiscard]] constexpr std::uint8_t clampU8(std::uint32_t v) noexcept {
+    return (v > 255u) ? static_cast<std::uint8_t>(255u) : static_cast<std::uint8_t>(v);
+}
+
+[[nodiscard]] constexpr std::uint32_t premultiplyBGRA(std::uint32_t straightBGRA) noexcept {
+    const std::uint32_t a = unpackA(straightBGRA);
+    if (a == 255u) {
+        return straightBGRA;
+    }
+    if (a == 0u) {
+        return 0u;
+    }
+    const std::uint32_t b = div255(static_cast<std::uint32_t>(unpackB(straightBGRA)) * a);
+    const std::uint32_t g = div255(static_cast<std::uint32_t>(unpackG(straightBGRA)) * a);
+    const std::uint32_t r = div255(static_cast<std::uint32_t>(unpackR(straightBGRA)) * a);
+    return packBGRA(static_cast<std::uint8_t>(b),
+                    static_cast<std::uint8_t>(g),
+                    static_cast<std::uint8_t>(r),
+                    static_cast<std::uint8_t>(a));
+}
+
+[[nodiscard]] constexpr std::uint32_t unpremultiplyBGRA(std::uint32_t premulBGRA) noexcept {
+    const std::uint32_t a = unpackA(premulBGRA);
+    if (a == 255u) {
+        return premulBGRA;
+    }
+    if (a == 0u) {
+        return 0u;
+    }
+    const std::uint32_t half = a >> 1;
+    const std::uint32_t b = (static_cast<std::uint32_t>(unpackB(premulBGRA)) * 255u + half) / a;
+    const std::uint32_t g = (static_cast<std::uint32_t>(unpackG(premulBGRA)) * 255u + half) / a;
+    const std::uint32_t r = (static_cast<std::uint32_t>(unpackR(premulBGRA)) * 255u + half) / a;
+    return packBGRA(clampU8(b), clampU8(g), clampU8(r), static_cast<std::uint8_t>(a));
+}
+
+enum class AlphaMode : std::uint8_t {
+    Straight      = 0,
+    Premultiplied = 1
+};
+
+// Exact Porter-Duff SrcOver for Premultiplied BGRA32:
+//   C_out = C_s + C_d * (1 - A_s)
+//   A_out = A_s + A_d * (1 - A_s)
+[[nodiscard]] constexpr std::uint32_t blendSrcOverPremul(
+    std::uint32_t dstBGRA, std::uint32_t srcBGRA) noexcept {
+    const std::uint32_t sa = unpackA(srcBGRA);
+    if (sa == 0u && (srcBGRA & 0x00FFFFFFu) == 0u) {
+        return dstBGRA;
+    }
+    if (sa == 255u) {
+        return srcBGRA;
+    }
+    const std::uint32_t invSa = 255u - sa;
+    const std::uint32_t outB = static_cast<std::uint32_t>(unpackB(srcBGRA)) +
+                               div255(static_cast<std::uint32_t>(unpackB(dstBGRA)) * invSa);
+    const std::uint32_t outG = static_cast<std::uint32_t>(unpackG(srcBGRA)) +
+                               div255(static_cast<std::uint32_t>(unpackG(dstBGRA)) * invSa);
+    const std::uint32_t outR = static_cast<std::uint32_t>(unpackR(srcBGRA)) +
+                               div255(static_cast<std::uint32_t>(unpackR(dstBGRA)) * invSa);
+    const std::uint32_t outA = sa + div255(static_cast<std::uint32_t>(unpackA(dstBGRA)) * invSa);
+    return packBGRA(clampU8(outB), clampU8(outG), clampU8(outR), clampU8(outA));
+}
+
+// Exact Porter-Duff SrcOver for Straight BGRA32:
+//   A_out = A_s + A_d * (1 - A_s)
+//   C_out = (C_s * A_s + C_d * A_d * (1 - A_s)) / A_out
+[[nodiscard]] constexpr std::uint32_t blendSrcOverStraight(
+    std::uint32_t dstBGRA, std::uint32_t srcBGRA) noexcept {
+    const std::uint32_t sa = unpackA(srcBGRA);
+    if (sa == 0u) {
+        return dstBGRA;
+    }
+    if (sa == 255u) {
+        return srcBGRA;
+    }
+    const std::uint32_t da = unpackA(dstBGRA);
+    if (da == 0u) {
+        return srcBGRA;
+    }
+    const std::uint32_t invSa = 255u - sa;
+    if (da == 255u) {
+        const std::uint32_t outB = div255(static_cast<std::uint32_t>(unpackB(srcBGRA)) * sa +
+                                          static_cast<std::uint32_t>(unpackB(dstBGRA)) * invSa);
+        const std::uint32_t outG = div255(static_cast<std::uint32_t>(unpackG(srcBGRA)) * sa +
+                                          static_cast<std::uint32_t>(unpackG(dstBGRA)) * invSa);
+        const std::uint32_t outR = div255(static_cast<std::uint32_t>(unpackR(srcBGRA)) * sa +
+                                          static_cast<std::uint32_t>(unpackR(dstBGRA)) * invSa);
+        return packBGRA(static_cast<std::uint8_t>(outB),
+                        static_cast<std::uint8_t>(outG),
+                        static_cast<std::uint8_t>(outR),
+                        255u);
+    }
+
+    const std::uint32_t sa255 = sa * 255u;
+    const std::uint32_t daInv = da * invSa;
+    const std::uint32_t aOut255 = sa255 + daInv; // in [1, 65025]
+    const std::uint32_t half = aOut255 >> 1;
+
+    const std::uint32_t outB = (static_cast<std::uint32_t>(unpackB(srcBGRA)) * sa255 +
+                                static_cast<std::uint32_t>(unpackB(dstBGRA)) * daInv + half) / aOut255;
+    const std::uint32_t outG = (static_cast<std::uint32_t>(unpackG(srcBGRA)) * sa255 +
+                                static_cast<std::uint32_t>(unpackG(dstBGRA)) * daInv + half) / aOut255;
+    const std::uint32_t outR = (static_cast<std::uint32_t>(unpackR(srcBGRA)) * sa255 +
+                                static_cast<std::uint32_t>(unpackR(dstBGRA)) * daInv + half) / aOut255;
+    const std::uint32_t outA = div255(aOut255);
+    return packBGRA(clampU8(outB), clampU8(outG), clampU8(outR), clampU8(outA));
+}
+
+[[nodiscard]] constexpr std::uint32_t blendSrcOver(
+    std::uint32_t dstBGRA, std::uint32_t srcBGRA, AlphaMode mode = AlphaMode::Straight) noexcept {
+    return (mode == AlphaMode::Premultiplied)
+        ? blendSrcOverPremul(dstBGRA, srcBGRA)
+        : blendSrcOverStraight(dstBGRA, srcBGRA);
+}
+
+// ============================================================================
+// 3. RectI & Surface32 (Caller-Owned BGRA32 Framebuffer Descriptor)
+// ============================================================================
+
+struct RectI {
+    std::int32_t x{ 0 };
+    std::int32_t y{ 0 };
+    std::int32_t w{ 0 };
+    std::int32_t h{ 0 };
+
+    [[nodiscard]] constexpr std::int64_t right64() const noexcept {
+        return static_cast<std::int64_t>(x) + static_cast<std::int64_t>(w);
+    }
+
+    [[nodiscard]] constexpr std::int64_t bottom64() const noexcept {
+        return static_cast<std::int64_t>(y) + static_cast<std::int64_t>(h);
+    }
+
+    [[nodiscard]] constexpr bool isEmpty() const noexcept {
+        return w <= 0 || h <= 0;
+    }
+
+    [[nodiscard]] constexpr RectI intersect(const RectI& o) const noexcept {
+        if (isEmpty() || o.isEmpty()) {
+            return RectI{ 0, 0, 0, 0 };
+        }
+        const std::int64_t x0 = (x > o.x) ? static_cast<std::int64_t>(x) : static_cast<std::int64_t>(o.x);
+        const std::int64_t y0 = (y > o.y) ? static_cast<std::int64_t>(y) : static_cast<std::int64_t>(o.y);
+        const std::int64_t r0 = right64();
+        const std::int64_t r1 = o.right64();
+        const std::int64_t b0 = bottom64();
+        const std::int64_t b1 = o.bottom64();
+        const std::int64_t x1 = (r0 < r1) ? r0 : r1;
+        const std::int64_t y1 = (b0 < b1) ? b0 : b1;
+        if (x1 <= x0 || y1 <= y0) {
+            return RectI{ 0, 0, 0, 0 };
+        }
+        return RectI{
+            static_cast<std::int32_t>(x0),
+            static_cast<std::int32_t>(y0),
+            static_cast<std::int32_t>(x1 - x0),
+            static_cast<std::int32_t>(y1 - y0)
+        };
+    }
+};
+
+struct Surface32 {
+    std::uint32_t* pixels{ nullptr };
+    std::uint32_t  width{ 0 };
+    std::uint32_t  height{ 0 };
+    std::uint32_t  pitchPixels{ 0 };
+
+    [[nodiscard]] constexpr bool isValid() const noexcept {
+        return pixels != nullptr && width > 0u && height > 0u && pitchPixels >= width;
+    }
+
+    [[nodiscard]] constexpr RectI bounds() const noexcept {
+        return RectI{
+            0, 0,
+            static_cast<std::int32_t>(width),
+            static_cast<std::int32_t>(height)
+        };
+    }
+
+    [[nodiscard]] constexpr bool inBounds(std::int32_t x, std::int32_t y) const noexcept {
+        return isValid() &&
+               x >= 0 && y >= 0 &&
+               static_cast<std::uint32_t>(x) < width &&
+               static_cast<std::uint32_t>(y) < height;
+    }
+
+    [[nodiscard]] constexpr std::uint32_t* rowPtr(std::uint32_t y) const noexcept {
+        return pixels + static_cast<std::size_t>(y) * static_cast<std::size_t>(pitchPixels);
+    }
+
+    [[nodiscard]] constexpr std::uint32_t getPixel(
+        std::int32_t x, std::int32_t y, std::uint32_t fallback = 0u) const noexcept {
+        if (!inBounds(x, y)) {
+            return fallback;
+        }
+        return rowPtr(static_cast<std::uint32_t>(y))[static_cast<std::size_t>(x)];
+    }
+
+    constexpr void putPixel(std::int32_t x, std::int32_t y, std::uint32_t bgra) const noexcept {
+        if (!inBounds(x, y)) {
+            return;
+        }
+        rowPtr(static_cast<std::uint32_t>(y))[static_cast<std::size_t>(x)] = bgra;
+    }
+
+    constexpr void clear(std::uint32_t bgra) const noexcept {
+        if (!isValid()) {
+            return;
+        }
+        for (std::uint32_t y = 0u; y < height; ++y) {
+            std::uint32_t* row = rowPtr(y);
+            for (std::uint32_t x = 0u; x < width; ++x) {
+                row[x] = bgra;
+            }
+        }
+    }
+
+    constexpr void fillRect(
+        std::int32_t x, std::int32_t y, std::int32_t w, std::int32_t h,
+        std::uint32_t bgra, const RectI* clip = nullptr) const noexcept {
+        if (!isValid() || w <= 0 || h <= 0) {
+            return;
+        }
+        RectI r = RectI{ x, y, w, h }.intersect(bounds());
+        if (clip != nullptr) {
+            r = r.intersect(*clip);
+        }
+        if (r.isEmpty()) {
+            return;
+        }
+        const std::uint32_t x0 = static_cast<std::uint32_t>(r.x);
+        const std::uint32_t y0 = static_cast<std::uint32_t>(r.y);
+        const std::uint32_t x1 = x0 + static_cast<std::uint32_t>(r.w);
+        const std::uint32_t y1 = y0 + static_cast<std::uint32_t>(r.h);
+        for (std::uint32_t py = y0; py < y1; ++py) {
+            std::uint32_t* row = rowPtr(py);
+            for (std::uint32_t px = x0; px < x1; ++px) {
+                row[px] = bgra;
+            }
+        }
+    }
+};
+
+// ============================================================================
+// 4. 2D Mica Compositor Primitives (Zero-Heap)
+// ============================================================================
+
+inline void blendPixel(
+    const Surface32& dst,
+    std::int32_t x,
+    std::int32_t y,
+    std::uint32_t srcBGRA,
+    AlphaMode mode = AlphaMode::Straight) noexcept {
+    if (!dst.inBounds(x, y)) {
+        return;
+    }
+    std::uint32_t& slot = dst.rowPtr(static_cast<std::uint32_t>(y))[static_cast<std::size_t>(x)];
+    slot = blendSrcOver(slot, srcBGRA, mode);
+}
+
+inline void fillRectAlpha(
+    const Surface32& dst,
+    std::int32_t x,
+    std::int32_t y,
+    std::int32_t w,
+    std::int32_t h,
+    std::uint32_t srcBGRA,
+    AlphaMode mode = AlphaMode::Straight,
+    const RectI* clip = nullptr) noexcept {
+    if (!dst.isValid() || w <= 0 || h <= 0) {
+        return;
+    }
+    const std::uint32_t sa = unpackA(srcBGRA);
+    if (sa == 0u && (mode == AlphaMode::Straight || (srcBGRA & 0x00FFFFFFu) == 0u)) {
+        return;
+    }
+    RectI r = RectI{ x, y, w, h }.intersect(dst.bounds());
+    if (clip != nullptr) {
+        r = r.intersect(*clip);
+    }
+    if (r.isEmpty()) {
+        return;
+    }
+    if (sa == 255u) {
+        dst.fillRect(r.x, r.y, r.w, r.h, srcBGRA);
+        return;
+    }
+
+    const std::uint32_t x0 = static_cast<std::uint32_t>(r.x);
+    const std::uint32_t y0 = static_cast<std::uint32_t>(r.y);
+    const std::uint32_t x1 = x0 + static_cast<std::uint32_t>(r.w);
+    const std::uint32_t y1 = y0 + static_cast<std::uint32_t>(r.h);
+
+    if (mode == AlphaMode::Premultiplied) {
+        for (std::uint32_t py = y0; py < y1; ++py) {
+            std::uint32_t* row = dst.rowPtr(py);
+            for (std::uint32_t px = x0; px < x1; ++px) {
+                row[px] = blendSrcOverPremul(row[px], srcBGRA);
+            }
+        }
+    } else {
+        for (std::uint32_t py = y0; py < y1; ++py) {
+            std::uint32_t* row = dst.rowPtr(py);
+            for (std::uint32_t px = x0; px < x1; ++px) {
+                row[px] = blendSrcOverStraight(row[px], srcBGRA);
+            }
+        }
+    }
+}
+
+namespace detail {
+
+[[nodiscard]] inline std::uint32_t blendPremulFloatsOverDst(
+    std::uint32_t dstBGRA,
+    float pb, float pg, float pr, float pa,
+    AlphaMode dstMode) noexcept {
+    if (pa <= 0.0f && pb <= 0.0f && pg <= 0.0f && pr <= 0.0f) {
+        return dstBGRA;
+    }
+    const std::uint32_t srcPremul = packBGRA(
+        math::floatToU8(pb),
+        math::floatToU8(pg),
+        math::floatToU8(pr),
+        math::floatToU8(pa));
+    if (dstMode == AlphaMode::Premultiplied) {
+        return blendSrcOverPremul(dstBGRA, srcPremul);
+    }
+    if (unpackA(dstBGRA) == 255u) {
+        return blendSrcOverPremul(dstBGRA, srcPremul);
+    }
+    const std::uint32_t dstPremul = premultiplyBGRA(dstBGRA);
+    const std::uint32_t outPremul = blendSrcOverPremul(dstPremul, srcPremul);
+    return unpremultiplyBGRA(outPremul);
+}
+
+inline void decodeToPremulFloats(
+    std::uint32_t bgra, AlphaMode mode,
+    float& outB, float& outG, float& outR, float& outA) noexcept {
+    constexpr float kInv255 = 1.0f / 255.0f;
+    outA = static_cast<float>(unpackA(bgra)) * kInv255;
+    if (mode == AlphaMode::Premultiplied) {
+        outB = static_cast<float>(unpackB(bgra)) * kInv255;
+        outG = static_cast<float>(unpackG(bgra)) * kInv255;
+        outR = static_cast<float>(unpackR(bgra)) * kInv255;
+    } else {
+        outB = static_cast<float>(unpackB(bgra)) * kInv255 * outA;
+        outG = static_cast<float>(unpackG(bgra)) * kInv255 * outA;
+        outR = static_cast<float>(unpackR(bgra)) * kInv255 * outA;
+    }
+}
+
+} // namespace detail
+
+// Analytic SDF anti-aliased rounded rectangle with optional border.
+// Guarantees exact 4-way mirror symmetry, seam-free fill/border transition,
+// and strict bounds clipping (zero OOB writes).
+inline void drawRoundedRect(
+    const Surface32& dst,
+    std::int32_t x,
+    std::int32_t y,
+    std::int32_t w,
+    std::int32_t h,
+    float cornerRadius,
+    std::uint32_t fillBGRA,
+    std::uint32_t borderBGRA = 0u,
+    float borderWidth = 0.0f,
+    AlphaMode mode = AlphaMode::Straight,
+    const RectI* clip = nullptr) noexcept {
+    if (!dst.isValid() || w <= 0 || h <= 0) {
+        return;
+    }
+
+    const bool hasFill   = (unpackA(fillBGRA) > 0u) || (mode == AlphaMode::Premultiplied && fillBGRA != 0u);
+    const bool hasBorder = (borderWidth > 0.0f) &&
+                           ((unpackA(borderBGRA) > 0u) || (mode == AlphaMode::Premultiplied && borderBGRA != 0u));
+    if (!hasFill && !hasBorder) {
+        return;
+    }
+
+    // Expand evaluation box by 1px for outer anti-aliasing fringe, then clip strictly to surface.
+    const std::int64_t bx0 = static_cast<std::int64_t>(x) - 1;
+    const std::int64_t by0 = static_cast<std::int64_t>(y) - 1;
+    const std::int64_t bx1 = static_cast<std::int64_t>(x) + static_cast<std::int64_t>(w) + 1;
+    const std::int64_t by1 = static_cast<std::int64_t>(y) + static_cast<std::int64_t>(h) + 1;
+
+    const std::int64_t cx0 = (clip != nullptr) ? static_cast<std::int64_t>(clip->x) : 0;
+    const std::int64_t cy0 = (clip != nullptr) ? static_cast<std::int64_t>(clip->y) : 0;
+    const std::int64_t cx1 = (clip != nullptr) ? clip->right64() : static_cast<std::int64_t>(dst.width);
+    const std::int64_t cy1 = (clip != nullptr) ? clip->bottom64() : static_cast<std::int64_t>(dst.height);
+
+    std::int64_t minX = bx0;
+    if (minX < 0) minX = 0;
+    if (minX < cx0) minX = cx0;
+
+    std::int64_t minY = by0;
+    if (minY < 0) minY = 0;
+    if (minY < cy0) minY = cy0;
+
+    std::int64_t maxX = bx1;
+    if (maxX > static_cast<std::int64_t>(dst.width)) maxX = static_cast<std::int64_t>(dst.width);
+    if (maxX > cx1) maxX = cx1;
+
+    std::int64_t maxY = by1;
+    if (maxY > static_cast<std::int64_t>(dst.height)) maxY = static_cast<std::int64_t>(dst.height);
+    if (maxY > cy1) maxY = cy1;
+
+    if (minX >= maxX || minY >= maxY) {
+        return;
+    }
+
+    const float hx = static_cast<float>(w) * 0.5f;
+    const float hy = static_cast<float>(h) * 0.5f;
+    const float centerX = static_cast<float>(x) + hx;
+    const float centerY = static_cast<float>(y) + hy;
+    const float r = math::clampf(cornerRadius, 0.0f, math::minf(hx, hy));
+    const float bw = hasBorder ? math::clampf(borderWidth, 0.0f, math::minf(hx, hy)) : 0.0f;
+    const float innerHx = hx - r;
+    const float innerHy = hy - r;
+
+    float fillPB = 0.0f, fillPG = 0.0f, fillPR = 0.0f, fillPA = 0.0f;
+    float bordPB = 0.0f, bordPG = 0.0f, bordPR = 0.0f, bordPA = 0.0f;
+    if (hasFill) {
+        detail::decodeToPremulFloats(fillBGRA, mode, fillPB, fillPG, fillPR, fillPA);
+    }
+    if (hasBorder) {
+        detail::decodeToPremulFloats(borderBGRA, mode, bordPB, bordPG, bordPR, bordPA);
+    }
+
+    for (std::int64_t py = minY; py < maxY; ++py) {
+        std::uint32_t* row = dst.rowPtr(static_cast<std::uint32_t>(py));
+        const float dy = math::absf((static_cast<float>(py) + 0.5f) - centerY) - innerHy;
+        const float my = math::maxf(dy, 0.0f);
+        const float my2 = my * my;
+
+        for (std::int64_t px = minX; px < maxX; ++px) {
+            const float dx = math::absf((static_cast<float>(px) + 0.5f) - centerX) - innerHx;
+            const float mx = math::maxf(dx, 0.0f);
+            const float outsideDist = math::sqrtf(mx * mx + my2);
+            const float insideDist  = math::minf(math::maxf(dx, dy), 0.0f);
+            const float sd = outsideDist + insideDist - r;
+
+            const float outerCov = math::clampf(0.5f - sd, 0.0f, 1.0f);
+            if (outerCov <= 0.0f) {
+                continue;
+            }
+
+            const float fillCov = hasBorder
+                ? math::clampf(0.5f - (sd + bw), 0.0f, 1.0f)
+                : outerCov;
+            const float borderCov = hasBorder
+                ? math::maxf(0.0f, outerCov - fillCov)
+                : 0.0f;
+
+            std::uint32_t& dstPx = row[static_cast<std::size_t>(px)];
+            if (fillCov >= 1.0f && borderCov <= 0.0f) {
+                if (hasFill) {
+                    dstPx = blendSrcOver(dstPx, fillBGRA, mode);
+                }
+            } else if (borderCov >= 1.0f && fillCov <= 0.0f) {
+                if (hasBorder) {
+                    dstPx = blendSrcOver(dstPx, borderBGRA, mode);
+                }
+            } else {
+                const float pb = fillPB * fillCov + bordPB * borderCov;
+                const float pg = fillPG * fillCov + bordPG * borderCov;
+                const float pr = fillPR * fillCov + bordPR * borderCov;
+                const float pa = fillPA * fillCov + bordPA * borderCov;
+                dstPx = detail::blendPremulFloatsOverDst(dstPx, pb, pg, pr, pa, mode);
+            }
+        }
+    }
+}
+
+// ============================================================================
+// 5. Separable Box-Blur & Acrylic/Mica Backdrop Tint Pass (Zero-Heap)
+// ============================================================================
+
+struct MicaBackdropParams {
+    std::uint32_t blurRadius{ 4u };
+    std::uint32_t blurPasses{ 2u };
+    std::uint32_t tintBGRA{ 0x99202020u };
+    std::uint8_t  luminosityOpacity{ 0u };
+    AlphaMode     tintMode{ AlphaMode::Straight };
+};
+
+namespace detail {
+
+inline void boxBlurLineWithScratch(
+    std::uint32_t* line,
+    std::size_t stride,
+    std::uint32_t len,
+    std::uint32_t radius,
+    std::uint32_t* scratch) noexcept {
+    const std::uint32_t win = 2u * radius + 1u;
+    const std::uint32_t halfWin = radius;
+
+    std::uint32_t sumB = 0u, sumG = 0u, sumR = 0u, sumA = 0u;
+    const std::uint32_t p0 = line[0];
+    sumB += static_cast<std::uint32_t>(unpackB(p0)) * (radius + 1u);
+    sumG += static_cast<std::uint32_t>(unpackG(p0)) * (radius + 1u);
+    sumR += static_cast<std::uint32_t>(unpackR(p0)) * (radius + 1u);
+    sumA += static_cast<std::uint32_t>(unpackA(p0)) * (radius + 1u);
+
+    for (std::uint32_t k = 1u; k <= radius; ++k) {
+        const std::uint32_t idx = (k < len) ? k : (len - 1u);
+        const std::uint32_t px = line[static_cast<std::size_t>(idx) * stride];
+        sumB += unpackB(px);
+        sumG += unpackG(px);
+        sumR += unpackR(px);
+        sumA += unpackA(px);
+    }
+
+    for (std::uint32_t i = 0u; i < len; ++i) {
+        scratch[i] = packBGRA(
+            static_cast<std::uint8_t>((sumB + halfWin) / win),
+            static_cast<std::uint8_t>((sumG + halfWin) / win),
+            static_cast<std::uint8_t>((sumR + halfWin) / win),
+            static_cast<std::uint8_t>((sumA + halfWin) / win));
+
+        const std::uint32_t outIdx = (i <= radius) ? 0u : (i - radius);
+        const std::uint32_t inIdx  = (i + radius + 1u < len) ? (i + radius + 1u) : (len - 1u);
+        const std::uint32_t outPx  = line[static_cast<std::size_t>(outIdx) * stride];
+        const std::uint32_t inPx   = line[static_cast<std::size_t>(inIdx) * stride];
+
+        sumB = sumB - unpackB(outPx) + unpackB(inPx);
+        sumG = sumG - unpackG(outPx) + unpackG(inPx);
+        sumR = sumR - unpackR(outPx) + unpackR(inPx);
+        sumA = sumA - unpackA(outPx) + unpackA(inPx);
+    }
+
+    for (std::uint32_t i = 0u; i < len; ++i) {
+        line[static_cast<std::size_t>(i) * stride] = scratch[i];
+    }
+}
+
+inline void boxBlurLineInPlaceRing(
+    std::uint32_t* line,
+    std::size_t stride,
+    std::uint32_t len,
+    std::uint32_t radius,
+    std::uint32_t* ring,
+    std::uint32_t ringMod) noexcept {
+    const std::uint32_t win = 2u * radius + 1u;
+    const std::uint32_t halfWin = radius;
+    const std::uint32_t firstVal = line[0];
+    const std::uint32_t lastVal  = line[static_cast<std::size_t>(len - 1u) * stride];
+
+    std::uint32_t sumB = static_cast<std::uint32_t>(unpackB(firstVal)) * (radius + 1u);
+    std::uint32_t sumG = static_cast<std::uint32_t>(unpackG(firstVal)) * (radius + 1u);
+    std::uint32_t sumR = static_cast<std::uint32_t>(unpackR(firstVal)) * (radius + 1u);
+    std::uint32_t sumA = static_cast<std::uint32_t>(unpackA(firstVal)) * (radius + 1u);
+
+    for (std::uint32_t k = 1u; k <= radius; ++k) {
+        const std::uint32_t px = (k < len) ? line[static_cast<std::size_t>(k) * stride] : lastVal;
+        sumB += unpackB(px);
+        sumG += unpackG(px);
+        sumR += unpackR(px);
+        sumA += unpackA(px);
+    }
+
+    for (std::uint32_t i = 0u; i < len; ++i) {
+        std::uint32_t& slot = line[static_cast<std::size_t>(i) * stride];
+        const std::uint32_t orig = slot;
+        slot = packBGRA(
+            static_cast<std::uint8_t>((sumB + halfWin) / win),
+            static_cast<std::uint8_t>((sumG + halfWin) / win),
+            static_cast<std::uint8_t>((sumR + halfWin) / win),
+            static_cast<std::uint8_t>((sumA + halfWin) / win));
+
+        const std::uint32_t outPx = (i <= radius) ? firstVal : ring[(i - radius) % ringMod];
+        ring[i % ringMod] = orig;
+
+        const std::uint32_t inIdx = i + radius + 1u;
+        const std::uint32_t inPx  = (inIdx >= len - 1u)
+            ? lastVal
+            : line[static_cast<std::size_t>(inIdx) * stride];
+
+        sumB = sumB - unpackB(outPx) + unpackB(inPx);
+        sumG = sumG - unpackG(outPx) + unpackG(inPx);
+        sumR = sumR - unpackR(outPx) + unpackR(inPx);
+        sumA = sumA - unpackA(outPx) + unpackA(inPx);
+    }
+}
+
+} // namespace detail
+
+// Separable box-blur + optional Mica/Acrylic luminosity & tint pass.
+// Operates with zero heap allocations using either the caller-provided
+// scratch line buffer (recommended size >= max(region.w, region.h)) or an
+// exact small-stack ring buffer in-place.
+inline void applyMicaBackdropBlur(
+    const Surface32& surface,
+    const RectI& region,
+    const MicaBackdropParams& params,
+    std::uint32_t* scratchLine = nullptr,
+    std::size_t scratchCapacity = 0u) noexcept {
+    if (!surface.isValid()) {
+        return;
+    }
+    const RectI r = region.intersect(surface.bounds());
+    if (r.isEmpty()) {
+        return;
+    }
+
+    const std::uint32_t x0 = static_cast<std::uint32_t>(r.x);
+    const std::uint32_t y0 = static_cast<std::uint32_t>(r.y);
+    const std::uint32_t rw = static_cast<std::uint32_t>(r.w);
+    const std::uint32_t rh = static_cast<std::uint32_t>(r.h);
+
+    if (params.blurRadius > 0u && params.blurPasses > 0u) {
+        const std::uint32_t clampedRadius = math::minU32(params.blurRadius, 65535u);
+        const std::uint32_t maxDim = math::maxU32(rw, rh);
+        const bool useFullScratch = (scratchLine != nullptr) && (scratchCapacity >= static_cast<std::size_t>(maxDim));
+
+        if (useFullScratch) {
+            for (std::uint32_t pass = 0u; pass < params.blurPasses; ++pass) {
+                for (std::uint32_t y = 0u; y < rh; ++y) {
+                    std::uint32_t* row = surface.rowPtr(y0 + y) + x0;
+                    detail::boxBlurLineWithScratch(row, 1u, rw, clampedRadius, scratchLine);
+                }
+                for (std::uint32_t x = 0u; x < rw; ++x) {
+                    std::uint32_t* col = surface.rowPtr(y0) + (x0 + x);
+                    detail::boxBlurLineWithScratch(col, surface.pitchPixels, rh, clampedRadius, scratchLine);
+                }
+            }
+        } else {
+            constexpr std::uint32_t kInlineRingCap = 129u; // supports radius up to 128 on ~516 bytes of stack
+            std::uint32_t inlineRing[kInlineRingCap]{};
+
+            std::uint32_t* ringBuf = inlineRing;
+            std::uint32_t ringCap = kInlineRingCap;
+            if (scratchLine != nullptr && scratchCapacity > kInlineRingCap) {
+                ringBuf = scratchLine;
+                ringCap = (scratchCapacity > 65536u) ? 65536u : static_cast<std::uint32_t>(scratchCapacity);
+            }
+            const std::uint32_t effRadius = math::minU32(clampedRadius, ringCap - 1u);
+            const std::uint32_t ringMod = effRadius + 1u;
+
+            if (effRadius > 0u) {
+                for (std::uint32_t pass = 0u; pass < params.blurPasses; ++pass) {
+                    for (std::uint32_t y = 0u; y < rh; ++y) {
+                        std::uint32_t* row = surface.rowPtr(y0 + y) + x0;
+                        detail::boxBlurLineInPlaceRing(row, 1u, rw, effRadius, ringBuf, ringMod);
+                    }
+                    for (std::uint32_t x = 0u; x < rw; ++x) {
+                        std::uint32_t* col = surface.rowPtr(y0) + (x0 + x);
+                        detail::boxBlurLineInPlaceRing(col, surface.pitchPixels, rh, effRadius, ringBuf, ringMod);
+                    }
+                }
+            }
+        }
+    }
+
+    const std::uint32_t tintA = unpackA(params.tintBGRA);
+    const bool applyLuma = params.luminosityOpacity > 0u;
+    const bool applyTint = (tintA > 0u) || (params.tintMode == AlphaMode::Premultiplied && params.tintBGRA != 0u);
+
+    if (!applyLuma && !applyTint) {
+        return;
+    }
+
+    const std::uint32_t tintLuma =
+        (77u * unpackR(params.tintBGRA) + 150u * unpackG(params.tintBGRA) + 29u * unpackB(params.tintBGRA)) >> 8;
+    const std::uint32_t lumaOp = params.luminosityOpacity;
+    const std::uint32_t invLumaOp = 255u - lumaOp;
+
+    for (std::uint32_t y = 0u; y < rh; ++y) {
+        std::uint32_t* row = surface.rowPtr(y0 + y) + x0;
+        for (std::uint32_t x = 0u; x < rw; ++x) {
+            std::uint32_t px = row[x];
+            if (applyLuma) {
+                const std::uint32_t b = div255(static_cast<std::uint32_t>(unpackB(px)) * invLumaOp + tintLuma * lumaOp);
+                const std::uint32_t g = div255(static_cast<std::uint32_t>(unpackG(px)) * invLumaOp + tintLuma * lumaOp);
+                const std::uint32_t rCh = div255(static_cast<std::uint32_t>(unpackR(px)) * invLumaOp + tintLuma * lumaOp);
+                px = packBGRA(static_cast<std::uint8_t>(b),
+                              static_cast<std::uint8_t>(g),
+                              static_cast<std::uint8_t>(rCh),
+                              unpackA(px));
+            }
+            if (applyTint) {
+                px = blendSrcOver(px, params.tintBGRA, params.tintMode);
+            }
+            row[x] = px;
+        }
+    }
+}
+
+// ============================================================================
+// 6. Blit with Clip Rect & Opacity (Zero-Heap)
+// ============================================================================
+
+inline void blitSurfaceAlpha(
+    const Surface32& dst,
+    std::int32_t dstX,
+    std::int32_t dstY,
+    const Surface32& src,
+    const RectI* srcRect = nullptr,
+    const RectI* dstClip = nullptr,
+    std::uint8_t opacity = 255u,
+    AlphaMode mode = AlphaMode::Straight) noexcept {
+    if (!dst.isValid() || !src.isValid() || opacity == 0u) {
+        return;
+    }
+
+    RectI sr = (srcRect != nullptr) ? srcRect->intersect(src.bounds()) : src.bounds();
+    if (sr.isEmpty()) {
+        return;
+    }
+
+    const RectI dstDesired{ dstX, dstY, sr.w, sr.h };
+    RectI dr = dstDesired.intersect(dst.bounds());
+    if (dstClip != nullptr) {
+        dr = dr.intersect(*dstClip);
+    }
+    if (dr.isEmpty()) {
+        return;
+    }
+
+    const std::int64_t offX = static_cast<std::int64_t>(dr.x) - static_cast<std::int64_t>(dstX);
+    const std::int64_t offY = static_cast<std::int64_t>(dr.y) - static_cast<std::int64_t>(dstY);
+    const std::uint32_t sx0 = static_cast<std::uint32_t>(static_cast<std::int64_t>(sr.x) + offX);
+    const std::uint32_t sy0 = static_cast<std::uint32_t>(static_cast<std::int64_t>(sr.y) + offY);
+    const std::uint32_t dx0 = static_cast<std::uint32_t>(dr.x);
+    const std::uint32_t dy0 = static_cast<std::uint32_t>(dr.y);
+    const std::uint32_t copyW = static_cast<std::uint32_t>(dr.w);
+    const std::uint32_t copyH = static_cast<std::uint32_t>(dr.h);
+
+    const std::uint32_t op = opacity;
+    for (std::uint32_t rowIdx = 0u; rowIdx < copyH; ++rowIdx) {
+        const std::uint32_t* sRow = src.rowPtr(sy0 + rowIdx) + sx0;
+        std::uint32_t* dRow = dst.rowPtr(dy0 + rowIdx) + dx0;
+
+        if (op == 255u) {
+            if (mode == AlphaMode::Premultiplied) {
+                for (std::uint32_t x = 0u; x < copyW; ++x) {
+                    dRow[x] = blendSrcOverPremul(dRow[x], sRow[x]);
+                }
+            } else {
+                for (std::uint32_t x = 0u; x < copyW; ++x) {
+                    dRow[x] = blendSrcOverStraight(dRow[x], sRow[x]);
+                }
+            }
+        } else if (mode == AlphaMode::Premultiplied) {
+            for (std::uint32_t x = 0u; x < copyW; ++x) {
+                const std::uint32_t sp = sRow[x];
+                const std::uint32_t scaled = packBGRA(
+                    static_cast<std::uint8_t>(div255(static_cast<std::uint32_t>(unpackB(sp)) * op)),
+                    static_cast<std::uint8_t>(div255(static_cast<std::uint32_t>(unpackG(sp)) * op)),
+                    static_cast<std::uint8_t>(div255(static_cast<std::uint32_t>(unpackR(sp)) * op)),
+                    static_cast<std::uint8_t>(div255(static_cast<std::uint32_t>(unpackA(sp)) * op)));
+                dRow[x] = blendSrcOverPremul(dRow[x], scaled);
+            }
+        } else {
+            for (std::uint32_t x = 0u; x < copyW; ++x) {
+                const std::uint32_t sp = sRow[x];
+                const std::uint32_t sa = div255(static_cast<std::uint32_t>(unpackA(sp)) * op);
+                const std::uint32_t scaled = (sp & 0x00FFFFFFu) | (sa << 24);
+                dRow[x] = blendSrcOverStraight(dRow[x], scaled);
+            }
+        }
+    }
+}
+
+// ============================================================================
+// 7. 3D Math Types: Vec2f, Vec3f, Vec4f, Mat4f (Column-Vector, D3D Depth [0,1])
+// ============================================================================
+
+struct Vec2f {
+    float x{ 0.0f };
+    float y{ 0.0f };
+
+    constexpr Vec2f() noexcept = default;
+    constexpr Vec2f(float x_, float y_) noexcept : x(x_), y(y_) {}
+
+    [[nodiscard]] constexpr Vec2f operator+(const Vec2f& o) const noexcept { return { x + o.x, y + o.y }; }
+    [[nodiscard]] constexpr Vec2f operator-(const Vec2f& o) const noexcept { return { x - o.x, y - o.y }; }
+    [[nodiscard]] constexpr Vec2f operator*(float s) const noexcept { return { x * s, y * s }; }
+
+    [[nodiscard]] static constexpr Vec2f lerp(const Vec2f& a, const Vec2f& b, float t) noexcept {
+        return { a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t };
+    }
+};
+
+struct Vec3f {
+    float x{ 0.0f };
+    float y{ 0.0f };
+    float z{ 0.0f };
+
+    constexpr Vec3f() noexcept = default;
+    constexpr Vec3f(float x_, float y_, float z_) noexcept : x(x_), y(y_), z(z_) {}
+    explicit constexpr Vec3f(float s) noexcept : x(s), y(s), z(s) {}
+
+    [[nodiscard]] constexpr Vec3f operator-() const noexcept { return { -x, -y, -z }; }
+    [[nodiscard]] constexpr Vec3f operator+(const Vec3f& o) const noexcept { return { x + o.x, y + o.y, z + o.z }; }
+    [[nodiscard]] constexpr Vec3f operator-(const Vec3f& o) const noexcept { return { x - o.x, y - o.y, z - o.z }; }
+    [[nodiscard]] constexpr Vec3f operator*(float s) const noexcept { return { x * s, y * s, z * s }; }
+    [[nodiscard]] constexpr Vec3f operator*(const Vec3f& o) const noexcept { return { x * o.x, y * o.y, z * o.z }; }
+    [[nodiscard]] constexpr Vec3f operator/(float s) const noexcept { return { x / s, y / s, z / s }; }
+
+    [[nodiscard]] constexpr float dot(const Vec3f& o) const noexcept {
+        return x * o.x + y * o.y + z * o.z;
+    }
+
+    [[nodiscard]] constexpr Vec3f cross(const Vec3f& o) const noexcept {
+        return {
+            y * o.z - z * o.y,
+            z * o.x - x * o.z,
+            x * o.y - y * o.x
+        };
+    }
+
+    [[nodiscard]] constexpr float lengthSq() const noexcept {
+        return dot(*this);
+    }
+
+    [[nodiscard]] inline float length() const noexcept {
+        return math::sqrtf(lengthSq());
+    }
+
+    [[nodiscard]] inline Vec3f normalized() const noexcept {
+        const float lenSq = lengthSq();
+        if (lenSq <= 1e-24f) {
+            return Vec3f{ 0.0f, 0.0f, 0.0f };
+        }
+        const float invLen = 1.0f / math::sqrtf(lenSq);
+        return { x * invLen, y * invLen, z * invLen };
+    }
+
+    [[nodiscard]] static constexpr Vec3f lerp(const Vec3f& a, const Vec3f& b, float t) noexcept {
+        return {
+            a.x + (b.x - a.x) * t,
+            a.y + (b.y - a.y) * t,
+            a.z + (b.z - a.z) * t
+        };
+    }
+};
+
+struct Vec4f {
+    float x{ 0.0f };
+    float y{ 0.0f };
+    float z{ 0.0f };
+    float w{ 1.0f };
+
+    constexpr Vec4f() noexcept = default;
+    constexpr Vec4f(float x_, float y_, float z_, float w_) noexcept : x(x_), y(y_), z(z_), w(w_) {}
+    constexpr Vec4f(const Vec3f& v, float w_) noexcept : x(v.x), y(v.y), z(v.z), w(w_) {}
+
+    [[nodiscard]] constexpr Vec3f xyz() const noexcept { return { x, y, z }; }
+    [[nodiscard]] constexpr Vec4f operator+(const Vec4f& o) const noexcept { return { x + o.x, y + o.y, z + o.z, w + o.w }; }
+    [[nodiscard]] constexpr Vec4f operator-(const Vec4f& o) const noexcept { return { x - o.x, y - o.y, z - o.z, w - o.w }; }
+    [[nodiscard]] constexpr Vec4f operator*(float s) const noexcept { return { x * s, y * s, z * s, w * s }; }
+
+    [[nodiscard]] constexpr float dot(const Vec4f& o) const noexcept {
+        return x * o.x + y * o.y + z * o.z + w * o.w;
+    }
+
+    [[nodiscard]] static constexpr Vec4f lerp(const Vec4f& a, const Vec4f& b, float t) noexcept {
+        return {
+            a.x + (b.x - a.x) * t,
+            a.y + (b.y - a.y) * t,
+            a.z + (b.z - a.z) * t,
+            a.w + (b.w - a.w) * t
+        };
+    }
+};
+
+// Row-major 4x4 matrix using column-vector multiplication (v_out = M * v_in).
+// Default perspective / lookAt use Left-Handed Direct3D convention
+// (+X right, +Y up, +Z forward, clip-space z in [0, w]).
+struct Mat4f {
+    float m[4][4]{
+        { 1.0f, 0.0f, 0.0f, 0.0f },
+        { 0.0f, 1.0f, 0.0f, 0.0f },
+        { 0.0f, 0.0f, 1.0f, 0.0f },
+        { 0.0f, 0.0f, 0.0f, 1.0f }
+    };
+
+    [[nodiscard]] static constexpr Mat4f identity() noexcept {
+        return Mat4f{};
+    }
+
+    [[nodiscard]] static constexpr Mat4f zero() noexcept {
+        Mat4f r{};
+        for (int i = 0; i < 4; ++i) {
+            for (int j = 0; j < 4; ++j) {
+                r.m[i][j] = 0.0f;
+            }
+        }
+        return r;
+    }
+
+    [[nodiscard]] static constexpr Mat4f translation(float tx, float ty, float tz) noexcept {
+        Mat4f r = identity();
+        r.m[0][3] = tx;
+        r.m[1][3] = ty;
+        r.m[2][3] = tz;
+        return r;
+    }
+
+    [[nodiscard]] static constexpr Mat4f translation(const Vec3f& t) noexcept {
+        return translation(t.x, t.y, t.z);
+    }
+
+    [[nodiscard]] static constexpr Mat4f scale(float sx, float sy, float sz) noexcept {
+        Mat4f r = identity();
+        r.m[0][0] = sx;
+        r.m[1][1] = sy;
+        r.m[2][2] = sz;
+        return r;
+    }
+
+    [[nodiscard]] static constexpr Mat4f scale(float s) noexcept {
+        return scale(s, s, s);
+    }
+
+    [[nodiscard]] static inline Mat4f rotationX(float radians) noexcept {
+        Mat4f r = identity();
+        const float c = math::cosf(radians);
+        const float s = math::sinf(radians);
+        r.m[1][1] =  c;
+        r.m[1][2] = -s;
+        r.m[2][1] =  s;
+        r.m[2][2] =  c;
+        return r;
+    }
+
+    [[nodiscard]] static inline Mat4f rotationY(float radians) noexcept {
+        Mat4f r = identity();
+        const float c = math::cosf(radians);
+        const float s = math::sinf(radians);
+        r.m[0][0] =  c;
+        r.m[0][2] =  s;
+        r.m[2][0] = -s;
+        r.m[2][2] =  c;
+        return r;
+    }
+
+    [[nodiscard]] static inline Mat4f rotationZ(float radians) noexcept {
+        Mat4f r = identity();
+        const float c = math::cosf(radians);
+        const float s = math::sinf(radians);
+        r.m[0][0] =  c;
+        r.m[0][1] = -s;
+        r.m[1][0] =  s;
+        r.m[1][1] =  c;
+        return r;
+    }
+
+    [[nodiscard]] static inline Mat4f lookAtLH(const Vec3f& eye, const Vec3f& target, const Vec3f& up) noexcept {
+        const Vec3f zAxis = (target - eye).normalized();
+        const Vec3f xAxis = up.cross(zAxis).normalized();
+        const Vec3f yAxis = zAxis.cross(xAxis);
+
+        Mat4f r = identity();
+        r.m[0][0] = xAxis.x; r.m[0][1] = xAxis.y; r.m[0][2] = xAxis.z; r.m[0][3] = -xAxis.dot(eye);
+        r.m[1][0] = yAxis.x; r.m[1][1] = yAxis.y; r.m[1][2] = yAxis.z; r.m[1][3] = -yAxis.dot(eye);
+        r.m[2][0] = zAxis.x; r.m[2][1] = zAxis.y; r.m[2][2] = zAxis.z; r.m[2][3] = -zAxis.dot(eye);
+        return r;
+    }
+
+    [[nodiscard]] static inline Mat4f lookAtRH(const Vec3f& eye, const Vec3f& target, const Vec3f& up) noexcept {
+        const Vec3f zAxis = (eye - target).normalized();
+        const Vec3f xAxis = up.cross(zAxis).normalized();
+        const Vec3f yAxis = zAxis.cross(xAxis);
+
+        Mat4f r = identity();
+        r.m[0][0] = xAxis.x; r.m[0][1] = xAxis.y; r.m[0][2] = xAxis.z; r.m[0][3] = -xAxis.dot(eye);
+        r.m[1][0] = yAxis.x; r.m[1][1] = yAxis.y; r.m[1][2] = yAxis.z; r.m[1][3] = -yAxis.dot(eye);
+        r.m[2][0] = zAxis.x; r.m[2][1] = zAxis.y; r.m[2][2] = zAxis.z; r.m[2][3] = -zAxis.dot(eye);
+        return r;
+    }
+
+    [[nodiscard]] static inline Mat4f lookAt(const Vec3f& eye, const Vec3f& target, const Vec3f& up) noexcept {
+        return lookAtLH(eye, target, up);
+    }
+
+    // Left-Handed Perspective Projection mapping z_view in [nearZ, farZ] to z_ndc in [0, 1].
+    [[nodiscard]] static inline Mat4f perspectiveLH(float fovYRad, float aspect, float nearZ, float farZ) noexcept {
+        Mat4f r = zero();
+        if (aspect <= 1e-6f || nearZ <= 0.0f || farZ <= nearZ) {
+            return identity();
+        }
+        const float yScale = 1.0f / math::tanf(fovYRad * 0.5f);
+        const float xScale = yScale / aspect;
+        const float q = farZ / (farZ - nearZ);
+
+        r.m[0][0] = xScale;
+        r.m[1][1] = yScale;
+        r.m[2][2] = q;
+        r.m[2][3] = -nearZ * q;
+        r.m[3][2] = 1.0f;
+        return r;
+    }
+
+    // Right-Handed Perspective Projection mapping z_view in [-nearZ, -farZ] to z_ndc in [0, 1].
+    [[nodiscard]] static inline Mat4f perspectiveRH(float fovYRad, float aspect, float nearZ, float farZ) noexcept {
+        Mat4f r = zero();
+        if (aspect <= 1e-6f || nearZ <= 0.0f || farZ <= nearZ) {
+            return identity();
+        }
+        const float yScale = 1.0f / math::tanf(fovYRad * 0.5f);
+        const float xScale = yScale / aspect;
+        const float q = farZ / (nearZ - farZ);
+
+        r.m[0][0] = xScale;
+        r.m[1][1] = yScale;
+        r.m[2][2] = q;
+        r.m[2][3] = nearZ * q;
+        r.m[3][2] = -1.0f;
+        return r;
+    }
+
+    [[nodiscard]] static inline Mat4f perspective(float fovYRad, float aspect, float nearZ, float farZ) noexcept {
+        return perspectiveLH(fovYRad, aspect, nearZ, farZ);
+    }
+
+    [[nodiscard]] constexpr Mat4f operator*(const Mat4f& o) const noexcept {
+        Mat4f r = zero();
+        for (int row = 0; row < 4; ++row) {
+            for (int col = 0; col < 4; ++col) {
+                r.m[row][col] =
+                    m[row][0] * o.m[0][col] +
+                    m[row][1] * o.m[1][col] +
+                    m[row][2] * o.m[2][col] +
+                    m[row][3] * o.m[3][col];
+            }
+        }
+        return r;
+    }
+
+    [[nodiscard]] constexpr Vec4f operator*(const Vec4f& v) const noexcept {
+        return {
+            m[0][0] * v.x + m[0][1] * v.y + m[0][2] * v.z + m[0][3] * v.w,
+            m[1][0] * v.x + m[1][1] * v.y + m[1][2] * v.z + m[1][3] * v.w,
+            m[2][0] * v.x + m[2][1] * v.y + m[2][2] * v.z + m[2][3] * v.w,
+            m[3][0] * v.x + m[3][1] * v.y + m[3][2] * v.z + m[3][3] * v.w
+        };
+    }
+
+    [[nodiscard]] constexpr Vec3f transformPoint(const Vec3f& p) const noexcept {
+        const Vec4f r = (*this) * Vec4f{ p.x, p.y, p.z, 1.0f };
+        return { r.x, r.y, r.z };
+    }
+
+    [[nodiscard]] constexpr Vec3f transformVector(const Vec3f& v) const noexcept {
+        return {
+            m[0][0] * v.x + m[0][1] * v.y + m[0][2] * v.z,
+            m[1][0] * v.x + m[1][1] * v.y + m[1][2] * v.z,
+            m[2][0] * v.x + m[2][1] * v.y + m[2][2] * v.z
+        };
+    }
+
+    // Cofactor (adjugate transpose) of upper-left 3x3 for exact normal transform under non-uniform scale.
+    [[nodiscard]] inline Vec3f transformNormal(const Vec3f& n) const noexcept {
+        const float c00 =  (m[1][1] * m[2][2] - m[1][2] * m[2][1]);
+        const float c01 = -(m[1][0] * m[2][2] - m[1][2] * m[2][0]);
+        const float c02 =  (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+
+        const float c10 = -(m[0][1] * m[2][2] - m[0][2] * m[2][1]);
+        const float c11 =  (m[0][0] * m[2][2] - m[0][2] * m[2][0]);
+        const float c12 = -(m[0][0] * m[2][1] - m[0][1] * m[2][0]);
+
+        const float c20 =  (m[0][1] * m[1][2] - m[0][2] * m[1][1]);
+        const float c21 = -(m[0][0] * m[1][2] - m[0][2] * m[1][0]);
+        const float c22 =  (m[0][0] * m[1][1] - m[0][1] * m[1][0]);
+
+        const float det = m[0][0] * c00 + m[0][1] * c01 + m[0][2] * c02;
+        if (math::absf(det) <= 1e-20f) {
+            return transformVector(n).normalized();
+        }
+        const Vec3f out{
+            c00 * n.x + c01 * n.y + c02 * n.z,
+            c10 * n.x + c11 * n.y + c12 * n.z,
+            c20 * n.x + c21 * n.y + c22 * n.z
+        };
+        return (det < 0.0f ? -out : out).normalized();
+    }
+};
+
+// ============================================================================
+// 8. 3D Software Rasterizer Pipeline (Zero-Heap, Perspective-Correct, Clipped)
+// ============================================================================
+
+enum class TextureFilter : std::uint8_t {
+    Nearest  = 0,
+    Bilinear = 1
+};
+
+enum class TextureWrap : std::uint8_t {
+    Clamp  = 0,
+    Repeat = 1
+};
+
+enum class CullMode : std::uint8_t {
+    None  = 0,
+    Back  = 1,
+    Front = 2
+};
+
+struct TextureView {
+    const std::uint32_t* pixels{ nullptr };
+    std::uint32_t        width{ 0u };
+    std::uint32_t        height{ 0u };
+    std::uint32_t        pitchPixels{ 0u };
+    TextureFilter        filter{ TextureFilter::Nearest };
+    TextureWrap          wrap{ TextureWrap::Repeat };
+
+    [[nodiscard]] constexpr bool isValid() const noexcept {
+        return pixels != nullptr && width > 0u && height > 0u && pitchPixels >= width;
+    }
+};
+
+struct DirectionalLight {
+    Vec3f directionToLight{ 0.57735027f, 0.57735027f, -0.57735027f };
+    Vec3f color{ 1.0f, 1.0f, 1.0f };
+    Vec3f ambient{ 0.15f, 0.15f, 0.15f };
+    float specularStrength{ 0.4f };
+    float shininess{ 32.0f };
+    bool  enabled{ true };
+};
+
+struct Vertex3D {
+    Vec3f position{};
+    Vec3f normal{ 0.0f, 0.0f, -1.0f };
+    Vec2f uv{};
+    Vec3f color{ 1.0f, 1.0f, 1.0f };
+};
+
+struct RenderState3D {
+    Mat4f              model{ Mat4f::identity() };
+    Mat4f              view{ Mat4f::identity() };
+    Mat4f              projection{ Mat4f::identity() };
+    Vec3f              cameraPos{ 0.0f, 0.0f, 0.0f };
+    DirectionalLight   light{};
+    const TextureView* texture{ nullptr };
+    const RectI*       viewport{ nullptr };
+    const RectI*       scissor{ nullptr };
+    CullMode           cullMode{ CullMode::None };
+    bool               frontCounterClockwise{ false };
+    bool               depthTest{ true };
+    bool               depthWrite{ true };
+    bool               alphaBlend{ false };
+};
+
+struct RasterStats {
+    std::uint32_t trianglesSubmitted{ 0u };
+    std::uint32_t trianglesClipped{ 0u };
+    std::uint32_t trianglesCulled{ 0u };
+    std::uint32_t trianglesRasterized{ 0u };
+    std::uint64_t pixelsShaded{ 0u };
+};
+
+inline void clearDepthBuffer(
+    float* depthBuf,
+    std::uint32_t width,
+    std::uint32_t height,
+    std::uint32_t pitchPixels = 0u,
+    float clearValue = 1.0f) noexcept {
+    if (depthBuf == nullptr || width == 0u || height == 0u) {
+        return;
+    }
+    const std::uint32_t stride = (pitchPixels >= width) ? pitchPixels : width;
+    for (std::uint32_t y = 0u; y < height; ++y) {
+        float* row = depthBuf + static_cast<std::size_t>(y) * static_cast<std::size_t>(stride);
+        for (std::uint32_t x = 0u; x < width; ++x) {
+            row[x] = clearValue;
+        }
+    }
+}
+
+namespace detail {
+
+[[nodiscard]] constexpr std::int32_t resolveTexCoord(
+    std::int32_t coord, std::int32_t size, TextureWrap wrap) noexcept {
+    if (wrap == TextureWrap::Repeat) {
+        std::int32_t m = coord % size;
+        return (m < 0) ? (m + size) : m;
+    }
+    return math::clampI32(coord, 0, size - 1);
+}
+
+[[nodiscard]] inline Vec4f fetchTexel(
+    const TextureView& tex, std::int32_t x, std::int32_t y) noexcept {
+    constexpr float kInv255 = 1.0f / 255.0f;
+    const std::int32_t cx = resolveTexCoord(x, static_cast<std::int32_t>(tex.width), tex.wrap);
+    const std::int32_t cy = resolveTexCoord(y, static_cast<std::int32_t>(tex.height), tex.wrap);
+    const std::uint32_t px = tex.pixels[static_cast<std::size_t>(cy) * tex.pitchPixels + static_cast<std::size_t>(cx)];
+    return Vec4f{
+        static_cast<float>(unpackR(px)) * kInv255,
+        static_cast<float>(unpackG(px)) * kInv255,
+        static_cast<float>(unpackB(px)) * kInv255,
+        static_cast<float>(unpackA(px)) * kInv255
+    };
+}
+
+[[nodiscard]] inline Vec4f sampleTexture(const TextureView& tex, float u, float v) noexcept {
+    if (!tex.isValid()) {
+        return Vec4f{ 1.0f, 1.0f, 1.0f, 1.0f };
+    }
+    const float fu = (tex.wrap == TextureWrap::Repeat) ? (u - math::floorf(u)) : math::clampf(u, 0.0f, 1.0f);
+    const float fv = (tex.wrap == TextureWrap::Repeat) ? (v - math::floorf(v)) : math::clampf(v, 0.0f, 1.0f);
+
+    if (tex.filter == TextureFilter::Nearest) {
+        const std::int32_t tx = math::floorToInt(fu * static_cast<float>(tex.width));
+        const std::int32_t ty = math::floorToInt(fv * static_cast<float>(tex.height));
+        return fetchTexel(tex, tx, ty);
+    }
+
+    const float sx = fu * static_cast<float>(tex.width) - 0.5f;
+    const float sy = fv * static_cast<float>(tex.height) - 0.5f;
+    const std::int32_t x0 = math::floorToInt(sx);
+    const std::int32_t y0 = math::floorToInt(sy);
+    const float tx = sx - static_cast<float>(x0);
+    const float ty = sy - static_cast<float>(y0);
+
+    const Vec4f c00 = fetchTexel(tex, x0,     y0);
+    const Vec4f c10 = fetchTexel(tex, x0 + 1, y0);
+    const Vec4f c01 = fetchTexel(tex, x0,     y0 + 1);
+    const Vec4f c11 = fetchTexel(tex, x0 + 1, y0 + 1);
+
+    const Vec4f top = Vec4f::lerp(c00, c10, tx);
+    const Vec4f bot = Vec4f::lerp(c01, c11, tx);
+    return Vec4f::lerp(top, bot, ty);
+}
+
+struct ClipVertex {
+    Vec4f clipPos{};
+    Vec3f worldPos{};
+    Vec3f worldNormal{};
+    Vec3f color{};
+    Vec2f uv{};
+
+    [[nodiscard]] static constexpr ClipVertex lerp(const ClipVertex& a, const ClipVertex& b, float t) noexcept {
+        return ClipVertex{
+            Vec4f::lerp(a.clipPos, b.clipPos, t),
+            Vec3f::lerp(a.worldPos, b.worldPos, t),
+            Vec3f::lerp(a.worldNormal, b.worldNormal, t),
+            Vec3f::lerp(a.color, b.color, t),
+            Vec2f::lerp(a.uv, b.uv, t)
+        };
+    }
+};
+
+inline constexpr float kMinClipW = 1e-5f;
+
+[[nodiscard]] constexpr bool clipPosFinite(const Vec4f& c) noexcept {
+    return math::isFinite(c.x) && math::isFinite(c.y) && math::isFinite(c.z) && math::isFinite(c.w);
+}
+
+// Signed distance to each of the 7 homogeneous frustum clip planes (inside iff >= 0).
+// Direct3D / Vulkan clip volume: z in [0, w], x in [-w, w], y in [-w, w], w >= kMinClipW.
+[[nodiscard]] constexpr float evalClipPlane(const Vec4f& c, int planeIdx) noexcept {
+    switch (planeIdx) {
+        case 0: return c.z;              // Near:   z >= 0
+        case 1: return c.w - kMinClipW;  // Positive W guard: w >= kMinClipW
+        case 2: return c.w - c.z;        // Far:    z <= w
+        case 3: return c.w + c.x;        // Left:   x >= -w
+        case 4: return c.w - c.x;        // Right:  x <= w
+        case 5: return c.w + c.y;        // Bottom: y >= -w
+        case 6: return c.w - c.y;        // Top:    y <= w
+        default: return 1.0f;
+    }
+}
+
+[[nodiscard]] constexpr std::uint32_t computeClipOutcode(const Vec4f& c) noexcept {
+    std::uint32_t code = 0u;
+    for (int p = 0; p < 7; ++p) {
+        if (evalClipPlane(c, p) < 0.0f) {
+            code |= (1u << static_cast<unsigned>(p));
+        }
+    }
+    return code;
+}
+
+inline int clipPolygonAgainstPlane(
+    const ClipVertex* inVerts,
+    int inCount,
+    ClipVertex* outVerts,
+    int maxOutVerts,
+    int planeIdx) noexcept {
+    if (inCount <= 0) {
+        return 0;
+    }
+    int outCount = 0;
+    const ClipVertex* prev = &inVerts[inCount - 1];
+    float prevDist = evalClipPlane(prev->clipPos, planeIdx);
+    bool prevInside = (prevDist >= 0.0f);
+
+    for (int i = 0; i < inCount; ++i) {
+        const ClipVertex* curr = &inVerts[i];
+        const float currDist = evalClipPlane(curr->clipPos, planeIdx);
+        const bool currInside = (currDist >= 0.0f);
+
+        if (currInside != prevInside) {
+            const float denom = prevDist - currDist;
+            const float t = (math::absf(denom) > 1e-12f)
+                ? math::clampf(prevDist / denom, 0.0f, 1.0f)
+                : 0.0f;
+            if (outCount < maxOutVerts) {
+                outVerts[outCount++] = ClipVertex::lerp(*prev, *curr, t);
+            }
+        }
+        if (currInside) {
+            if (outCount < maxOutVerts) {
+                outVerts[outCount++] = *curr;
+            }
+        }
+
+        prev = curr;
+        prevDist = currDist;
+        prevInside = currInside;
+    }
+    return outCount;
+}
+
+[[nodiscard]] constexpr float edgeFunction(const Vec2f& a, const Vec2f& b, const Vec2f& p) noexcept {
+    return (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+}
+
+// Top-left fill rule for Y-down screen space with clockwise (area2 > 0) winding.
+[[nodiscard]] constexpr bool isTopLeftEdge(const Vec2f& a, const Vec2f& b) noexcept {
+    return (a.y == b.y && b.x > a.x) || (b.y < a.y);
+}
+
+inline void rasterizeClippedTriangle(
+    const Surface32& colorTarget,
+    float* depthBuf,
+    std::uint32_t depthStride,
+    const RectI& vp,
+    const RectI& scissor,
+    const RenderState3D& state,
+    const Vec3f& lightDirNorm,
+    ClipVertex v0,
+    ClipVertex v1,
+    ClipVertex v2,
+    RasterStats& stats) noexcept {
+    if (v0.clipPos.w < kMinClipW * 0.5f ||
+        v1.clipPos.w < kMinClipW * 0.5f ||
+        v2.clipPos.w < kMinClipW * 0.5f) {
+        return;
+    }
+
+    float invW0 = 1.0f / v0.clipPos.w;
+    float invW1 = 1.0f / v1.clipPos.w;
+    float invW2 = 1.0f / v2.clipPos.w;
+
+    const float vpX = static_cast<float>(vp.x);
+    const float vpY = static_cast<float>(vp.y);
+    const float vpW = static_cast<float>(vp.w);
+    const float vpH = static_cast<float>(vp.h);
+
+    Vec2f p0{
+        vpX + (v0.clipPos.x * invW0 * 0.5f + 0.5f) * vpW,
+        vpY + (0.5f - v0.clipPos.y * invW0 * 0.5f) * vpH
+    };
+    Vec2f p1{
+        vpX + (v1.clipPos.x * invW1 * 0.5f + 0.5f) * vpW,
+        vpY + (0.5f - v1.clipPos.y * invW1 * 0.5f) * vpH
+    };
+    Vec2f p2{
+        vpX + (v2.clipPos.x * invW2 * 0.5f + 0.5f) * vpW,
+        vpY + (0.5f - v2.clipPos.y * invW2 * 0.5f) * vpH
+    };
+
+    float sz0 = v0.clipPos.z * invW0;
+    float sz1 = v1.clipPos.z * invW1;
+    float sz2 = v2.clipPos.z * invW2;
+
+    if (!math::isFinite(p0.x) || !math::isFinite(p0.y) ||
+        !math::isFinite(p1.x) || !math::isFinite(p1.y) ||
+        !math::isFinite(p2.x) || !math::isFinite(p2.y) ||
+        !math::isFinite(sz0)  || !math::isFinite(sz1)  || !math::isFinite(sz2)) {
+        return;
+    }
+
+    float area2 = edgeFunction(p0, p1, p2);
+    if (math::absf(area2) < 1e-6f) {
+        stats.trianglesCulled++;
+        return;
+    }
+
+    const bool isFront = state.frontCounterClockwise ? (area2 < 0.0f) : (area2 > 0.0f);
+    if ((state.cullMode == CullMode::Back && !isFront) ||
+        (state.cullMode == CullMode::Front && isFront)) {
+        stats.trianglesCulled++;
+        return;
+    }
+
+    if (area2 < 0.0f) {
+        const ClipVertex tmpV = v1; v1 = v2; v2 = tmpV;
+        const Vec2f tmpP = p1; p1 = p2; p2 = tmpP;
+        const float tmpInvW = invW1; invW1 = invW2; invW2 = tmpInvW;
+        const float tmpSz = sz1; sz1 = sz2; sz2 = tmpSz;
+        area2 = -area2;
+    }
+
+    const float minXf = math::minf(p0.x, math::minf(p1.x, p2.x));
+    const float maxXf = math::maxf(p0.x, math::maxf(p1.x, p2.x));
+    const float minYf = math::minf(p0.y, math::minf(p1.y, p2.y));
+    const float maxYf = math::maxf(p0.y, math::maxf(p1.y, p2.y));
+
+    const std::int32_t scMinX = scissor.x;
+    const std::int32_t scMinY = scissor.y;
+    const std::int32_t scMaxX = static_cast<std::int32_t>(scissor.right64()) - 1;
+    const std::int32_t scMaxY = static_cast<std::int32_t>(scissor.bottom64()) - 1;
+
+    const std::int32_t minX = math::maxI32(scMinX, math::floorToInt(minXf));
+    const std::int32_t maxX = math::minI32(scMaxX, math::ceilToInt(maxXf));
+    const std::int32_t minY = math::maxI32(scMinY, math::floorToInt(minYf));
+    const std::int32_t maxY = math::minI32(scMaxY, math::ceilToInt(maxYf));
+
+    if (minX > maxX || minY > maxY) {
+        return;
+    }
+
+    stats.trianglesRasterized++;
+
+    const float invArea2 = 1.0f / area2;
+    const bool tl0 = isTopLeftEdge(p1, p2);
+    const bool tl1 = isTopLeftEdge(p2, p0);
+    const bool tl2 = isTopLeftEdge(p0, p1);
+    const bool hasTex = (state.texture != nullptr) && state.texture->isValid();
+    const bool hasDepth = (depthBuf != nullptr);
+
+    for (std::int32_t py = minY; py <= maxY; ++py) {
+        std::uint32_t* colorRow = colorTarget.rowPtr(static_cast<std::uint32_t>(py));
+        float* depthRow = hasDepth
+            ? (depthBuf + static_cast<std::size_t>(py) * static_cast<std::size_t>(depthStride))
+            : nullptr;
+        const float sampleY = static_cast<float>(py) + 0.5f;
+
+        for (std::int32_t px = minX; px <= maxX; ++px) {
+            const Vec2f sp{ static_cast<float>(px) + 0.5f, sampleY };
+            const float e0 = edgeFunction(p1, p2, sp);
+            const float e1 = edgeFunction(p2, p0, sp);
+            const float e2 = edgeFunction(p0, p1, sp);
+
+            const bool in0 = (e0 > 0.0f) || (e0 == 0.0f && tl0);
+            const bool in1 = (e1 > 0.0f) || (e1 == 0.0f && tl1);
+            const bool in2 = (e2 > 0.0f) || (e2 == 0.0f && tl2);
+            if (!(in0 && in1 && in2)) {
+                continue;
+            }
+
+            const float b0 = e0 * invArea2;
+            const float b1 = e1 * invArea2;
+            const float b2 = e2 * invArea2;
+
+            // NDC depth z/w is linear in screen space.
+            const float depth = b0 * sz0 + b1 * sz1 + b2 * sz2;
+            if (depth < -1e-5f || depth > 1.00001f) {
+                continue;
+            }
+            const float clampedDepth = math::clampf(depth, 0.0f, 1.0f);
+
+            if (hasDepth && state.depthTest) {
+                if (clampedDepth >= depthRow[static_cast<std::size_t>(px)]) {
+                    continue;
+                }
+            }
+
+            // Perspective-correct interpolation via 1/w weights.
+            const float w0 = b0 * invW0;
+            const float w1 = b1 * invW1;
+            const float w2 = b2 * invW2;
+            const float wSum = w0 + w1 + w2;
+            if (wSum <= 1e-12f) {
+                continue;
+            }
+            const float invWSum = 1.0f / wSum;
+            const float pw0 = w0 * invWSum;
+            const float pw1 = w1 * invWSum;
+            const float pw2 = w2 * invWSum;
+
+            Vec3f albedo{
+                v0.color.x * pw0 + v1.color.x * pw1 + v2.color.x * pw2,
+                v0.color.y * pw0 + v1.color.y * pw1 + v2.color.y * pw2,
+                v0.color.z * pw0 + v1.color.z * pw1 + v2.color.z * pw2
+            };
+            float alpha = 1.0f;
+
+            if (hasTex) {
+                const float u = v0.uv.x * pw0 + v1.uv.x * pw1 + v2.uv.x * pw2;
+                const float v = v0.uv.y * pw0 + v1.uv.y * pw1 + v2.uv.y * pw2;
+                const Vec4f texSample = sampleTexture(*state.texture, u, v);
+                albedo.x *= texSample.x;
+                albedo.y *= texSample.y;
+                albedo.z *= texSample.z;
+                alpha = texSample.w;
+            }
+
+            Vec3f shaded = albedo;
+            if (state.light.enabled) {
+                const Vec3f interpN{
+                    v0.worldNormal.x * pw0 + v1.worldNormal.x * pw1 + v2.worldNormal.x * pw2,
+                    v0.worldNormal.y * pw0 + v1.worldNormal.y * pw1 + v2.worldNormal.y * pw2,
+                    v0.worldNormal.z * pw0 + v1.worldNormal.z * pw1 + v2.worldNormal.z * pw2
+                };
+                const Vec3f n = interpN.normalized();
+                const float ndotl = math::maxf(0.0f, n.dot(lightDirNorm));
+
+                shaded = Vec3f{
+                    albedo.x * (state.light.ambient.x + state.light.color.x * ndotl),
+                    albedo.y * (state.light.ambient.y + state.light.color.y * ndotl),
+                    albedo.z * (state.light.ambient.z + state.light.color.z * ndotl)
+                };
+
+                if (ndotl > 0.0f && state.light.specularStrength > 0.0f) {
+                    const Vec3f worldPos{
+                        v0.worldPos.x * pw0 + v1.worldPos.x * pw1 + v2.worldPos.x * pw2,
+                        v0.worldPos.y * pw0 + v1.worldPos.y * pw1 + v2.worldPos.y * pw2,
+                        v0.worldPos.z * pw0 + v1.worldPos.z * pw1 + v2.worldPos.z * pw2
+                    };
+                    const Vec3f viewDir = (state.cameraPos - worldPos).normalized();
+                    const Vec3f halfVec = (lightDirNorm + viewDir).normalized();
+                    const float ndoth = math::maxf(0.0f, n.dot(halfVec));
+                    if (ndoth > 0.0f) {
+                        const float spec = state.light.specularStrength *
+                                           math::powf(ndoth, state.light.shininess);
+                        shaded.x += state.light.color.x * spec;
+                        shaded.y += state.light.color.y * spec;
+                        shaded.z += state.light.color.z * spec;
+                    }
+                }
+            }
+
+            if (hasDepth && state.depthWrite) {
+                depthRow[static_cast<std::size_t>(px)] = clampedDepth;
+            }
+
+            const std::uint32_t outBGRA = packBGRA(
+                math::floatToU8(shaded.z),
+                math::floatToU8(shaded.y),
+                math::floatToU8(shaded.x),
+                math::floatToU8(alpha));
+
+            if (state.alphaBlend) {
+                colorRow[static_cast<std::size_t>(px)] =
+                    blendSrcOverStraight(colorRow[static_cast<std::size_t>(px)], outBGRA);
+            } else {
+                colorRow[static_cast<std::size_t>(px)] = outBGRA;
+            }
+            stats.pixelsShaded++;
+        }
+    }
+}
+
+} // namespace detail
+
+// Indexed 3D mesh rasterizer:
+//  - Model-View-Projection transformation
+//  - Full 7-plane homogeneous 4D frustum clipping (including near z >= 0 and w > 0)
+//  - Perspective-correct 1/w barycentric rasterization with top-left fill rule
+//  - 32-bit float Z-buffer occlusion (caller-owned depthBuf, zero heap)
+//  - Directional Lambertian + Blinn-Phong specular shading & nearest/bilinear texturing
+inline RasterStats drawMeshIndexed(
+    const Surface32& colorTarget,
+    float* depthBuf,
+    const Vertex3D* vertices,
+    std::size_t vertexCount,
+    const std::uint32_t* indices,
+    std::size_t indexCount,
+    const RenderState3D& state,
+    std::uint32_t depthPitchPixels = 0u) noexcept {
+    RasterStats stats{};
+    if (!colorTarget.isValid() || vertices == nullptr || indices == nullptr ||
+        vertexCount == 0u || indexCount < 3u) {
+        return stats;
+    }
+
+    const RectI vp = (state.viewport != nullptr) ? *state.viewport : colorTarget.bounds();
+    if (vp.isEmpty()) {
+        return stats;
+    }
+
+    RectI scissor = colorTarget.bounds().intersect(vp);
+    if (state.scissor != nullptr) {
+        scissor = scissor.intersect(*state.scissor);
+    }
+    if (scissor.isEmpty()) {
+        return stats;
+    }
+
+    const std::uint32_t depthStride = (depthPitchPixels >= colorTarget.width)
+        ? depthPitchPixels
+        : colorTarget.width;
+    const Mat4f vpMat = state.projection * state.view;
+    const Mat4f mvp = vpMat * state.model;
+    const Vec3f lightDirNorm = state.light.directionToLight.normalized();
+
+    const std::size_t triCount = indexCount / 3u;
+    for (std::size_t t = 0u; t < triCount; ++t) {
+        const std::uint32_t i0 = indices[t * 3u + 0u];
+        const std::uint32_t i1 = indices[t * 3u + 1u];
+        const std::uint32_t i2 = indices[t * 3u + 2u];
+        if (i0 >= vertexCount || i1 >= vertexCount || i2 >= vertexCount) {
+            continue;
+        }
+        stats.trianglesSubmitted++;
+
+        const Vertex3D& src0 = vertices[i0];
+        const Vertex3D& src1 = vertices[i1];
+        const Vertex3D& src2 = vertices[i2];
+
+        detail::ClipVertex cv0{
+            mvp * Vec4f{ src0.position, 1.0f },
+            state.model.transformPoint(src0.position),
+            state.model.transformNormal(src0.normal),
+            src0.color,
+            src0.uv
+        };
+        detail::ClipVertex cv1{
+            mvp * Vec4f{ src1.position, 1.0f },
+            state.model.transformPoint(src1.position),
+            state.model.transformNormal(src1.normal),
+            src1.color,
+            src1.uv
+        };
+        detail::ClipVertex cv2{
+            mvp * Vec4f{ src2.position, 1.0f },
+            state.model.transformPoint(src2.position),
+            state.model.transformNormal(src2.normal),
+            src2.color,
+            src2.uv
+        };
+
+        if (!detail::clipPosFinite(cv0.clipPos) ||
+            !detail::clipPosFinite(cv1.clipPos) ||
+            !detail::clipPosFinite(cv2.clipPos)) {
+            stats.trianglesCulled++;
+            continue;
+        }
+
+        const std::uint32_t out0 = detail::computeClipOutcode(cv0.clipPos);
+        const std::uint32_t out1 = detail::computeClipOutcode(cv1.clipPos);
+        const std::uint32_t out2 = detail::computeClipOutcode(cv2.clipPos);
+
+        // Exact homogeneous trivial reject.
+        if ((out0 & out1 & out2) != 0u) {
+            stats.trianglesCulled++;
+            continue;
+        }
+
+        // Fast path: all 3 vertices strictly inside the view frustum.
+        if ((out0 | out1 | out2) == 0u) {
+            detail::rasterizeClippedTriangle(
+                colorTarget, depthBuf, depthStride, vp, scissor, state, lightDirNorm,
+                cv0, cv1, cv2, stats);
+            continue;
+        }
+
+        // Full Sutherland-Hodgman 4D clip against all 7 planes (zero heap).
+        stats.trianglesClipped++;
+        constexpr int kMaxClipVerts = 12;
+        detail::ClipVertex polyA[kMaxClipVerts]{};
+        detail::ClipVertex polyB[kMaxClipVerts]{};
+        polyA[0] = cv0;
+        polyA[1] = cv1;
+        polyA[2] = cv2;
+        int count = 3;
+
+        const std::uint32_t anyOut = out0 | out1 | out2;
+        detail::ClipVertex* srcPoly = polyA;
+        detail::ClipVertex* dstPoly = polyB;
+        for (int p = 0; p < 7; ++p) {
+            if ((anyOut & (1u << static_cast<unsigned>(p))) == 0u) {
+                continue;
+            }
+            count = detail::clipPolygonAgainstPlane(srcPoly, count, dstPoly, kMaxClipVerts, p);
+            if (count < 3) {
+                break;
+            }
+            detail::ClipVertex* tmp = srcPoly;
+            srcPoly = dstPoly;
+            dstPoly = tmp;
+        }
+
+        if (count < 3) {
+            stats.trianglesCulled++;
+            continue;
+        }
+
+        // Fan-triangulate the clipped convex polygon.
+        for (int k = 1; k + 1 < count; ++k) {
+            detail::rasterizeClippedTriangle(
+                colorTarget, depthBuf, depthStride, vp, scissor, state, lightDirNorm,
+                srcPoly[0], srcPoly[k], srcPoly[k + 1], stats);
+        }
+    }
+
+    return stats;
+}
+
+} // namespace prismx::rt

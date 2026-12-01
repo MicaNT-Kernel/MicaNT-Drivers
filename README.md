@@ -4,11 +4,12 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![C++23](https://img.shields.io/badge/C%2B%2B-23-purple.svg)](https://en.cppreference.com/w/cpp/23)
-[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20UEFI-green.svg)](https://github.com/MicaNT-Kernel)
+[![MicaNT ABI](https://img.shields.io/badge/MicaNT%20DDK-Milestone%2021-blue.svg)](ddk/README.md)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20Bare--Metal%20x86__64-green.svg)](https://github.com/MicaNT-Kernel)
 [![Zero Telemetry](https://img.shields.io/badge/Telemetry-Zero%20(100%25%20Offline)-brightgreen.svg)](https://github.com/MicaNT-Kernel)
 
-**Clean-room, modern ISO C++23 NT-compatible hardware, bus, and accelerator drivers.**  
-*Each driver is decoupled into its own isolated directory with standard INF files, headers, and standalone test suites.*
+**Clean-room, modern ISO C++23 NT-compatible hardware, bare-metal, bus, and accelerator drivers & freestanding PE32+ `.sys` DDK.**  
+*Single-source-of-truth canonical headers synchronized with zero drift against [MicaNT](https://github.com/MicaNT-Kernel/MicaNT) Milestone 21.*
 
 </div>
 
@@ -16,253 +17,126 @@
 
 ## 1. Overview & Sovereign Architecture
 
-**MicaNT-Drivers** decouples the sovereign hardware and bus driver subsystems from the [MicaNT operating system executive](https://github.com/MicaNT-Kernel/MicaNT), allowing developers, system builders, and security auditors to easily inspect, consume, or test each driver independently.
+**MicaNT-Drivers** provides the canonical, standalone driver SDK, hardened Milestone 21 bare-metal Ring-0 drivers, freestanding PE32+ `.sys` DDK, and 26 decoupled sovereign driver verification packages from the [MicaNT operating system executive](https://github.com/MicaNT-Kernel/MicaNT).
 
 Every driver adheres strictly to:
+- **Zero Header Drift & Zero Duplication:** Every header lives once under the canonical NT hierarchy `include/micant/{shared,km,um}/...`, verified byte-for-byte against `MicaNT` Milestone 21 with automated zero-drift checks (`scripts/check_zero_drift.py` & `scripts/clean_room_sentinel.js`).
 - **Clean-Room Provenance:** Authored 100% offline from public processor manuals, PCI-SIG, USB-IF, ACPI, IEEE standards, and `microsoft/win32metadata`.
-- **Zero Dependencies:** Pure ISO C++23. No proprietary DDK or WDK headers required.
-- **Zero Telemetry:** 100% offline execution with deterministic memory layouts.
-- **Stand-Alone Portability:** Each driver has its own directory with its own `CMakeLists.txt`, `.inf` setup file, documentation, and unit test.
+- **Freestanding Ring-0 Parity:** Hardened bare-metal drivers and `.sys` DDK samples compile cleanly under `-ffreestanding -fno-exceptions -fno-rtti -Wall -Wextra -Wpedantic -Werror` with **0 warnings and 0 errors**.
+- **Zero Telemetry:** 100% offline execution with deterministic ABI layouts.
 
 ---
 
-## 2. Driver Catalog & Master Matrix
+## 2. Hardened Milestone 21 Bare-Metal Drivers & PE32+ `.sys` DDK
 
-| Driver / Folder | Sovereign Codename | Driver Binary | Hardware Domain / Category | Industry Standards & Specifications |
-| :--- | :--- | :--- | :--- | :--- |
-| [**`acpi`**](drivers/acpi) | **TitanACPI / AegisACPI** | `acpi.sys` | ACPI 6.5 Platform & AML Interpreter Subsystem | ACPI 6.5 Platform Architecture & AML Interpreter Driver |
-| [**`amx`**](drivers/amx) | **TitanMatrix / NexusAMX** | `intel_amx.sys` | Intel AMX & Arm SME Matrix Accelerator Subsystem | Intel Advanced Matrix Extensions (AMX) & Arm SME Driver |
-| [**`bluetooth`**](drivers/bluetooth) | **TitanBTH / NexusBTH** | `bthport.sys` | Bluetooth 5.4 & LE Audio Kernel Port Driver Subsystem | Bluetooth 5.4 Host Controller & LE Audio Port Driver |
-| [**`bypassio`**](drivers/bypassio) | **TitanBypassIO / NexusBypassIO** | `bypassio.sys` | DirectStorage 1.2 / BypassIO Storage Acceleration Subsystem | Fast-Path BypassIO Minifilter & DirectStorage Acceleration Driver |
-| [**`cet`**](drivers/cet) | **TitanCET / AegisCET** | `kshadowstack.sys` | Intel CET & Hardware-Enforced Stack Protection Subsystem | Intel Control-Flow Enforcement Technology (CET) Kernel Driver |
-| [**`cxl`**](drivers/cxl) | **TitanCXL / NexusCXL** | `cxlhost.sys` | Compute Express Link (CXL 2.0 / 3.1) Heterogeneous Memory Fabric | Compute Express Link (CXL) Host Bridge & Memory Driver |
-| [**`dsa`**](drivers/dsa) | **TitanDSA / NexusDSA** | `intel_dsa.sys` | Intel DSA & IAA Fast-Memory Streaming Subsystem | Intel Data Streaming Accelerator (DSA) & IAA Driver |
-| [**`graphics`**](drivers/graphics) | **TitanWDDM / NexusWDDM** | `dxgkrnl.sys` | Windows Display Driver Model (WDDM 3.2) & Graphics Kernel | WDDM 3.2 DirectX Graphics Kernel & Display Miniport Driver |
-| [**`hdaudio`**](drivers/hdaudio) | **TitanHDA / NexusHDA** | `hdaudio.sys` | Intel High Definition Audio (HDA 1.0a) & USB Audio 2.0 Subsystem | Intel High Definition Audio Bus & Codec Controller Driver |
-| [**`hfi`**](drivers/hfi) | **TitanDirector / AegisScheduler** | `intel_hfi.sys` | Intel Thread Director (HFI) & AMD CPPC Heterogeneous Scheduling | Intel Hardware Feedback Interface (HFI) & AMD CPPC Driver |
-| [**`iommu`**](drivers/iommu) | **TitanIOMMU / AegisIOMMU** | `dmar.sys` | Hardware IOMMU (Intel VT-d / AMD-Vi / Arm SMMUv3) & Kernel DMA Protection | Hardware I/O Memory Management Unit & DMA Remapping Driver |
-| [**`ndis`**](drivers/ndis) | **TitanNDIS / RazzleNet** | `ndis.sys` | NDIS 6.88 & High-Speed Network Adapter Subsystem (RazzleNet) | Network Driver Interface Specification (NDIS 6.88) & 100GbE Driver |
-| [**`npu`**](drivers/npu) | **TitanNPU / NexusNPU** | `mcdm.sys` | Neural Processing Unit & Microsoft Compute Driver Model (MCDM) | Neural Processing Unit (NPU) & MCDM Copilot+ Accelerator Driver |
-| [**`nvme`**](drivers/nvme) | **TitanNVMe / TitanFlash** | `stornvme.sys` | NVM Express (NVMe 1.0-2.0), UFS 4.0 & AHCI Storage Subsystem | NVM Express (NVMe) & Flash Storage Miniport Driver |
-| [**`pci`**](drivers/pci) | **TitanPCI / NexusPCI** | `pci.sys` | PCI Express (PCIe 5.0/6.0) Bus, Root Complex & AER Subsystem | PCI Express (PCIe 5.0/6.0) Bus & Root Port Driver |
-| [**`pluton`**](drivers/pluton) | **TitanPluton / AegisPluton** | `pluton.sys` | Microsoft Pluton On-Die Security Processor & Hardware RoT | Microsoft Pluton Security Processor & Hardware TPM 2.0 Driver |
-| [**`pmem`**](drivers/pmem) | **TitanPMEM / NexusPMEM** | `pmem.sys` | Persistent Memory (NVDIMM / Optane PMEM) & DAX Storage Subsystem | Persistent Memory (NVDIMM / Optane) & DAX Driver |
-| [**`qat`**](drivers/qat) | **TitanQAT / NexusQAT** | `intel_qat.sys` | Intel QuickAssist Technology (QAT 2.0 / 4xxx) Crypto/Compression Offload | Intel QuickAssist Technology (QAT) Hardware Offload Driver |
-| [**`rdma`**](drivers/rdma) | **TitanRDMA / NexusSMB** | `ndisrdma.sys` | Remote Direct Memory Access (RoCE v2 / InfiniBand) & SMB Direct | NetworkDirect RDMA (RoCE v2 / InfiniBand) & SMB Direct Driver |
-| [**`sriov`**](drivers/sriov) | **TitanSRIOV / NexusSVA** | `pci_sriov.sys` | PCIe SR-IOV 1.1, PASID (20-bit) & Shared Virtual Addressing (SVA) | PCIe Single Root I/O Virtualization (SR-IOV) & SVA Driver |
-| [**`tee`**](drivers/tee) | **TitanTEE / AegisTEE** | `virtenclave.sys` | Intel SGX/TDX & AMD SEV-SNP Confidential Computing Subsystem | Hardware Confidential Computing & Trusted Execution Environment Driver |
-| [**`ucsi`**](drivers/ucsi) | **TitanUCSI / NexusUCSI** | `ucsi.sys` | USB Type-C (UCSI 2.1/3.0) & USB Power Delivery 3.1 Subsystem | USB Type-C Connector System Software Interface (UCSI) Driver |
-| [**`usb`**](drivers/usb) | **TitanUSB / NexusUSB** | `usbxhci.sys` | Universal Serial Bus (USB 3.2 Gen 2) & xHCI 1.2 Host Controller | USB 3.2 eXtensible Host Controller Interface (xHCI) Driver |
-| [**`usb4`**](drivers/usb4) | **TitanUSB4 / NexusUSB4** | `usb4host.sys` | USB4 2.0 & Thunderbolt 4 Protocol Tunneling Subsystem | USB4 2.0 Host Router & Thunderbolt 4 Tunneling Driver |
-| [**`wdf`**](drivers/wdf) | **TitanWDF / AegisWDF** | `Wdf01000.sys` | Windows Driver Frameworks (KMDF v1.33 & UMDF 2.0) Core Library | Kernel-Mode Driver Framework (KMDF v1.33) Runtime Library |
-| [**`wifi`**](drivers/wifi) | **TitanWiFi / NexusWiFi** | `wdiwifi.sys` | Wi-Fi 7 (802.11be EHT) & WDI NetAdapterCx Miniport Subsystem | Wi-Fi 7 (802.11be) Wireless Network Adapter Driver |
+| Subsystem | Canonical Header / Artifact | Architecture & Capabilities |
+| :--- | :--- | :--- |
+| **Canonical PE32+ `.sys` DDK ABI** | [`include/micant/shared/abi/ddk.hpp`](include/micant/shared/abi/ddk.hpp) & [`ddk/ntoskrnl.def`](ddk/ntoskrnl.def) | Zero-STL `MicaDriverObject`, `MicaDeviceObject`, `MicaIrp`, IOCTLs, `MicaSystemModuleSnapshot`, 7-export `ntoskrnl.exe` IAT |
+| **NVMe 1.4 PCIe MSI-X DMA** | [`include/micant/km/drivers/storage/nvme_baremetal.hpp`](include/micant/km/drivers/storage/nvme_baremetal.hpp) | PCIe Class `01:08:02` scan, 64-entry ASQ/ACQ, PRP1/PRP2 DMA, PCIe MSI-X IRQ `0x42` |
+| **Intel AHCI 1.3.1 SATA DMA** | [`include/micant/km/drivers/storage/ahci_baremetal.hpp`](include/micant/km/drivers/storage/ahci_baremetal.hpp) | BAR5 ABAR MMIO, 48-bit LBA `READ_DMA_EXT`/`WRITE_DMA_EXT`, PRDT multi-sector DMA |
+| **Intel PRO/1000 e1000 + TCP/IP** | [`include/micant/km/drivers/net/e1000_baremetal.hpp`](include/micant/km/drivers/net/e1000_baremetal.hpp) | 32-entry RX/TX DMA rings, ARP, IPv4, ICMP, UDP/DHCP/DNS, RFC 793 client & server TCP |
+| **Intel xHCI USB 3.0 + HID** | [`include/micant/km/drivers/usb/xhci_baremetal.hpp`](include/micant/km/drivers/usb/xhci_baremetal.hpp) | USBLEGSUP handoff, DCBAA, Command/Event TRB rings, HID keyboard polling |
+| **Intel ICH AC'97 DMA Audio** | [`include/micant/km/drivers/audio/ac97_baremetal.hpp`](include/micant/km/drivers/audio/ac97_baremetal.hpp) | BAR0 NAMBAR / BAR1 NABMBAR, 32-entry BDL, 48 kHz 16-bit stereo PCM DMA |
+| **On-Disk NTFS 3.1 Driver** | [`include/micant/km/drivers/fs/ntfs_baremetal.hpp`](include/micant/km/drivers/fs/ntfs_baremetal.hpp) | GPT/MBR, NTFS BPB, USA fixup, MFT runlists, `$INDEX_ROOT`/`INDX`, chunked non-resident reads |
+| **PE32+ `.sys` Sample Drivers** | [`ddk/samples/`](ddk/README.md) | `driver_template.sys`, `null.sys`, `beep.sys`, `micadiag.sys`, `micacrypto.sys`, `prismx.sys` |
 
 ---
 
-## 3. Directory Layout
+## 3. Sovereign Driver Catalog (26 Decoupled Packages)
+
+| Driver / Folder | Sovereign Codename | Driver Binary | Canonical Header |
+| :--- | :--- | :--- | :--- |
+| [**`acpi`**](drivers/acpi) | **TitanACPI / AegisACPI** | `acpi.sys` | `include/micant/km/hal/acpi.hpp` |
+| [**`amx`**](drivers/amx) | **TitanMatrix / NexusAMX** | `intel_amx.sys` | `include/micant/km/drivers/compute/amx.hpp` |
+| [**`bluetooth`**](drivers/bluetooth) | **TitanBTH / NexusBTH** | `bthport.sys` | `include/micant/km/drivers/input/bthport.hpp` |
+| [**`bypassio`**](drivers/bypassio) | **TitanBypassIO / NexusBypassIO** | `bypassio.sys` | `include/micant/km/drivers/storage/bypassio.hpp` |
+| [**`cet`**](drivers/cet) | **TitanCET / AegisCET** | `kshadowstack.sys` | `include/micant/km/drivers/security/cet.hpp` |
+| [**`cxl`**](drivers/cxl) | **TitanCXL / NexusCXL** | `cxlhost.sys` | `include/micant/km/drivers/bus/cxl.hpp` |
+| [**`dsa`**](drivers/dsa) | **TitanDSA / NexusDSA** | `intel_dsa.sys` | `include/micant/km/drivers/compute/dsa.hpp` |
+| [**`graphics`**](drivers/graphics) | **TitanWDDM / NexusWDDM** | `dxgkrnl.sys` | `include/micant/km/drivers/video/wddm.hpp` |
+| [**`hdaudio`**](drivers/hdaudio) | **TitanHDA / NexusHDA** | `hdaudio.sys` | `include/micant/km/drivers/audio/hdaudio.hpp` |
+| [**`hfi`**](drivers/hfi) | **TitanDirector / AegisScheduler** | `intel_hfi.sys` | `include/micant/km/drivers/compute/hfi.hpp` |
+| [**`iommu`**](drivers/iommu) | **TitanIOMMU / AegisIOMMU** | `dmar.sys` | `include/micant/km/hal/iommu.hpp` |
+| [**`ndis`**](drivers/ndis) | **TitanNDIS / RazzleNet** | `ndis.sys` | `include/micant/km/drivers/net/ndis.hpp` |
+| [**`npu`**](drivers/npu) | **TitanNPU / NexusNPU** | `mcdm.sys` | `include/micant/km/drivers/compute/npu.hpp` |
+| [**`nvme`**](drivers/nvme) | **TitanNVMe / TitanFlash** | `stornvme.sys` | `include/micant/km/drivers/storage/nvme.hpp` |
+| [**`pci`**](drivers/pci) | **TitanPCI / NexusPCI** | `pci.sys` | `include/micant/km/hal/pci.hpp` |
+| [**`pluton`**](drivers/pluton) | **TitanPluton / AegisPluton** | `pluton.sys` | `include/micant/km/drivers/security/pluton.hpp` |
+| [**`pmem`**](drivers/pmem) | **TitanPMEM / NexusPMEM** | `pmem.sys` | `include/micant/km/drivers/storage/pmem.hpp` |
+| [**`qat`**](drivers/qat) | **TitanQAT / NexusQAT** | `intel_qat.sys` | `include/micant/km/drivers/compute/qat.hpp` |
+| [**`rdma`**](drivers/rdma) | **TitanRDMA / NexusSMB** | `ndisrdma.sys` | `include/micant/km/drivers/net/rdma.hpp` |
+| [**`sriov`**](drivers/sriov) | **TitanSRIOV / NexusSVA** | `pci_sriov.sys` | `include/micant/km/drivers/bus/sriov.hpp` |
+| [**`tee`**](drivers/tee) | **TitanTEE / AegisTEE** | `virtenclave.sys` | `include/micant/km/drivers/security/tee.hpp` |
+| [**`ucsi`**](drivers/ucsi) | **TitanUCSI / NexusUCSI** | `ucsi.sys` | `include/micant/km/drivers/usb/ucsi.hpp` |
+| [**`usb`**](drivers/usb) | **TitanUSB / NexusUSB** | `usbxhci.sys` | `include/micant/km/drivers/usb/usb.hpp` |
+| [**`usb4`**](drivers/usb4) | **TitanUSB4 / NexusUSB4** | `usb4host.sys` | `include/micant/km/drivers/usb/usb4.hpp` |
+| [**`wdf`**](drivers/wdf) | **TitanWDF / AegisWDF** | `Wdf01000.sys` | `include/micant/km/executive/wdf.hpp` |
+| [**`wifi`**](drivers/wifi) | **TitanWiFi / NexusWiFi** | `wdiwifi.sys` | `include/micant/km/drivers/net/wdiwifi.hpp` |
+
+---
+
+## 4. Directory Layout
 
 ```
 MicaNT-Drivers/
-├── .github/workflows/ci.yml       # GitHub Actions CI matrix (Windows & Linux)
-├── CMakeLists.txt                 # Master build file for all drivers
-├── LICENSE                        # MIT License
-├── README.md                      # Driver catalog & quickstart guide
-├── include/micant/                # Freestanding kernel support headers
-├── tests/test_all_drivers.cpp     # Combined regression suite (26 suites)
-└── drivers/
-    ├── acpi/
-    │   ├── acpi.hpp
-    │   ├── acpi.inf
-    │   ├── CMakeLists.txt
-    │   ├── README.md
-    │   └── tests/test_acpi.cpp
-    ├── amx/
-    │   ├── amx.hpp
-    │   ├── amx.inf
-    │   ├── CMakeLists.txt
-    │   ├── README.md
-    │   └── tests/test_amx.cpp
-    ├── bluetooth/
-    │   ├── bthport.hpp
-    │   ├── bluetooth.inf
-    │   ├── CMakeLists.txt
-    │   ├── README.md
-    │   └── tests/test_bluetooth.cpp
-    ├── bypassio/
-    │   ├── bypassio.hpp
-    │   ├── bypassio.inf
-    │   ├── CMakeLists.txt
-    │   ├── README.md
-    │   └── tests/test_bypassio.cpp
-    ├── cet/
-    │   ├── cet.hpp
-    │   ├── cet.inf
-    │   ├── CMakeLists.txt
-    │   ├── README.md
-    │   └── tests/test_cet.cpp
-    ├── cxl/
-    │   ├── cxl.hpp
-    │   ├── cxl.inf
-    │   ├── CMakeLists.txt
-    │   ├── README.md
-    │   └── tests/test_cxl.cpp
-    ├── dsa/
-    │   ├── dsa.hpp
-    │   ├── dsa.inf
-    │   ├── CMakeLists.txt
-    │   ├── README.md
-    │   └── tests/test_dsa.cpp
-    ├── graphics/
-    │   ├── wddm.hpp
-    │   ├── graphics.inf
-    │   ├── CMakeLists.txt
-    │   ├── README.md
-    │   └── tests/test_graphics.cpp
-    ├── hdaudio/
-    │   ├── hdaudio.hpp
-    │   ├── hdaudio.inf
-    │   ├── CMakeLists.txt
-    │   ├── README.md
-    │   └── tests/test_hdaudio.cpp
-    ├── hfi/
-    │   ├── hfi.hpp
-    │   ├── hfi.inf
-    │   ├── CMakeLists.txt
-    │   ├── README.md
-    │   └── tests/test_hfi.cpp
-    ├── iommu/
-    │   ├── iommu.hpp
-    │   ├── iommu.inf
-    │   ├── CMakeLists.txt
-    │   ├── README.md
-    │   └── tests/test_iommu.cpp
-    ├── ndis/
-    │   ├── ndis.hpp
-    │   ├── ndis.inf
-    │   ├── CMakeLists.txt
-    │   ├── README.md
-    │   └── tests/test_ndis.cpp
-    ├── npu/
-    │   ├── npu.hpp
-    │   ├── npu.inf
-    │   ├── CMakeLists.txt
-    │   ├── README.md
-    │   └── tests/test_npu.cpp
-    ├── nvme/
-    │   ├── nvme.hpp
-    │   ├── nvme.inf
-    │   ├── CMakeLists.txt
-    │   ├── README.md
-    │   └── tests/test_nvme.cpp
-    ├── pci/
-    │   ├── pci.hpp
-    │   ├── pci.inf
-    │   ├── CMakeLists.txt
-    │   ├── README.md
-    │   └── tests/test_pci.cpp
-    ├── pluton/
-    │   ├── pluton.hpp
-    │   ├── pluton.inf
-    │   ├── CMakeLists.txt
-    │   ├── README.md
-    │   └── tests/test_pluton.cpp
-    ├── pmem/
-    │   ├── pmem.hpp
-    │   ├── pmem.inf
-    │   ├── CMakeLists.txt
-    │   ├── README.md
-    │   └── tests/test_pmem.cpp
-    ├── qat/
-    │   ├── qat.hpp
-    │   ├── qat.inf
-    │   ├── CMakeLists.txt
-    │   ├── README.md
-    │   └── tests/test_qat.cpp
-    ├── rdma/
-    │   ├── rdma.hpp
-    │   ├── rdma.inf
-    │   ├── CMakeLists.txt
-    │   ├── README.md
-    │   └── tests/test_rdma.cpp
-    ├── sriov/
-    │   ├── sriov.hpp
-    │   ├── sriov.inf
-    │   ├── CMakeLists.txt
-    │   ├── README.md
-    │   └── tests/test_sriov.cpp
-    ├── tee/
-    │   ├── tee.hpp
-    │   ├── tee.inf
-    │   ├── CMakeLists.txt
-    │   ├── README.md
-    │   └── tests/test_tee.cpp
-    ├── ucsi/
-    │   ├── ucsi.hpp
-    │   ├── ucsi.inf
-    │   ├── CMakeLists.txt
-    │   ├── README.md
-    │   └── tests/test_ucsi.cpp
-    ├── usb/
-    │   ├── usb.hpp
-    │   ├── usb.inf
-    │   ├── CMakeLists.txt
-    │   ├── README.md
-    │   └── tests/test_usb.cpp
-    ├── usb4/
-    │   ├── usb4.hpp
-    │   ├── usb4.inf
-    │   ├── CMakeLists.txt
-    │   ├── README.md
-    │   └── tests/test_usb4.cpp
-    ├── wdf/
-    │   ├── wdf.hpp
-    │   ├── wdf.inf
-    │   ├── CMakeLists.txt
-    │   ├── README.md
-    │   └── tests/test_wdf.cpp
-    ├── wifi/
-    │   ├── wdiwifi.hpp
-    │   ├── wifi.inf
-    │   ├── CMakeLists.txt
-    │   ├── README.md
-    │   └── tests/test_wifi.cpp
+├── .github/workflows/ci.yml              # CI: Clean-Room Sentinel + Windows Clang + Ubuntu GCC
+├── CMakeLists.txt                        # Self-contained C++23 build, freestanding & PE32+ .sys verifier
+├── ddk/
+│   ├── ntoskrnl.def                      # Canonical 7-export PE32+ ntoskrnl.exe import table
+│   ├── README.md                         # PE32+ .sys DDK documentation
+│   └── samples/                          # 6 freestanding PE32+ .sys sample drivers
+├── include/micant/                       # Canonical single-source-of-truth headers (0 drift vs MicaNT)
+│   ├── shared/                           # Canonical ABI (ddk.hpp), prismx_rt.hpp, ntdef/ntstatus
+│   ├── km/                               # Hardened bare-metal drivers, HAL, executive & WDK classes
+│   └── um/                               # Minimal executive-referenced support headers
+├── drivers/<name>/                       # 26 decoupled INF + CMake + standalone test packages
+├── scripts/
+│   ├── build_sys_samples.py              # Cross-platform PE32+ .sys builder (MinGW-LLD & MSVC-LLD)
+│   ├── check_zero_drift.py               # Zero-duplication & zero-drift SHA-256 verifier
+│   ├── clean_room_sentinel.js            # Clean-Room Sentinel & NT Directory Architecture audit
+│   └── verify_sys_pe.py                  # PE32+ AMD64 IMAGE_SUBSYSTEM_NATIVE & IAT validator
+└── tests/
+    ├── test_all_drivers.cpp              # Combined 26-subsystem master test runner
+    ├── test_ddk_abi.cpp                  # Milestone 21 DDK ABI & bare-metal hardware structure suite
+    └── test_freestanding_headers.cpp     # Strict -ffreestanding -fno-exceptions -fno-rtti verifier
 ```
 
 ---
 
-## 4. Building & Testing
+## 5. Building & Testing
 
-### Building All Drivers Together
+### Full Build, Freestanding Verification & PE32+ `.sys` Suite
 ```bash
-# Configure with CMake
-cmake -B build -DCMAKE_BUILD_TYPE=Release
+# Configure with CMake + Ninja + Clang (or GCC on Linux)
+cmake -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release
 
-# Build all driver tests
-cmake --build build --config Release
+# Build all 26 standalone drivers, Milestone 21 DDK tests, freestanding checks & 6 PE32+ .sys binaries
+cmake --build build
 
-# Run master test suite across all 26 drivers
-./build/bin/micant_drivers_all_tests
-# or with CTest:
+# Execute all 30 CTest verification suites
 ctest --test-dir build --output-on-failure
+
+# Run Clean-Room Sentinel & Zero-Drift Architecture checks
+node scripts/clean_room_sentinel.js --local
+python3 scripts/check_zero_drift.py
 ```
 
-### Building an Individual Driver
-You can also build any driver independently:
+### Building an Individual Driver Package
 ```bash
 cd drivers/nvme
-cmake -B build
+cmake -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++
 cmake --build build
 ./build/test_nvme
 ```
 
 ---
 
-## 5. Legal & Clean-Room Provenance
+## 6. Legal & Clean-Room Provenance
 
 MicaNT-Drivers is an independent clean-room engineering effort created strictly for software and hardware interoperability under *Google LLC v. Oracle America, Inc.* (593 U.S. 1, 2021). All trademarks belong to their respective holders and are used solely for nominative compatibility identification.
 
 ---
 
-## 6. License
+## 7. License
 
 Licensed under the **MIT License**. Copyright (c) 2026 MicaNT Clean-Room Foundation.

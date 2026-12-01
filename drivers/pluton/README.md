@@ -2,7 +2,7 @@
 
 > **Sovereign Codename:** `TitanPluton / AegisPluton`  
 > **Driver Binary:** `pluton.sys`  
-> **Header:** `pluton.hpp`  
+> **Canonical Header:** `include/micant/km/drivers/security/pluton.hpp`  
 > **Class:** `SecurityDevices` (`{D94EE5D8-D189-4994-83D2-F68D7D41B0E6}`)  
 > **Start Type:** `SERVICE_BOOT_START`  
 
@@ -34,15 +34,14 @@ This driver binds to the following hardware IDs via `pluton.inf`:
 
 ```
 drivers/pluton/
-├── pluton.hpp               # Standalone Driver Core Implementation
 ├── pluton.inf               # Windows Setup & PnP Installation INF File
 ├── CMakeLists.txt             # Standalone Driver CMake Build Specification
 ├── README.md                  # Subsystem Architecture Documentation
-├── include/
-│   └── micant/drivers/
-│       └── pluton.hpp
 └── tests/
     └── test_pluton.cpp      # Comprehensive Standalone Verification Suite
+
+Canonical header (single source of truth, zero drift with MicaNT):
+└── include/micant/km/drivers/security/pluton.hpp
 ```
 
 ---

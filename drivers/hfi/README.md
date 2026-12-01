@@ -2,7 +2,7 @@
 
 > **Sovereign Codename:** `TitanDirector / AegisScheduler`  
 > **Driver Binary:** `intel_hfi.sys`  
-> **Header:** `hfi.hpp`  
+> **Canonical Header:** `include/micant/km/drivers/compute/hfi.hpp`  
 > **Class:** `System` (`{4D36E97D-E325-11CE-BFC1-08002BE10318}`)  
 > **Start Type:** `SERVICE_BOOT_START`  
 
@@ -34,15 +34,14 @@ This driver binds to the following hardware IDs via `hfi.inf`:
 
 ```
 drivers/hfi/
-├── hfi.hpp               # Standalone Driver Core Implementation
 ├── hfi.inf               # Windows Setup & PnP Installation INF File
 ├── CMakeLists.txt             # Standalone Driver CMake Build Specification
 ├── README.md                  # Subsystem Architecture Documentation
-├── include/
-│   └── micant/drivers/
-│       └── hfi.hpp
 └── tests/
     └── test_hfi.cpp      # Comprehensive Standalone Verification Suite
+
+Canonical header (single source of truth, zero drift with MicaNT):
+└── include/micant/km/drivers/compute/hfi.hpp
 ```
 
 ---

@@ -2,7 +2,7 @@
 
 > **Sovereign Codename:** `TitanUCSI / NexusUCSI`  
 > **Driver Binary:** `ucsi.sys`  
-> **Header:** `ucsi.hpp`  
+> **Canonical Header:** `include/micant/km/drivers/usb/ucsi.hpp`  
 > **Class:** `USB` (`{36FC9E60-C465-11CF-8056-444553540000}`)  
 > **Start Type:** `SERVICE_SYSTEM_START`  
 
@@ -33,15 +33,14 @@ This driver binds to the following hardware IDs via `ucsi.inf`:
 
 ```
 drivers/ucsi/
-├── ucsi.hpp               # Standalone Driver Core Implementation
 ├── ucsi.inf               # Windows Setup & PnP Installation INF File
 ├── CMakeLists.txt             # Standalone Driver CMake Build Specification
 ├── README.md                  # Subsystem Architecture Documentation
-├── include/
-│   └── micant/drivers/
-│       └── ucsi.hpp
 └── tests/
     └── test_ucsi.cpp      # Comprehensive Standalone Verification Suite
+
+Canonical header (single source of truth, zero drift with MicaNT):
+└── include/micant/km/drivers/usb/ucsi.hpp
 ```
 
 ---

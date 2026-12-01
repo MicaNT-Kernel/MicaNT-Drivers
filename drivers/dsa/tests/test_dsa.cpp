@@ -12,7 +12,7 @@
 #include <map>
 #include <unordered_map>
 
-#include "micant/dsa.hpp"
+#include "micant/km/drivers/compute/dsa.hpp"
 
 using namespace micant;
 

@@ -8,32 +8,32 @@
 #include <string>
 #include <vector>
 
-#include "micant/acpi.hpp"
-#include "micant/amx.hpp"
-#include "micant/bthport.hpp"
-#include "micant/bypassio.hpp"
-#include "micant/cet.hpp"
-#include "micant/cxl.hpp"
-#include "micant/dsa.hpp"
-#include "micant/wddm.hpp"
-#include "micant/hdaudio.hpp"
-#include "micant/hfi.hpp"
-#include "micant/iommu.hpp"
-#include "micant/ndis.hpp"
-#include "micant/npu.hpp"
-#include "micant/nvme.hpp"
-#include "micant/pci.hpp"
-#include "micant/pluton.hpp"
-#include "micant/pmem.hpp"
-#include "micant/qat.hpp"
-#include "micant/rdma.hpp"
-#include "micant/sriov.hpp"
-#include "micant/tee.hpp"
-#include "micant/ucsi.hpp"
-#include "micant/usb.hpp"
-#include "micant/usb4.hpp"
-#include "micant/wdf.hpp"
-#include "micant/wdiwifi.hpp"
+#include "micant/km/hal/acpi.hpp"
+#include "micant/km/drivers/compute/amx.hpp"
+#include "micant/km/drivers/input/bthport.hpp"
+#include "micant/km/drivers/storage/bypassio.hpp"
+#include "micant/km/drivers/security/cet.hpp"
+#include "micant/km/drivers/bus/cxl.hpp"
+#include "micant/km/drivers/compute/dsa.hpp"
+#include "micant/km/drivers/video/wddm.hpp"
+#include "micant/km/drivers/audio/hdaudio.hpp"
+#include "micant/km/drivers/compute/hfi.hpp"
+#include "micant/km/hal/iommu.hpp"
+#include "micant/km/drivers/net/ndis.hpp"
+#include "micant/km/drivers/compute/npu.hpp"
+#include "micant/km/drivers/storage/nvme.hpp"
+#include "micant/km/hal/pci.hpp"
+#include "micant/km/drivers/security/pluton.hpp"
+#include "micant/km/drivers/storage/pmem.hpp"
+#include "micant/km/drivers/compute/qat.hpp"
+#include "micant/km/drivers/net/rdma.hpp"
+#include "micant/km/drivers/bus/sriov.hpp"
+#include "micant/km/drivers/security/tee.hpp"
+#include "micant/km/drivers/usb/ucsi.hpp"
+#include "micant/km/drivers/usb/usb.hpp"
+#include "micant/km/drivers/usb/usb4.hpp"
+#include "micant/km/executive/wdf.hpp"
+#include "micant/km/drivers/net/wdiwifi.hpp"
 
 using namespace micant;
 using namespace micant::wdf;
@@ -1939,6 +1939,7 @@ void Test_NDIS688_HighSpeedNetworking_Subsystem() {
     auto vnetAdp = std::dynamic_pointer_cast<ndis::VirtualNetworkAdapter>(ndisSub.getAdapter(L"vnet0"));
     TEST_ASSERT(vnetAdp != nullptr, "Virtual network adapter (vnet0) must exist");
     auto vnetStats = vnetAdp->getStatistics();
+    (void)vnetStats;
     TEST_ASSERT(vnetAdp->getMtu() == ndis::DEFAULT_MTU, "vnet0 MTU must be 1500");
 
     // Stage 13: Dynamic Loader C ABI Exports (ndis.sys & razzlenet.sys)

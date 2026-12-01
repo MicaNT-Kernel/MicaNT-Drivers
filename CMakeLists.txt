@@ -1,21 +1,42 @@
 cmake_minimum_required(VERSION 3.25)
-project(MicaNT-Drivers VERSION 10.0.26100.1 LANGUAGES CXX)
+project(MicaNT-Drivers VERSION 10.0.26100.21 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-if(MSVC)
-    add_compile_options(/W4 /EHsc /utf-8 /wd4201 /wd4100)
-else()
-    add_compile_options(-Wall -Wextra -Wpedantic -Wno-unused-parameter)
+option(MICANT_BUILD_PE_SYS "Build freestanding PE32+ .sys sample drivers when Clang + LLD are available" ON)
+
+if(WIN32)
+    add_compile_definitions(
+        _CRT_SECURE_NO_WARNINGS
+        _ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
+    )
 endif()
 
-include_directories(include)
+# Shared strict zero-warning compiler options matching MicaNT canonical policy
+function(micant_apply_strict_warnings target_name)
+    if(MSVC)
+        target_compile_options(${target_name} PRIVATE /W4 /WX /EHsc /utf-8 /wd4201 /wd4100)
+    elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        target_compile_options(${target_name} PRIVATE
+            -Wall -Wextra -Wpedantic -Werror
+            -Wno-unused-parameter -Wno-missing-field-initializers
+            -Wno-gnu-anonymous-struct -Wno-nested-anon-types
+        )
+    else()
+        target_compile_options(${target_name} PRIVATE
+            -Wall -Wextra -Wpedantic -Werror
+            -Wno-unused-parameter -Wno-missing-field-initializers
+        )
+    endif()
+endfunction()
+
+include_directories(${CMAKE_CURRENT_SOURCE_DIR}/include)
 
 enable_testing()
 
-# Add all standalone driver test subdirectories
+# 1. All 26 standalone sovereign driver verification suites
 add_subdirectory(drivers/acpi)
 add_subdirectory(drivers/amx)
 add_subdirectory(drivers/bluetooth)
@@ -43,36 +64,108 @@ add_subdirectory(drivers/usb4)
 add_subdirectory(drivers/wdf)
 add_subdirectory(drivers/wifi)
 
-# Master Driver Test Suite Runner
-set(ALL_DRIVER_TEST_SOURCES
-    drivers/acpi/tests/test_acpi.cpp
-    drivers/amx/tests/test_amx.cpp
-    drivers/bluetooth/tests/test_bluetooth.cpp
-    drivers/bypassio/tests/test_bypassio.cpp
-    drivers/cet/tests/test_cet.cpp
-    drivers/cxl/tests/test_cxl.cpp
-    drivers/dsa/tests/test_dsa.cpp
-    drivers/graphics/tests/test_graphics.cpp
-    drivers/hdaudio/tests/test_hdaudio.cpp
-    drivers/hfi/tests/test_hfi.cpp
-    drivers/iommu/tests/test_iommu.cpp
-    drivers/ndis/tests/test_ndis.cpp
-    drivers/npu/tests/test_npu.cpp
-    drivers/nvme/tests/test_nvme.cpp
-    drivers/pci/tests/test_pci.cpp
-    drivers/pluton/tests/test_pluton.cpp
-    drivers/pmem/tests/test_pmem.cpp
-    drivers/qat/tests/test_qat.cpp
-    drivers/rdma/tests/test_rdma.cpp
-    drivers/sriov/tests/test_sriov.cpp
-    drivers/tee/tests/test_tee.cpp
-    drivers/ucsi/tests/test_ucsi.cpp
-    drivers/usb/tests/test_usb.cpp
-    drivers/usb4/tests/test_usb4.cpp
-    drivers/wdf/tests/test_wdf.cpp
-    drivers/wifi/tests/test_wifi.cpp
-)
-
-# Combined test runner
+# 2. Master combined driver test suite across all 26 subsystems
 add_executable(micant_drivers_all_tests tests/test_all_drivers.cpp)
+micant_apply_strict_warnings(micant_drivers_all_tests)
 add_test(NAME AllDriversMasterSuite COMMAND micant_drivers_all_tests)
+
+# 3. Milestone 21 Canonical DDK ABI & Hardened Bare-Metal Driver Suite
+add_executable(test_ddk_abi tests/test_ddk_abi.cpp)
+micant_apply_strict_warnings(test_ddk_abi)
+add_test(NAME Milestone21_DDK_And_BareMetal_ABI COMMAND test_ddk_abi)
+
+# 4. Freestanding Header Compilation Verification (-ffreestanding -fno-exceptions -fno-rtti -Werror)
+add_library(micant_freestanding_headers_verify OBJECT tests/test_freestanding_headers.cpp)
+target_include_directories(micant_freestanding_headers_verify PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+if(NOT MSVC)
+    target_compile_options(micant_freestanding_headers_verify PRIVATE
+        -ffreestanding -fno-exceptions -fno-rtti
+        -Wall -Wextra -Wpedantic -Werror
+        -Wno-unused-parameter -Wno-missing-field-initializers
+    )
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        target_compile_options(micant_freestanding_headers_verify PRIVATE
+            -Wno-gnu-anonymous-struct -Wno-nested-anon-types
+        )
+    endif()
+    if(WIN32)
+        target_compile_definitions(micant_freestanding_headers_verify PRIVATE _HAS_EXCEPTIONS=0)
+    endif()
+else()
+    target_compile_options(micant_freestanding_headers_verify PRIVATE /W4 /WX /wd4201 /wd4100)
+endif()
+
+# 5. Freestanding .sys Sample Driver Compilation Verification (all 6 DDK samples, 0 warnings / 0 errors)
+set(MICANT_SYS_SAMPLE_SOURCES
+    ddk/samples/driver_template.cpp
+    ddk/samples/null_driver.cpp
+    ddk/samples/beep_driver.cpp
+    ddk/samples/micadiag_driver.cpp
+    ddk/samples/crypto_driver.cpp
+    ddk/samples/prismx_driver.cpp
+)
+add_library(micant_sys_samples_compile_verify OBJECT ${MICANT_SYS_SAMPLE_SOURCES})
+target_include_directories(micant_sys_samples_compile_verify PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+if(NOT MSVC)
+    target_compile_options(micant_sys_samples_compile_verify PRIVATE
+        -ffreestanding -fno-exceptions -fno-rtti -fno-stack-protector
+        -Wall -Wextra -Wpedantic -Werror
+    )
+    if(WIN32)
+        target_compile_definitions(micant_sys_samples_compile_verify PRIVATE _HAS_EXCEPTIONS=0)
+    else()
+        # Allow PE32+ __declspec(dllimport) declarations to compile cleanly under Linux ELF compilers
+        target_compile_definitions(micant_sys_samples_compile_verify PRIVATE "__declspec(x)=")
+    endif()
+else()
+    target_compile_options(micant_sys_samples_compile_verify PRIVATE /W4 /WX)
+endif()
+
+# 6. Zero-Drift Layout Verification & Optional PE32+ .sys Linking + PE Binary Validation
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_FOUND)
+    add_test(
+        NAME VerifyZeroDriftLayout
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_zero_drift.py
+    )
+
+    if(MICANT_BUILD_PE_SYS)
+        find_program(MICANT_CLANGXX NAMES clang++ clang++-19 clang++-18 clang++-17)
+        find_program(MICANT_DLLTOOL NAMES llvm-dlltool llvm-dlltool-19 llvm-dlltool-18 llvm-dlltool-17)
+        find_program(MICANT_LLD_LINK NAMES lld-link lld-link-19 lld-link-18 lld-link-17)
+        find_program(MICANT_LD_LLD NAMES ld.lld ld.lld-19 ld.lld-18 ld.lld-17)
+
+        if(MICANT_CLANGXX AND (MICANT_DLLTOOL OR WIN32) AND (MICANT_LD_LLD OR MICANT_LLD_LINK))
+            set(MICANT_SYS_OUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/sys")
+            set(MICANT_SYS_OUTPUTS
+                "${MICANT_SYS_OUT_DIR}/driver_template.sys"
+                "${MICANT_SYS_OUT_DIR}/null.sys"
+                "${MICANT_SYS_OUT_DIR}/beep.sys"
+                "${MICANT_SYS_OUT_DIR}/micadiag.sys"
+                "${MICANT_SYS_OUT_DIR}/micacrypto.sys"
+                "${MICANT_SYS_OUT_DIR}/prismx.sys"
+            )
+            add_custom_command(
+                OUTPUT ${MICANT_SYS_OUTPUTS}
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/build_sys_samples.py
+                    --out-dir "${MICANT_SYS_OUT_DIR}"
+                    --clangxx "${MICANT_CLANGXX}"
+                DEPENDS
+                    ${CMAKE_CURRENT_SOURCE_DIR}/ddk/ntoskrnl.def
+                    ${CMAKE_CURRENT_SOURCE_DIR}/include/micant/shared/abi/ddk.hpp
+                    ${CMAKE_CURRENT_SOURCE_DIR}/include/micant/shared/prismx_rt.hpp
+                    ${CMAKE_CURRENT_SOURCE_DIR}/scripts/build_sys_samples.py
+                    ${MICANT_SYS_SAMPLE_SOURCES}
+                COMMENT "Linking 6 freestanding PE32+ IMAGE_SUBSYSTEM_NATIVE .sys drivers with ntoskrnl.exe IAT"
+                VERBATIM
+            )
+            add_custom_target(micant_pe_sys_drivers ALL DEPENDS ${MICANT_SYS_OUTPUTS})
+            add_test(
+                NAME VerifyPeSysDrivers
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/verify_sys_pe.py "${MICANT_SYS_OUT_DIR}"
+            )
+        else()
+            message(STATUS "Skipping PE32+ .sys binary linking (Clang+LLD not all detected; freestanding object compilation still enforced)")
+        endif()
+    endif()
+endif()

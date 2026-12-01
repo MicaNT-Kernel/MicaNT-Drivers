@@ -2,7 +2,7 @@
 
 > **Sovereign Codename:** `TitanMatrix / NexusAMX`  
 > **Driver Binary:** `intel_amx.sys`  
-> **Header:** `amx.hpp`  
+> **Canonical Header:** `include/micant/km/drivers/compute/amx.hpp`  
 > **Class:** `System` (`{4D36E97D-E325-11CE-BFC1-08002BE10318}`)  
 > **Start Type:** `SERVICE_BOOT_START`  
 
@@ -34,15 +34,14 @@ This driver binds to the following hardware IDs via `amx.inf`:
 
 ```
 drivers/amx/
-├── amx.hpp               # Standalone Driver Core Implementation
 ├── amx.inf               # Windows Setup & PnP Installation INF File
 ├── CMakeLists.txt             # Standalone Driver CMake Build Specification
 ├── README.md                  # Subsystem Architecture Documentation
-├── include/
-│   └── micant/drivers/
-│       └── amx.hpp
 └── tests/
     └── test_amx.cpp      # Comprehensive Standalone Verification Suite
+
+Canonical header (single source of truth, zero drift with MicaNT):
+└── include/micant/km/drivers/compute/amx.hpp
 ```
 
 ---

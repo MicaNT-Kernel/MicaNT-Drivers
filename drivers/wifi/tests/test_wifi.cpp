@@ -12,7 +12,7 @@
 #include <map>
 #include <unordered_map>
 
-#include "micant/wdiwifi.hpp"
+#include "micant/km/drivers/net/wdiwifi.hpp"
 
 using namespace micant;
 

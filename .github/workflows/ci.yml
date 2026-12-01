@@ -5,19 +5,80 @@ on:
     branches: [ main ]
   pull_request:
     branches: [ main ]
+  workflow_dispatch:
 
 jobs:
+  clean-room-sentinel:
+    name: Clean-Room Sentinel & Zero-Drift Audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Run Clean-Room Sentinel & NT Directory Architecture Check
+        run: node scripts/clean_room_sentinel.js --local
+
+      - name: Verify Zero Duplicate Headers & Canonical Milestone 21 Layout
+        run: python3 scripts/check_zero_drift.py
+
   build-and-test:
+    name: Build, Freestanding Verify & Test (${{ matrix.os }} - ${{ matrix.compiler }})
     runs-on: ${{ matrix.os }}
+    needs: clean-room-sentinel
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        include:
+          - os: windows-latest
+            compiler: clang
+          - os: ubuntu-latest
+            compiler: gcc
+
     steps:
-      - uses: actions/checkout@v4
-      - name: Configure CMake
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
-      - name: Build All Drivers
-        run: cmake --build build --config Release
-      - name: Run Master Driver Test Suite
-        run: ctest --test-dir build -C Release --output-on-failure
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Configure CMake (Windows Clang)
+        if: runner.os == 'Windows'
+        run: |
+          cmake -B build -G "Ninja" -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build All Drivers, Freestanding Verifier & PE32+ .sys Samples (Windows Clang)
+        if: runner.os == 'Windows'
+        run: |
+          cmake --build build
+
+      - name: Run Full CTest Suite (Windows Clang)
+        if: runner.os == 'Windows'
+        run: |
+          ctest --test-dir build --output-on-failure
+
+      - name: Install Toolchain (Ubuntu GCC + Clang/LLD for PE32+ .sys)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-13 ninja-build clang lld llvm g++-mingw-w64-x86-64
+
+      - name: Configure CMake (Ubuntu GCC)
+        if: runner.os == 'Linux'
+        run: |
+          cmake -B build -G "Ninja" -DCMAKE_CXX_COMPILER=g++-13 -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build All Drivers, Freestanding Verifier & PE32+ .sys Samples (Ubuntu GCC)
+        if: runner.os == 'Linux'
+        run: |
+          cmake --build build
+
+      - name: Run Full CTest Suite (Ubuntu GCC)
+        if: runner.os == 'Linux'
+        run: |
+          ctest --test-dir build --output-on-failure

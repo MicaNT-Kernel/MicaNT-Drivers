@@ -2,7 +2,7 @@
 
 > **Sovereign Codename:** `TitanBTH / NexusBTH`  
 > **Driver Binary:** `bthport.sys`  
-> **Header:** `bthport.hpp`  
+> **Canonical Header:** `include/micant/km/drivers/input/bthport.hpp`  
 > **Class:** `Bluetooth` (`{E0CBF06C-CD8B-4647-BB8A-263B43F0F974}`)  
 > **Start Type:** `SERVICE_SYSTEM_START`  
 
@@ -33,15 +33,14 @@ This driver binds to the following hardware IDs via `bluetooth.inf`:
 
 ```
 drivers/bluetooth/
-├── bthport.hpp               # Standalone Driver Core Implementation
 ├── bluetooth.inf               # Windows Setup & PnP Installation INF File
 ├── CMakeLists.txt             # Standalone Driver CMake Build Specification
 ├── README.md                  # Subsystem Architecture Documentation
-├── include/
-│   └── micant/drivers/
-│       └── bthport.hpp
 └── tests/
     └── test_bluetooth.cpp      # Comprehensive Standalone Verification Suite
+
+Canonical header (single source of truth, zero drift with MicaNT):
+└── include/micant/km/drivers/input/bthport.hpp
 ```
 
 ---

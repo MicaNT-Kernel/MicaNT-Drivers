@@ -12,7 +12,7 @@
 #include <map>
 #include <unordered_map>
 
-#include "micant/tee.hpp"
+#include "micant/km/drivers/security/tee.hpp"
 
 using namespace micant;
 

@@ -1,0 +1,67 @@
+// ============================================================================
+// MicaNT-Drivers: Freestanding Header & Milestone 21 ABI Compilation Verifier
+//
+// Compiled with -ffreestanding -fno-exceptions -fno-rtti -Wall -Wextra
+// -Wpedantic -Werror to guarantee zero host-STL dependency regressions,
+// zero warnings, and exact hardware/DDK ABI structure sizes across:
+//   - Canonical PE32+ .sys DDK ABI (include/micant/shared/abi/ddk.hpp)
+//   - Freestanding PrismX 3D/Mica RT (include/micant/shared/prismx_rt.hpp)
+//   - NVMe 1.4 PCIe MSI-X DMA Driver (nvme_baremetal.hpp)
+//   - AHCI 1.3.1 SATA DMA Driver (ahci_baremetal.hpp)
+//   - Intel PRO/1000 e1000 DMA + TCP/IP Driver (e1000_baremetal.hpp)
+//   - Intel xHCI USB 3.0 + HID Driver (xhci_baremetal.hpp)
+//   - Intel ICH AC'97 DMA Audio Driver (ac97_baremetal.hpp)
+//   - Freestanding On-Disk NTFS 3.1 Driver (ntfs_baremetal.hpp)
+// ============================================================================
+
+#include <cstdint>
+#include <cstddef>
+
+#include "micant/shared/abi/ddk.hpp"
+#include "micant/shared/prismx_rt.hpp"
+#include "micant/km/drivers/storage/nvme_baremetal.hpp"
+#include "micant/km/drivers/storage/ahci_baremetal.hpp"
+#include "micant/km/drivers/net/e1000_baremetal.hpp"
+#include "micant/km/drivers/usb/xhci_baremetal.hpp"
+#include "micant/km/drivers/audio/ac97_baremetal.hpp"
+#include "micant/km/drivers/fs/ntfs_baremetal.hpp"
+
+// Canonical Milestone 21 PE32+ .sys DDK ABI invariants
+static_assert(sizeof(micant::abi::MicaLoadedModuleEntry) == 136);
+static_assert(sizeof(micant::abi::MicaDeviceIoControlReq) == 80);
+static_assert(sizeof(micant::abi::MicaCryptoHashReply) == 24);
+static_assert(sizeof(micant::abi::MicaDiagPingReply) == 24);
+static_assert(sizeof(micant::abi::MicaPrismXRenderReply) == 32);
+static_assert(sizeof(micant::abi::MicaSystemModuleSnapshot) == 48 + 16 * 136);
+
+// Hardened Milestone 21 Bare-Metal Hardware Structure invariants
+static_assert(sizeof(micant::km::nvme_baremetal::NvmeSqe) == 64, "NVMe SQE must be 64 bytes");
+static_assert(sizeof(micant::km::nvme_baremetal::NvmeCqe) == 16, "NVMe CQE must be 16 bytes");
+
+static_assert(sizeof(micant::km::ahci_baremetal::AhciCommandHeader) == 32, "AHCI Command Header must be 32 bytes");
+static_assert(sizeof(micant::km::ahci_baremetal::AhciPrdtEntry) == 16, "AHCI PRDT Entry must be 16 bytes");
+static_assert(sizeof(micant::km::ahci_baremetal::FisRegH2D) == 20, "SATA Register H2D FIS must be 20 bytes");
+
+static_assert(sizeof(micant::km::e1000_baremetal::E1000RxDesc) == 16, "e1000 RX descriptor must be 16 bytes");
+static_assert(sizeof(micant::km::e1000_baremetal::E1000TxDesc) == 16, "e1000 TX descriptor must be 16 bytes");
+static_assert(sizeof(micant::km::e1000_baremetal::EthHdr) == 14, "Ethernet header must be 14 bytes");
+static_assert(sizeof(micant::km::e1000_baremetal::ArpPkt) == 28, "ARP IPv4 packet must be 28 bytes");
+static_assert(sizeof(micant::km::e1000_baremetal::Ipv4Hdr) == 20, "IPv4 header must be 20 bytes");
+static_assert(sizeof(micant::km::e1000_baremetal::TcpHdr) == 20, "TCP header must be 20 bytes");
+static_assert(sizeof(micant::km::e1000_baremetal::UdpHdr) == 8, "UDP header must be 8 bytes");
+static_assert(sizeof(micant::km::e1000_baremetal::DnsHdr) == 12, "DNS header must be 12 bytes");
+
+static_assert(sizeof(micant::km::xhci_baremetal::XhciTrb) == 16, "xHCI TRB must be 16 bytes");
+static_assert(sizeof(micant::km::xhci_baremetal::XhciErstEntry) == 16, "xHCI ERST Entry must be 16 bytes");
+
+static_assert(sizeof(micant::km::ac97_baremetal::Ac97BdlEntry) == 8, "AC'97 BDL entry must be 8 bytes");
+
+static_assert(sizeof(micant::km::ntfs_baremetal::MbrPartitionEntry) == 16, "MBR entry must be 16 bytes");
+static_assert(sizeof(micant::km::ntfs_baremetal::MbrSector) == 512, "MBR sector must be 512 bytes");
+static_assert(sizeof(micant::km::ntfs_baremetal::GptHeader) == 92, "GPT header must be 92 bytes");
+static_assert(sizeof(micant::km::ntfs_baremetal::GptPartitionEntry) == 128, "GPT entry must be 128 bytes");
+static_assert(sizeof(micant::km::ntfs_baremetal::NtfsBootSector) == 512, "NTFS boot sector must be 512 bytes");
+
+extern "C" uint32_t micant_freestanding_headers_verified_magic() noexcept {
+    return 0x4D494341u; // 'MICA'
+}

@@ -12,7 +12,7 @@
 #include <map>
 #include <unordered_map>
 
-#include "micant/npu.hpp"
+#include "micant/km/drivers/compute/npu.hpp"
 
 using namespace micant;
 

@@ -2,7 +2,7 @@
 
 > **Sovereign Codename:** `TitanBypassIO / NexusBypassIO`  
 > **Driver Binary:** `bypassio.sys`  
-> **Header:** `bypassio.hpp`  
+> **Canonical Header:** `include/micant/km/drivers/storage/bypassio.hpp`  
 > **Class:** `FSFilter-Bottom` (`{71AA7053-C8A4-47FA-9E24-2C6274E8203E}`)  
 > **Start Type:** `SERVICE_BOOT_START`  
 
@@ -33,15 +33,14 @@ This driver binds to the following hardware IDs via `bypassio.inf`:
 
 ```
 drivers/bypassio/
-├── bypassio.hpp               # Standalone Driver Core Implementation
 ├── bypassio.inf               # Windows Setup & PnP Installation INF File
 ├── CMakeLists.txt             # Standalone Driver CMake Build Specification
 ├── README.md                  # Subsystem Architecture Documentation
-├── include/
-│   └── micant/drivers/
-│       └── bypassio.hpp
 └── tests/
     └── test_bypassio.cpp      # Comprehensive Standalone Verification Suite
+
+Canonical header (single source of truth, zero drift with MicaNT):
+└── include/micant/km/drivers/storage/bypassio.hpp
 ```
 
 ---

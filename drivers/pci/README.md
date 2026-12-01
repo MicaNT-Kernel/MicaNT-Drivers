@@ -2,7 +2,7 @@
 
 > **Sovereign Codename:** `TitanPCI / NexusPCI`  
 > **Driver Binary:** `pci.sys`  
-> **Header:** `pci.hpp`  
+> **Canonical Header:** `include/micant/km/hal/pci.hpp`  
 > **Class:** `System` (`{4D36E97D-E325-11CE-BFC1-08002BE10318}`)  
 > **Start Type:** `SERVICE_BOOT_START`  
 
@@ -34,15 +34,14 @@ This driver binds to the following hardware IDs via `pci.inf`:
 
 ```
 drivers/pci/
-├── pci.hpp               # Standalone Driver Core Implementation
 ├── pci.inf               # Windows Setup & PnP Installation INF File
 ├── CMakeLists.txt             # Standalone Driver CMake Build Specification
 ├── README.md                  # Subsystem Architecture Documentation
-├── include/
-│   └── micant/drivers/
-│       └── pci.hpp
 └── tests/
     └── test_pci.cpp      # Comprehensive Standalone Verification Suite
+
+Canonical header (single source of truth, zero drift with MicaNT):
+└── include/micant/km/hal/pci.hpp
 ```
 
 ---

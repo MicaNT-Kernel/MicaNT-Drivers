@@ -2,7 +2,7 @@
 
 > **Sovereign Codename:** `TitanNPU / NexusNPU`  
 > **Driver Binary:** `mcdm.sys`  
-> **Header:** `npu.hpp`  
+> **Canonical Header:** `include/micant/km/drivers/compute/npu.hpp`  
 > **Class:** `ComputeAccelerator` (`{F043A03B-FFC4-4270-83C1-9A727005706E}`)  
 > **Start Type:** `SERVICE_SYSTEM_START`  
 
@@ -33,15 +33,14 @@ This driver binds to the following hardware IDs via `npu.inf`:
 
 ```
 drivers/npu/
-├── npu.hpp               # Standalone Driver Core Implementation
 ├── npu.inf               # Windows Setup & PnP Installation INF File
 ├── CMakeLists.txt             # Standalone Driver CMake Build Specification
 ├── README.md                  # Subsystem Architecture Documentation
-├── include/
-│   └── micant/drivers/
-│       └── npu.hpp
 └── tests/
     └── test_npu.cpp      # Comprehensive Standalone Verification Suite
+
+Canonical header (single source of truth, zero drift with MicaNT):
+└── include/micant/km/drivers/compute/npu.hpp
 ```
 
 ---

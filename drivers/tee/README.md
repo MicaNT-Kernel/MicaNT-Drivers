@@ -2,7 +2,7 @@
 
 > **Sovereign Codename:** `TitanTEE / AegisTEE`  
 > **Driver Binary:** `virtenclave.sys`  
-> **Header:** `tee.hpp`  
+> **Canonical Header:** `include/micant/km/drivers/security/tee.hpp`  
 > **Class:** `System` (`{4D36E97D-E325-11CE-BFC1-08002BE10318}`)  
 > **Start Type:** `SERVICE_SYSTEM_START`  
 
@@ -34,15 +34,14 @@ This driver binds to the following hardware IDs via `tee.inf`:
 
 ```
 drivers/tee/
-├── tee.hpp               # Standalone Driver Core Implementation
 ├── tee.inf               # Windows Setup & PnP Installation INF File
 ├── CMakeLists.txt             # Standalone Driver CMake Build Specification
 ├── README.md                  # Subsystem Architecture Documentation
-├── include/
-│   └── micant/drivers/
-│       └── tee.hpp
 └── tests/
     └── test_tee.cpp      # Comprehensive Standalone Verification Suite
+
+Canonical header (single source of truth, zero drift with MicaNT):
+└── include/micant/km/drivers/security/tee.hpp
 ```
 
 ---

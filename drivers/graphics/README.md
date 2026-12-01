@@ -2,7 +2,7 @@
 
 > **Sovereign Codename:** `TitanWDDM / NexusWDDM`  
 > **Driver Binary:** `dxgkrnl.sys`  
-> **Header:** `wddm.hpp`  
+> **Canonical Header:** `include/micant/km/drivers/video/wddm.hpp`  
 > **Class:** `Display` (`{4D36E968-E325-11CE-BFC1-08002BE10318}`)  
 > **Start Type:** `SERVICE_BOOT_START`  
 
@@ -36,15 +36,14 @@ This driver binds to the following hardware IDs via `graphics.inf`:
 
 ```
 drivers/graphics/
-├── wddm.hpp               # Standalone Driver Core Implementation
 ├── graphics.inf               # Windows Setup & PnP Installation INF File
 ├── CMakeLists.txt             # Standalone Driver CMake Build Specification
 ├── README.md                  # Subsystem Architecture Documentation
-├── include/
-│   └── micant/drivers/
-│       └── wddm.hpp
 └── tests/
     └── test_graphics.cpp      # Comprehensive Standalone Verification Suite
+
+Canonical header (single source of truth, zero drift with MicaNT):
+└── include/micant/km/drivers/video/wddm.hpp
 ```
 
 ---

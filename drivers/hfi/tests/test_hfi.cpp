@@ -12,7 +12,7 @@
 #include <map>
 #include <unordered_map>
 
-#include "micant/hfi.hpp"
+#include "micant/km/drivers/compute/hfi.hpp"
 
 using namespace micant;
 

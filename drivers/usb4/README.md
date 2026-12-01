@@ -2,7 +2,7 @@
 
 > **Sovereign Codename:** `TitanUSB4 / NexusUSB4`  
 > **Driver Binary:** `usb4host.sys`  
-> **Header:** `usb4.hpp`  
+> **Canonical Header:** `include/micant/km/drivers/usb/usb4.hpp`  
 > **Class:** `System` (`{4D36E97D-E325-11CE-BFC1-08002BE10318}`)  
 > **Start Type:** `SERVICE_BOOT_START`  
 
@@ -33,15 +33,14 @@ This driver binds to the following hardware IDs via `usb4.inf`:
 
 ```
 drivers/usb4/
-├── usb4.hpp               # Standalone Driver Core Implementation
 ├── usb4.inf               # Windows Setup & PnP Installation INF File
 ├── CMakeLists.txt             # Standalone Driver CMake Build Specification
 ├── README.md                  # Subsystem Architecture Documentation
-├── include/
-│   └── micant/drivers/
-│       └── usb4.hpp
 └── tests/
     └── test_usb4.cpp      # Comprehensive Standalone Verification Suite
+
+Canonical header (single source of truth, zero drift with MicaNT):
+└── include/micant/km/drivers/usb/usb4.hpp
 ```
 
 ---

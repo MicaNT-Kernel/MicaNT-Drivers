@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""
+MicaNT-Drivers: Zero-Duplication & Zero-Drift Architecture Verifier
+
+Enforces:
+  1. Zero duplicate .hpp/.h headers or nested include/ trees inside drivers/
+  2. Zero loose headers inside include/micant/ (strict canonical shared/, km/, um/ layout)
+  3. All Milestone 21 canonical DDK, hardened bare-metal driver headers, and .sys samples exist
+  4. Optional --micant-dir <repo>: verifies byte-for-byte SHA-256 identity (0 drift)
+     against MicaNT's committed git HEAD across every synced header and DDK file.
+"""
+
+import argparse
+import hashlib
+import subprocess
+import sys
+from pathlib import Path
+
+REQUIRED_CANONICAL_FILES = [
+    "include/micant/shared/abi/ddk.hpp",
+    "include/micant/shared/prismx_rt.hpp",
+    "include/micant/shared/ntdef.hpp",
+    "include/micant/shared/ntstatus.hpp",
+    "include/micant/km/drivers/storage/nvme_baremetal.hpp",
+    "include/micant/km/drivers/storage/ahci_baremetal.hpp",
+    "include/micant/km/drivers/net/e1000_baremetal.hpp",
+    "include/micant/km/drivers/usb/xhci_baremetal.hpp",
+    "include/micant/km/drivers/audio/ac97_baremetal.hpp",
+    "include/micant/km/drivers/fs/ntfs_baremetal.hpp",
+    "ddk/ntoskrnl.def",
+    "ddk/samples/driver_template.cpp",
+    "ddk/samples/null_driver.cpp",
+    "ddk/samples/beep_driver.cpp",
+    "ddk/samples/micadiag_driver.cpp",
+    "ddk/samples/crypto_driver.cpp",
+    "ddk/samples/prismx_driver.cpp",
+]
+
+DDK_UPSTREAM_MAP = {
+    "ddk/ntoskrnl.def": "tools/drivers/ntoskrnl.def",
+    "ddk/samples/driver_template.cpp": "tools/drivers/driver_template.cpp",
+    "ddk/samples/null_driver.cpp": "tools/drivers/null_driver.cpp",
+    "ddk/samples/beep_driver.cpp": "tools/drivers/beep_driver.cpp",
+    "ddk/samples/micadiag_driver.cpp": "tools/drivers/micadiag_driver.cpp",
+    "ddk/samples/crypto_driver.cpp": "tools/drivers/crypto_driver.cpp",
+    "ddk/samples/prismx_driver.cpp": "tools/drivers/prismx_driver.cpp",
+}
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Verify MicaNT-Drivers zero-duplication and zero-drift invariants")
+    parser.add_argument("--micant-dir", type=Path, default=None, help="Optional path to canonical MicaNT repo for SHA-256 comparison against HEAD")
+    args = parser.parse_args()
+
+    repo_root = Path(__file__).resolve().parent.parent
+    errors: list[str] = []
+
+    # 1. Verify zero duplicate headers or nested include/ dirs in drivers/
+    drivers_dir = repo_root / "drivers"
+    for hpp in sorted(drivers_dir.rglob("*.hpp")):
+        errors.append(f"Duplicate driver header found under drivers/: {hpp.relative_to(repo_root)}")
+    for h in sorted(drivers_dir.rglob("*.h")):
+        errors.append(f"Duplicate driver header found under drivers/: {h.relative_to(repo_root)}")
+    for sub_inc in sorted(drivers_dir.glob("*/include")):
+        errors.append(f"Stale nested include/ directory found: {sub_inc.relative_to(repo_root)}")
+
+    # 2. Verify zero loose headers inside include/micant/
+    inc_micant = repo_root / "include" / "micant"
+    allowed_top = {"shared", "km", "um", "ucrt", "shell"}
+    for entry in sorted(inc_micant.iterdir()):
+        if entry.is_file():
+            errors.append(f"Loose file in include/micant/: {entry.name}")
+        elif entry.is_dir() and entry.name not in allowed_top:
+            errors.append(f"Non-canonical directory in include/micant/: {entry.name}/")
+
+    # 3. Verify required Milestone 21 files exist
+    for rel in REQUIRED_CANONICAL_FILES:
+        if not (repo_root / rel).is_file():
+            errors.append(f"Missing required canonical Milestone 21 file: {rel}")
+
+    # 4. Optional zero-drift check against MicaNT HEAD
+    checked_upstream = 0
+    if args.micant_dir is not None and (args.micant_dir / ".git").exists():
+        head_sha = subprocess.check_output(
+            ["git", "-C", str(args.micant_dir), "rev-parse", "--short", "HEAD"], text=True
+        ).strip()
+        for hdr in sorted(inc_micant.rglob("*.hpp")):
+            rel = hdr.relative_to(repo_root).as_posix()
+            local_hash = sha256_bytes(hdr.read_bytes())
+            try:
+                upstream_bytes = subprocess.check_output(
+                    ["git", "-C", str(args.micant_dir), "show", f"HEAD:{rel}"]
+                )
+            except subprocess.CalledProcessError:
+                errors.append(f"Header not found in MicaNT HEAD ({head_sha}): {rel}")
+                continue
+            if local_hash != sha256_bytes(upstream_bytes):
+                errors.append(f"Header drift detected vs MicaNT HEAD ({head_sha}): {rel}")
+            checked_upstream += 1
+
+        for local_rel, upstream_rel in DDK_UPSTREAM_MAP.items():
+            local_bytes = (repo_root / local_rel).read_bytes()
+            upstream_bytes = subprocess.check_output(
+                ["git", "-C", str(args.micant_dir), "show", f"HEAD:{upstream_rel}"]
+            )
+            if sha256_bytes(local_bytes) != sha256_bytes(upstream_bytes):
+                errors.append(f"DDK file drift detected vs MicaNT HEAD ({head_sha}): {local_rel}")
+            checked_upstream += 1
+
+    if errors:
+        print("[FAIL] Zero-drift architecture audit failed:", file=sys.stderr)
+        for err in errors:
+            print(f"  - {err}", file=sys.stderr)
+        return 1
+
+    hdr_count = sum(1 for _ in inc_micant.rglob("*.hpp"))
+    print(f"[PASS] Zero duplicate headers in drivers/, 0 loose headers in include/micant/ ({hdr_count} canonical headers).")
+    if checked_upstream > 0:
+        print(f"[PASS] Verified 0-byte SHA-256 drift across all {checked_upstream} synced headers & DDK files against MicaNT HEAD.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

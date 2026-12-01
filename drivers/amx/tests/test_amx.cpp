@@ -12,7 +12,7 @@
 #include <map>
 #include <unordered_map>
 
-#include "micant/amx.hpp"
+#include "micant/km/drivers/compute/amx.hpp"
 
 using namespace micant;
 

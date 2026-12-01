@@ -12,7 +12,7 @@
 #include <map>
 #include <unordered_map>
 
-#include "micant/rdma.hpp"
+#include "micant/km/drivers/net/rdma.hpp"
 
 using namespace micant;
 

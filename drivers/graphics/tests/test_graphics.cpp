@@ -12,7 +12,7 @@
 #include <map>
 #include <unordered_map>
 
-#include "micant/wddm.hpp"
+#include "micant/km/drivers/video/wddm.hpp"
 
 using namespace micant;
 

@@ -2,7 +2,7 @@
 
 > **Sovereign Codename:** `TitanWiFi / NexusWiFi`  
 > **Driver Binary:** `wdiwifi.sys`  
-> **Header:** `wdiwifi.hpp`  
+> **Canonical Header:** `include/micant/km/drivers/net/wdiwifi.hpp`  
 > **Class:** `Net` (`{4D36E972-E325-11CE-BFC1-08002BE10318}`)  
 > **Start Type:** `SERVICE_BOOT_START`  
 
@@ -33,15 +33,14 @@ This driver binds to the following hardware IDs via `wifi.inf`:
 
 ```
 drivers/wifi/
-├── wdiwifi.hpp               # Standalone Driver Core Implementation
 ├── wifi.inf               # Windows Setup & PnP Installation INF File
 ├── CMakeLists.txt             # Standalone Driver CMake Build Specification
 ├── README.md                  # Subsystem Architecture Documentation
-├── include/
-│   └── micant/drivers/
-│       └── wdiwifi.hpp
 └── tests/
     └── test_wifi.cpp      # Comprehensive Standalone Verification Suite
+
+Canonical header (single source of truth, zero drift with MicaNT):
+└── include/micant/km/drivers/net/wdiwifi.hpp
 ```
 
 ---

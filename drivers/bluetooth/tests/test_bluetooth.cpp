@@ -12,7 +12,7 @@
 #include <map>
 #include <unordered_map>
 
-#include "micant/bthport.hpp"
+#include "micant/km/drivers/input/bthport.hpp"
 
 using namespace micant;
 

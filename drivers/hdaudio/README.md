@@ -2,7 +2,7 @@
 
 > **Sovereign Codename:** `TitanHDA / NexusHDA`  
 > **Driver Binary:** `hdaudio.sys`  
-> **Header:** `hdaudio.hpp`  
+> **Canonical Header:** `include/micant/km/drivers/audio/hdaudio.hpp`  
 > **Class:** `MEDIA` (`{4D36E96C-E325-11CE-BFC1-08002BE10318}`)  
 > **Start Type:** `SERVICE_BOOT_START`  
 
@@ -34,15 +34,14 @@ This driver binds to the following hardware IDs via `hdaudio.inf`:
 
 ```
 drivers/hdaudio/
-├── hdaudio.hpp               # Standalone Driver Core Implementation
 ├── hdaudio.inf               # Windows Setup & PnP Installation INF File
 ├── CMakeLists.txt             # Standalone Driver CMake Build Specification
 ├── README.md                  # Subsystem Architecture Documentation
-├── include/
-│   └── micant/drivers/
-│       └── hdaudio.hpp
 └── tests/
     └── test_hdaudio.cpp      # Comprehensive Standalone Verification Suite
+
+Canonical header (single source of truth, zero drift with MicaNT):
+└── include/micant/km/drivers/audio/hdaudio.hpp
 ```
 
 ---

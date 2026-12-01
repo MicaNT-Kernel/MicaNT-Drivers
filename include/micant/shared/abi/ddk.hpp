@@ -1,0 +1,166 @@
+#pragma once
+// ============================================================================
+// MicaNT: Canonical Freestanding Kernel Driver DDK & System Module ABI
+// (include/micant/shared/abi/ddk.hpp)
+//
+// Shared across ntoskrnl.exe, native PE32+ .sys kernel drivers, kernel32.dll,
+// and Ring-3 utilities (driverquery.exe). Zero host STL dependencies.
+// ============================================================================
+
+#include <cstdint>
+#include <cstddef>
+
+namespace micant::abi {
+
+inline constexpr uint8_t MICA_IRP_MJ_CREATE         = 0x00;
+inline constexpr uint8_t MICA_IRP_MJ_CLOSE          = 0x02;
+inline constexpr uint8_t MICA_IRP_MJ_READ           = 0x03;
+inline constexpr uint8_t MICA_IRP_MJ_WRITE          = 0x04;
+inline constexpr uint8_t MICA_IRP_MJ_DEVICE_CONTROL = 0x0E;
+inline constexpr uint8_t MICA_IRP_MJ_MAXIMUM        = 0x1C;
+
+inline constexpr uint32_t MICA_FILE_DEVICE_BEEP    = 0x00000001u;
+inline constexpr uint32_t MICA_FILE_DEVICE_NULL    = 0x00000015u;
+inline constexpr uint32_t MICA_FILE_DEVICE_UNKNOWN = 0x00000022u;
+
+inline constexpr uint32_t MICA_IOCTL_BEEP_SET      = 0x00010000u;
+inline constexpr uint32_t MICA_IOCTL_DIAG_PING     = 0x00220004u;
+inline constexpr uint32_t MICA_IOCTL_CRYPTO_HASH   = 0x00220008u;
+inline constexpr uint32_t MICA_IOCTL_PRISMX_RENDER3D = 0x0022000Cu;
+
+inline constexpr uint32_t MICA_SYSINFO_MODULE_CLASS = 11u; // SystemModuleInformation
+
+struct MicaDriverObject;
+struct MicaDeviceObject;
+struct MicaIrp;
+
+using MicaDriverDispatchFn = int32_t (*)(MicaDeviceObject* device, MicaIrp* irp) noexcept;
+using MicaDriverUnloadFn   = void (*)(MicaDriverObject* driver) noexcept;
+using MicaDriverEntryFn    = int32_t (*)(MicaDriverObject* driver, const char* registryPath) noexcept;
+
+struct MicaIoStatusBlock {
+    int32_t  status{0};
+    uint32_t reserved{0};
+    uint64_t information{0};
+};
+
+struct MicaIoStackLocation {
+    uint8_t  majorFunction{0};
+    uint8_t  minorFunction{0};
+    uint8_t  flags{0};
+    uint8_t  control{0};
+    uint32_t ioControlCode{0};
+    uint32_t inputLength{0};
+    uint32_t outputLength{0};
+    void*    systemBuffer{nullptr};
+};
+
+struct MicaIrp {
+    uint16_t            type{6}; // IO_TYPE_IRP
+    uint16_t            size{sizeof(MicaIrp)};
+    uint32_t            flags{0};
+    MicaIoStatusBlock   ioStatus{};
+    MicaIoStackLocation currentStack{};
+    uint8_t             completed{0};
+    uint8_t             pad[7]{};
+};
+
+struct MicaDeviceObject {
+    uint16_t          type{3}; // IO_TYPE_DEVICE
+    uint16_t          size{sizeof(MicaDeviceObject)};
+    uint32_t          deviceType{0};
+    MicaDriverObject* driverObject{nullptr};
+    MicaDeviceObject* nextDevice{nullptr};
+    void*             deviceExtension{nullptr};
+    uint32_t          deviceExtensionSize{0};
+    uint32_t          irpsProcessed{0};
+    char              deviceName[48]{};
+};
+
+struct MicaDriverObject {
+    uint16_t             type{4}; // IO_TYPE_DRIVER
+    uint16_t             size{sizeof(MicaDriverObject)};
+    uint32_t             flags{0};
+    void*                driverStart{nullptr};
+    uint32_t             driverSize{0};
+    uint32_t             reserved{0};
+    MicaDeviceObject*    deviceObject{nullptr};
+    MicaDriverUnloadFn   driverUnload{nullptr};
+    MicaDriverDispatchFn majorFunction[MICA_IRP_MJ_MAXIMUM]{};
+    char                 driverName[48]{};
+};
+
+#pragma pack(push, 1)
+
+struct MicaLoadedModuleEntry {
+    char     name[48];
+    char     deviceName[48];
+    uint64_t baseVa;
+    uint64_t entryVa;
+    uint32_t imageSize;
+    uint32_t relocsApplied;
+    uint32_t importsBound;
+    uint32_t devicesCreated;
+    uint32_t irpsHandled;
+    int32_t  initStatus;
+};
+
+struct MicaDeviceIoControlReq {
+    char     deviceName[48];
+    uint32_t ioControlCode;
+    uint32_t inputLength;
+    uint64_t inputPtr;
+    uint32_t outputLength;
+    uint32_t outBytesReturned;
+    uint64_t outputPtr;
+};
+
+struct MicaCryptoHashReply {
+    uint64_t fnv64;
+    uint32_t crc32;
+    uint32_t inputLen;
+    uint64_t timestampTsc;
+};
+
+struct MicaDiagPingReply {
+    uint64_t driverPhysAddr;
+    uint64_t timestampTsc;
+    uint32_t magic;
+    uint32_t poolOk;
+};
+
+struct MicaPrismXRenderReply {
+    uint32_t width;
+    uint32_t height;
+    uint32_t trianglesSubmitted;
+    uint32_t trianglesRasterized;
+    uint32_t pixelsShaded;
+    uint32_t framebufferCrc32;
+    uint64_t timestampTsc;
+};
+
+struct MicaSystemModuleSnapshot {
+    uint32_t              moduleCount;
+    uint32_t              smepCoresMask;
+    uint32_t              smapCoresMask;
+    uint32_t              lapicBusKhz;
+    uint32_t              wxProtectedPages;
+    uint32_t              totalDriverIrps;
+    uint32_t              smapUserCopies;
+    uint32_t              nvmeMsiIrqs;
+    uint32_t              unloadedDrivers;
+    uint32_t              reclaimedDriverPages;
+    uint32_t              tlbShootdowns;
+    uint32_t              nvmeMsiVector;
+    MicaLoadedModuleEntry modules[16];
+};
+
+#pragma pack(pop)
+
+static_assert(sizeof(MicaLoadedModuleEntry) == 136, "MicaLoadedModuleEntry ABI mismatch");
+static_assert(sizeof(MicaDeviceIoControlReq) == 80, "MicaDeviceIoControlReq ABI mismatch");
+static_assert(sizeof(MicaCryptoHashReply) == 24, "MicaCryptoHashReply ABI mismatch");
+static_assert(sizeof(MicaPrismXRenderReply) == 32, "MicaPrismXRenderReply ABI mismatch");
+static_assert(sizeof(MicaSystemModuleSnapshot) == 48 + 16 * 136, "MicaSystemModuleSnapshot ABI mismatch");
+
+} // namespace micant::abi

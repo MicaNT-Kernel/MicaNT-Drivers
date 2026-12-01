@@ -2,7 +2,7 @@
 
 > **Sovereign Codename:** `TitanACPI / AegisACPI`  
 > **Driver Binary:** `acpi.sys`  
-> **Header:** `acpi.hpp`  
+> **Canonical Header:** `include/micant/km/hal/acpi.hpp`  
 > **Class:** `System` (`{4D36E97D-E325-11CE-BFC1-08002BE10318}`)  
 > **Start Type:** `SERVICE_BOOT_START`  
 
@@ -34,15 +34,14 @@ This driver binds to the following hardware IDs via `acpi.inf`:
 
 ```
 drivers/acpi/
-├── acpi.hpp               # Standalone Driver Core Implementation
 ├── acpi.inf               # Windows Setup & PnP Installation INF File
 ├── CMakeLists.txt             # Standalone Driver CMake Build Specification
 ├── README.md                  # Subsystem Architecture Documentation
-├── include/
-│   └── micant/drivers/
-│       └── acpi.hpp
 └── tests/
     └── test_acpi.cpp      # Comprehensive Standalone Verification Suite
+
+Canonical header (single source of truth, zero drift with MicaNT):
+└── include/micant/km/hal/acpi.hpp
 ```
 
 ---

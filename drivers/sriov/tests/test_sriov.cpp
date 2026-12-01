@@ -12,7 +12,7 @@
 #include <map>
 #include <unordered_map>
 
-#include "micant/sriov.hpp"
+#include "micant/km/drivers/bus/sriov.hpp"
 
 using namespace micant;
 

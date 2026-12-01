@@ -2,7 +2,7 @@
 
 > **Sovereign Codename:** `TitanCXL / NexusCXL`  
 > **Driver Binary:** `cxlhost.sys`  
-> **Header:** `cxl.hpp`  
+> **Canonical Header:** `include/micant/km/drivers/bus/cxl.hpp`  
 > **Class:** `System` (`{4D36E97D-E325-11CE-BFC1-08002BE10318}`)  
 > **Start Type:** `SERVICE_BOOT_START`  
 
@@ -33,15 +33,14 @@ This driver binds to the following hardware IDs via `cxl.inf`:
 
 ```
 drivers/cxl/
-├── cxl.hpp               # Standalone Driver Core Implementation
 ├── cxl.inf               # Windows Setup & PnP Installation INF File
 ├── CMakeLists.txt             # Standalone Driver CMake Build Specification
 ├── README.md                  # Subsystem Architecture Documentation
-├── include/
-│   └── micant/drivers/
-│       └── cxl.hpp
 └── tests/
     └── test_cxl.cpp      # Comprehensive Standalone Verification Suite
+
+Canonical header (single source of truth, zero drift with MicaNT):
+└── include/micant/km/drivers/bus/cxl.hpp
 ```
 
 ---

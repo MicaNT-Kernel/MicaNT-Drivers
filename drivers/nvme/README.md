@@ -2,7 +2,7 @@
 
 > **Sovereign Codename:** `TitanNVMe / TitanFlash`  
 > **Driver Binary:** `stornvme.sys`  
-> **Header:** `nvme.hpp`  
+> **Canonical Header:** `include/micant/km/drivers/storage/nvme.hpp`  
 > **Class:** `SCSIAdapter` (`{4D36E97B-E325-11CE-BFC1-08002BE10318}`)  
 > **Start Type:** `SERVICE_BOOT_START`  
 
@@ -33,15 +33,14 @@ This driver binds to the following hardware IDs via `nvme.inf`:
 
 ```
 drivers/nvme/
-├── nvme.hpp               # Standalone Driver Core Implementation
 ├── nvme.inf               # Windows Setup & PnP Installation INF File
 ├── CMakeLists.txt             # Standalone Driver CMake Build Specification
 ├── README.md                  # Subsystem Architecture Documentation
-├── include/
-│   └── micant/drivers/
-│       └── nvme.hpp
 └── tests/
     └── test_nvme.cpp      # Comprehensive Standalone Verification Suite
+
+Canonical header (single source of truth, zero drift with MicaNT):
+└── include/micant/km/drivers/storage/nvme.hpp
 ```
 
 ---

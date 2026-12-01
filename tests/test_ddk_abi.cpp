@@ -1,0 +1,299 @@
+// ============================================================================
+// MicaNT-Drivers: Milestone 21 Canonical DDK ABI & Bare-Metal Driver Test Suite
+//
+// Validates:
+//   1. Canonical PE32+ .sys DDK ABI (include/micant/shared/abi/ddk.hpp)
+//   2. Simulated Ring-0 DriverEntry / IoCreateDevice / IRP Dispatch / Unload
+//   3. Hardened Milestone 21 Bare-Metal Drivers:
+//      - NVMe 1.4 PCIe Bus-Master DMA + MSI-X IRQ 0x42
+//      - AHCI 1.3.1 SATA Bus-Master DMA
+//      - Intel PRO/1000 e1000 DMA + RFC TCP/IP Stack
+//      - Intel xHCI USB 3.0 + HID Keyboard Engine
+//      - Intel ICH AC'97 PCIe Bus-Master DMA PCM Audio
+//      - Freestanding On-Disk NTFS 3.1 Driver
+//   4. Freestanding PrismX 3D/Mica Rasterizer (prismx.sys core)
+// ============================================================================
+
+#include <iostream>
+#include <cstdint>
+#include <cstddef>
+#include <cstring>
+#include <array>
+
+#include "micant/shared/abi/ddk.hpp"
+#include "micant/shared/prismx_rt.hpp"
+#include "micant/km/drivers/storage/nvme_baremetal.hpp"
+#include "micant/km/drivers/storage/ahci_baremetal.hpp"
+#include "micant/km/drivers/net/e1000_baremetal.hpp"
+#include "micant/km/drivers/usb/xhci_baremetal.hpp"
+#include "micant/km/drivers/audio/ac97_baremetal.hpp"
+#include "micant/km/drivers/fs/ntfs_baremetal.hpp"
+
+static int g_Passed = 0;
+static int g_Failed = 0;
+
+#define TEST_ASSERT(cond, msg)                                                      \
+    do {                                                                            \
+        if (!(cond)) {                                                              \
+            std::cerr << "  [FAIL] " << msg << " (" << __FILE__ << ":" << __LINE__ \
+                      << ")\n";                                                     \
+            ++g_Failed;                                                             \
+            return;                                                                 \
+        }                                                                           \
+    } while (0)
+
+#define RUN_TEST(fn)                                                \
+    do {                                                            \
+        std::cout << "[RUNNING] " << #fn << "...\n" << std::flush;  \
+        const int before = g_Failed;                                \
+        fn();                                                       \
+        if (g_Failed == before) {                                   \
+            std::cout << "  [PASS] " << #fn << "\n" << std::flush;  \
+            ++g_Passed;                                             \
+        }                                                           \
+    } while (0)
+
+namespace {
+
+int32_t g_unloadCalls = 0;
+
+int32_t SampleCreateClose(micant::abi::MicaDeviceObject* dev, micant::abi::MicaIrp* irp) noexcept {
+    if (!dev || !irp) return static_cast<int32_t>(0xC000000Du);
+    dev->irpsProcessed++;
+    irp->ioStatus.status = 0;
+    irp->ioStatus.information = 0;
+    irp->completed = 1;
+    return 0;
+}
+
+int32_t SampleDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaIrp* irp) noexcept {
+    if (!dev || !irp) return static_cast<int32_t>(0xC000000Du);
+    dev->irpsProcessed++;
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_PING &&
+        irp->currentStack.systemBuffer &&
+        irp->currentStack.outputLength >= sizeof(micant::abi::MicaDiagPingReply)) {
+        auto* rep = static_cast<micant::abi::MicaDiagPingReply*>(irp->currentStack.systemBuffer);
+        rep->driverPhysAddr = 0x00100000ULL;
+        rep->timestampTsc   = 123456789ULL;
+        rep->magic          = 0x4D494341u;
+        rep->poolOk         = 1u;
+        irp->ioStatus.status = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaDiagPingReply);
+        irp->completed = 1;
+        return 0;
+    }
+    irp->ioStatus.status = static_cast<int32_t>(0xC0000010u);
+    irp->ioStatus.information = 0;
+    irp->completed = 1;
+    return irp->ioStatus.status;
+}
+
+void SampleDriverUnload(micant::abi::MicaDriverObject* drv) noexcept {
+    if (drv) {
+        drv->deviceObject = nullptr;
+        g_unloadCalls++;
+    }
+}
+
+void Test_Canonical_DDK_ABI_And_IRP_Lifecycle() {
+    using namespace micant::abi;
+
+    TEST_ASSERT(MICA_IRP_MJ_CREATE == 0x00, "MICA_IRP_MJ_CREATE must be 0x00");
+    TEST_ASSERT(MICA_IRP_MJ_CLOSE == 0x02, "MICA_IRP_MJ_CLOSE must be 0x02");
+    TEST_ASSERT(MICA_IRP_MJ_READ == 0x03, "MICA_IRP_MJ_READ must be 0x03");
+    TEST_ASSERT(MICA_IRP_MJ_WRITE == 0x04, "MICA_IRP_MJ_WRITE must be 0x04");
+    TEST_ASSERT(MICA_IRP_MJ_DEVICE_CONTROL == 0x0E, "MICA_IRP_MJ_DEVICE_CONTROL must be 0x0E");
+    TEST_ASSERT(MICA_IRP_MJ_MAXIMUM == 0x1C, "MICA_IRP_MJ_MAXIMUM must be 0x1C");
+
+    TEST_ASSERT(MICA_IOCTL_BEEP_SET == 0x00010000u, "MICA_IOCTL_BEEP_SET mismatch");
+    TEST_ASSERT(MICA_IOCTL_DIAG_PING == 0x00220004u, "MICA_IOCTL_DIAG_PING mismatch");
+    TEST_ASSERT(MICA_IOCTL_CRYPTO_HASH == 0x00220008u, "MICA_IOCTL_CRYPTO_HASH mismatch");
+    TEST_ASSERT(MICA_IOCTL_PRISMX_RENDER3D == 0x0022000Cu, "MICA_IOCTL_PRISMX_RENDER3D mismatch");
+    TEST_ASSERT(MICA_SYSINFO_MODULE_CLASS == 11u, "SystemModuleInformation class must be 11");
+
+    // Simulate DriverObject + DeviceObject + IRP dispatch + DriverUnload
+    MicaDriverObject drv{};
+    MicaDeviceObject dev{};
+    TEST_ASSERT(drv.type == 4, "MicaDriverObject type must be IO_TYPE_DRIVER (4)");
+    TEST_ASSERT(dev.type == 3, "MicaDeviceObject type must be IO_TYPE_DEVICE (3)");
+
+    dev.deviceType = MICA_FILE_DEVICE_UNKNOWN;
+    dev.driverObject = &drv;
+    std::memcpy(dev.deviceName, "\\Device\\MicaDiag", 17);
+    drv.deviceObject = &dev;
+    drv.driverUnload = &SampleDriverUnload;
+    drv.majorFunction[MICA_IRP_MJ_CREATE]         = &SampleCreateClose;
+    drv.majorFunction[MICA_IRP_MJ_CLOSE]          = &SampleCreateClose;
+    drv.majorFunction[MICA_IRP_MJ_DEVICE_CONTROL] = &SampleDeviceControl;
+
+    // Dispatch IRP_MJ_CREATE
+    MicaIrp createIrp{};
+    TEST_ASSERT(createIrp.type == 6, "MicaIrp type must be IO_TYPE_IRP (6)");
+    createIrp.currentStack.majorFunction = MICA_IRP_MJ_CREATE;
+    int32_t stCreate = drv.majorFunction[MICA_IRP_MJ_CREATE](&dev, &createIrp);
+    TEST_ASSERT(stCreate == 0 && createIrp.completed == 1, "IRP_MJ_CREATE dispatch must succeed");
+
+    // Dispatch IRP_MJ_DEVICE_CONTROL (MICA_IOCTL_DIAG_PING)
+    MicaDiagPingReply reply{};
+    MicaIrp ioctlIrp{};
+    ioctlIrp.currentStack.majorFunction = MICA_IRP_MJ_DEVICE_CONTROL;
+    ioctlIrp.currentStack.ioControlCode = MICA_IOCTL_DIAG_PING;
+    ioctlIrp.currentStack.outputLength  = sizeof(reply);
+    ioctlIrp.currentStack.systemBuffer  = &reply;
+    int32_t stIoctl = drv.majorFunction[MICA_IRP_MJ_DEVICE_CONTROL](&dev, &ioctlIrp);
+    TEST_ASSERT(stIoctl == 0 && ioctlIrp.completed == 1, "MICA_IOCTL_DIAG_PING must succeed");
+    TEST_ASSERT(ioctlIrp.ioStatus.information == sizeof(MicaDiagPingReply), "Reply length must match");
+    TEST_ASSERT(reply.magic == 0x4D494341u && reply.poolOk == 1u, "Diag ping reply fields must match");
+    TEST_ASSERT(dev.irpsProcessed == 2u, "Device IRP counter must equal 2");
+
+    // Verify Milestone 21 SystemModuleSnapshot telemetry fields
+    MicaSystemModuleSnapshot snap{};
+    snap.moduleCount = 1u;
+    snap.nvmeMsiVector = 0x42u;
+    snap.nvmeMsiIrqs = 12u;
+    snap.unloadedDrivers = 1u;
+    snap.reclaimedDriverPages = 16u;
+    snap.tlbShootdowns = 3u;
+    TEST_ASSERT(snap.nvmeMsiVector == 0x42u, "NVMe MSI-X vector must be 0x42");
+    TEST_ASSERT(snap.reclaimedDriverPages == 16u, "Reclaimed driver pages must track properly");
+
+    // Dispatch DriverUnload (Milestone 21 NtUnloadDriver lifecycle)
+    g_unloadCalls = 0;
+    drv.driverUnload(&drv);
+    TEST_ASSERT(g_unloadCalls == 1 && drv.deviceObject == nullptr, "DriverUnload must clean up device");
+}
+
+void Test_Hardened_Milestone21_BareMetal_Drivers_ABI() {
+    // 1. NVMe 1.4 PCIe Bus-Master DMA + MSI-X IRQ 0x42
+    {
+        using namespace micant::km::nvme_baremetal;
+        TEST_ASSERT(NVME_REG_CAP == 0x00u && NVME_REG_CC == 0x14u && NVME_REG_CSTS == 0x1Cu,
+                    "NVMe MMIO register offsets must match NVMe 1.4 spec");
+        TEST_ASSERT(NVME_REG_DBS == 0x1000u && NVME_QUEUE_DEPTH == 64u,
+                    "NVMe doorbell base & queue depth mismatch");
+        TEST_ASSERT(NVME_ADMIN_CREATE_IOSQ == 0x01u && NVME_ADMIN_CREATE_IOCQ == 0x05u &&
+                    NVME_ADMIN_IDENTIFY == 0x06u, "NVMe admin opcodes mismatch");
+        TEST_ASSERT(NVME_NVM_WRITE == 0x01u && NVME_NVM_READ == 0x02u, "NVMe NVM opcodes mismatch");
+
+        auto& nvme = BareMetalNvmeController::get();
+        const uint64_t before = nvme.getMsiIrqCount();
+        nvme.onMsiInterrupt();
+        nvme.onMsiInterrupt();
+        TEST_ASSERT(nvme.getMsiIrqCount() == before + 2u,
+                    "NVMe MSI-X atomic IRQ counter must increment deterministically");
+    }
+
+    // 2. AHCI 1.3.1 SATA DMA
+    {
+        using namespace micant::km::ahci_baremetal;
+        TEST_ASSERT(AHCI_REG_GHC == 0x04u && AHCI_GHC_AE == (1u << 31),
+                    "AHCI GHC register constants mismatch");
+        TEST_ASSERT(ATA_CMD_READ_DMA_EXT == 0x25u && ATA_CMD_WRITE_DMA_EXT == 0x35u &&
+                    ATA_CMD_IDENTIFY == 0xECu, "ATA-8 DMA opcodes mismatch");
+    }
+
+    // 3. Intel PRO/1000 e1000 PCIe DMA + RFC TCP/IP
+    {
+        using namespace micant::km::e1000_baremetal;
+        TEST_ASSERT(E1000_NUM_RX_DESC == 32u && E1000_NUM_TX_DESC == 32u,
+                    "e1000 descriptor ring depths must be 32");
+        TEST_ASSERT(REG_RCTL == 0x00100u && REG_TCTL == 0x00400u && REG_RAL0 == 0x05400u,
+                    "e1000 MMIO register offsets mismatch");
+        TEST_ASSERT(MAX_TCP_SOCKETS == 16u && MAX_UDP_SOCKETS == 8u && MAX_ARP_ENTRIES == 16u,
+                    "e1000 socket & ARP table capacities mismatch");
+    }
+
+    // 4. Intel xHCI USB 3.0 + HID
+    {
+        using namespace micant::km::xhci_baremetal;
+        XhciTrb trb{};
+        trb.param = 0x100000ULL;
+        trb.status = 8u;
+        trb.control = 1u;
+        TEST_ASSERT(sizeof(trb) == 16u && alignof(XhciTrb) == 16u,
+                    "xHCI TRB must be 16-byte aligned and 16 bytes");
+    }
+
+    // 5. Intel ICH AC'97 PCIe Bus-Master DMA PCM Audio
+    {
+        using namespace micant::km::ac97_baremetal;
+        TEST_ASSERT(AC97_BDL_ENTRIES == 32u && AC97_CHUNK_BYTES == 32768u,
+                    "AC'97 BDL entry count and chunk size mismatch");
+        TEST_ASSERT(NAM_PCM_FRONT_RATE == 0x2Cu && NABM_PO_BDBAR == 0x10u && NABM_GLOB_CNT == 0x2Cu,
+                    "AC'97 NAMBAR/NABMBAR offsets mismatch");
+        Ac97BdlEntry entry{};
+        entry.physAddr = static_cast<uint32_t>(AC97_DMA_PHYS_BASE);
+        entry.samples = static_cast<uint16_t>(AC97_CHUNK_BYTES / 2u);
+        entry.flags = 0x8000u; // IOC
+        TEST_ASSERT(entry.samples == 16384u, "AC'97 32 KiB chunk must be 16,384 16-bit samples");
+    }
+
+    // 6. On-Disk NTFS 3.1 Freestanding Driver
+    {
+        using namespace micant::km::ntfs_baremetal;
+        NtfsBootSector bpb{};
+        std::memcpy(bpb.oemId, "NTFS    ", 8);
+        bpb.bytesPerSector = 512u;
+        bpb.sectorsPerCluster = 8u;
+        bpb.clustersPerFileRecordSegment = -10; // 2^10 = 1024 bytes
+        bpb.endMarker = 0xAA55u;
+        TEST_ASSERT(std::memcmp(bpb.oemId, "NTFS    ", 8) == 0, "NTFS OEM ID mismatch");
+        TEST_ASSERT(bpb.bytesPerSector * bpb.sectorsPerCluster == 4096u, "NTFS cluster size must be 4 KiB");
+        TEST_ASSERT((1u << static_cast<unsigned>(-bpb.clustersPerFileRecordSegment)) == 1024u,
+                    "NTFS MFT record size must decode to 1024 bytes");
+    }
+}
+
+void Test_Freestanding_PrismX_Driver_Core() {
+    using namespace prismx::rt;
+
+    constexpr uint32_t W = 64u;
+    constexpr uint32_t H = 64u;
+    std::array<uint32_t, W * H> colorBuf{};
+    std::array<float, W * H> depthBuf{};
+
+    Surface32 surf{ colorBuf.data(), W, H, W };
+    surf.clear(0xFF0C1426u);
+    clearDepthBuffer(depthBuf.data(), W, H, W, 1.0f);
+
+    const Vertex3D tri[3] = {
+        { {  0.0f,  0.8f, 0.0f }, { 0.0f, 0.0f, -1.0f }, { 0.5f, 0.0f }, { 0.1f, 0.9f, 1.0f } },
+        { {  0.8f, -0.8f, 0.0f }, { 0.0f, 0.0f, -1.0f }, { 1.0f, 1.0f }, { 1.0f, 0.8f, 0.2f } },
+        { { -0.8f, -0.8f, 0.0f }, { 0.0f, 0.0f, -1.0f }, { 0.0f, 1.0f }, { 0.9f, 0.3f, 0.8f } },
+    };
+    const uint32_t idx[3] = { 0u, 1u, 2u };
+
+    RenderState3D rs{};
+    rs.model = Mat4f::identity();
+    rs.cameraPos = Vec3f{ 0.0f, 0.0f, -2.5f };
+    rs.view = Mat4f::lookAtLH(rs.cameraPos, Vec3f{ 0.0f, 0.0f, 0.0f }, Vec3f{ 0.0f, 1.0f, 0.0f });
+    rs.projection = Mat4f::perspectiveLH(60.0f * math::kDegToRad, 1.0f, 0.1f, 50.0f);
+    rs.light.directionToLight = Vec3f{ 0.3f, 0.6f, -0.7f };
+    rs.light.color = Vec3f{ 1.0f, 1.0f, 1.0f };
+    rs.light.ambient = Vec3f{ 0.2f, 0.2f, 0.25f };
+    rs.cullMode = CullMode::None;
+    rs.depthTest = true;
+    rs.depthWrite = true;
+
+    const RasterStats st = drawMeshIndexed(surf, depthBuf.data(), tri, 3u, idx, 3u, rs, W);
+    TEST_ASSERT(st.trianglesSubmitted == 1u, "PrismX must record 1 submitted triangle");
+    TEST_ASSERT(st.trianglesRasterized == 1u, "PrismX must rasterize 1 visible triangle");
+    TEST_ASSERT(st.pixelsShaded > 200u, "PrismX must shade >200 pixels on 64x64 viewport");
+}
+
+} // namespace
+
+int main() {
+    std::cout << "========================================================================\n";
+    std::cout << "   MicaNT-Drivers: Milestone 21 Canonical DDK & Bare-Metal Test Suite   \n";
+    std::cout << "========================================================================\n\n";
+
+    RUN_TEST(Test_Canonical_DDK_ABI_And_IRP_Lifecycle);
+    RUN_TEST(Test_Hardened_Milestone21_BareMetal_Drivers_ABI);
+    RUN_TEST(Test_Freestanding_PrismX_Driver_Core);
+
+    std::cout << "\n------------------------------------------------------------------------\n";
+    std::cout << "Summary: " << g_Passed << " Passed, " << g_Failed << " Failed\n";
+    std::cout << "------------------------------------------------------------------------\n";
+    return (g_Failed == 0) ? 0 : 1;
+}

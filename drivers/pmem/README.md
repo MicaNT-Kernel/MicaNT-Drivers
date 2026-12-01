@@ -2,7 +2,7 @@
 
 > **Sovereign Codename:** `TitanPMEM / NexusPMEM`  
 > **Driver Binary:** `pmem.sys`  
-> **Header:** `pmem.hpp`  
+> **Canonical Header:** `include/micant/km/drivers/storage/pmem.hpp`  
 > **Class:** `Memory` (`{5099944A-E698-4D3C-B038-0207F2104719}`)  
 > **Start Type:** `SERVICE_BOOT_START`  
 
@@ -33,15 +33,14 @@ This driver binds to the following hardware IDs via `pmem.inf`:
 
 ```
 drivers/pmem/
-├── pmem.hpp               # Standalone Driver Core Implementation
 ├── pmem.inf               # Windows Setup & PnP Installation INF File
 ├── CMakeLists.txt             # Standalone Driver CMake Build Specification
 ├── README.md                  # Subsystem Architecture Documentation
-├── include/
-│   └── micant/drivers/
-│       └── pmem.hpp
 └── tests/
     └── test_pmem.cpp      # Comprehensive Standalone Verification Suite
+
+Canonical header (single source of truth, zero drift with MicaNT):
+└── include/micant/km/drivers/storage/pmem.hpp
 ```
 
 ---

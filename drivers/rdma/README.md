@@ -2,7 +2,7 @@
 
 > **Sovereign Codename:** `TitanRDMA / NexusSMB`  
 > **Driver Binary:** `ndisrdma.sys`  
-> **Header:** `rdma.hpp`  
+> **Canonical Header:** `include/micant/km/drivers/net/rdma.hpp`  
 > **Class:** `Net` (`{4D36E972-E325-11CE-BFC1-08002BE10318}`)  
 > **Start Type:** `SERVICE_BOOT_START`  
 
@@ -33,15 +33,14 @@ This driver binds to the following hardware IDs via `rdma.inf`:
 
 ```
 drivers/rdma/
-├── rdma.hpp               # Standalone Driver Core Implementation
 ├── rdma.inf               # Windows Setup & PnP Installation INF File
 ├── CMakeLists.txt             # Standalone Driver CMake Build Specification
 ├── README.md                  # Subsystem Architecture Documentation
-├── include/
-│   └── micant/drivers/
-│       └── rdma.hpp
 └── tests/
     └── test_rdma.cpp      # Comprehensive Standalone Verification Suite
+
+Canonical header (single source of truth, zero drift with MicaNT):
+└── include/micant/km/drivers/net/rdma.hpp
 ```
 
 ---

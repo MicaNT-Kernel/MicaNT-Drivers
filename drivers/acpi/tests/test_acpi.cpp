@@ -12,7 +12,7 @@
 #include <map>
 #include <unordered_map>
 
-#include "micant/acpi.hpp"
+#include "micant/km/hal/acpi.hpp"
 
 using namespace micant;
 
