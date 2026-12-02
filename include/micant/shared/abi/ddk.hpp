@@ -34,6 +34,8 @@ inline constexpr uint32_t MICA_IOCTL_EXT4_OPEN_STAT  = 0x0022001Cu;
 inline constexpr uint32_t MICA_IOCTL_EXT4_READ_RANGE = 0x00220020u;
 inline constexpr uint32_t MICA_IOCTL_EXT4_WRITE_FILE = 0x00220024u;
 inline constexpr uint32_t MICA_IOCTL_EXT4_READDIR_AT = 0x00220028u;
+inline constexpr uint32_t MICA_IOCTL_EXT4_MKDIR      = 0x0022002Cu;
+inline constexpr uint32_t MICA_IOCTL_EXT4_DELETE     = 0x00220030u;
 
 inline constexpr uint32_t MICA_SYSINFO_MODULE_CLASS = 11u; // SystemModuleInformation
 
@@ -192,11 +194,12 @@ struct MicaExt4WriteFileReq {
 };
 
 struct MicaExt4ReadDirReq {
+    uint32_t dirInode;
     uint32_t index;
     uint32_t fileSize;
     uint32_t isDirectory;
     uint32_t found;
-    char     name[64];
+    char     name[60];
 };
 
 struct MicaSystemModuleSnapshot {

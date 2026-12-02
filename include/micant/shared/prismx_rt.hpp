@@ -44,6 +44,11 @@ using ::uint64_t;
     (defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2))
 #  if defined(__has_include)
 #    if __has_include(<emmintrin.h>)
+#      if defined(__GNUC__) && !defined(__clang__) && (!defined(__STDC_HOSTED__) || __STDC_HOSTED__ == 0)
+#        ifndef _MM_MALLOC_H_INCLUDED
+#          define _MM_MALLOC_H_INCLUDED
+#        endif
+#      endif
 #      include <emmintrin.h>
 #      define PRISMX_RT_HAS_SSE2 1
 #    endif
@@ -96,7 +101,7 @@ inline constexpr float kRadToDeg = 180.0f / kPi;
 }
 
 [[nodiscard]] constexpr float clampf(float x, float lo, float hi) noexcept {
-    return (x < lo) ? lo : ((x > hi) ? hi : x);
+    return !(x > lo) ? lo : ((x > hi) ? hi : x);
 }
 
 [[nodiscard]] constexpr float lerpf(float a, float b, float t) noexcept {
@@ -160,8 +165,13 @@ inline constexpr float kRadToDeg = 180.0f / kPi;
 }
 
 [[nodiscard]] constexpr std::uint8_t floatToU8(float v) noexcept {
-    const float clamped = clampf(v, 0.0f, 1.0f);
-    return static_cast<std::uint8_t>(clamped * 255.0f + 0.5f);
+    if (!(v > 0.0f)) {
+        return 0u;
+    }
+    if (v >= 1.0f) {
+        return 255u;
+    }
+    return static_cast<std::uint8_t>(v * 255.0f + 0.5f);
 }
 
 [[nodiscard]] inline float sqrtf(float x) noexcept {
@@ -538,6 +548,47 @@ inline void blendRowStraight(std::uint32_t* row, std::uint32_t count, std::uint3
     }
 }
 
+inline void applyMicaLumaRow(
+    std::uint32_t* row,
+    std::uint32_t count,
+    std::uint32_t tintLuma,
+    std::uint32_t lumaOp) noexcept {
+    const std::uint32_t invLumaOp = 255u - lumaOp;
+    const std::uint32_t lumaTerm = tintLuma * lumaOp;
+    for (std::uint32_t i = 0u; i < count; ++i) {
+        const std::uint32_t px = row[i];
+        const std::uint32_t b   = div255(static_cast<std::uint32_t>(unpackB(px)) * invLumaOp + lumaTerm);
+        const std::uint32_t g   = div255(static_cast<std::uint32_t>(unpackG(px)) * invLumaOp + lumaTerm);
+        const std::uint32_t rCh = div255(static_cast<std::uint32_t>(unpackR(px)) * invLumaOp + lumaTerm);
+        row[i] = packBGRA(static_cast<std::uint8_t>(b),
+                          static_cast<std::uint8_t>(g),
+                          static_cast<std::uint8_t>(rCh),
+                          unpackA(px));
+    }
+}
+
+inline void applyMicaLumaTintRow(
+    std::uint32_t* row,
+    std::uint32_t count,
+    std::uint32_t tintLuma,
+    std::uint32_t lumaOp,
+    std::uint32_t tintBGRA,
+    AlphaMode tintMode) noexcept {
+    const std::uint32_t invLumaOp = 255u - lumaOp;
+    const std::uint32_t lumaTerm = tintLuma * lumaOp;
+    for (std::uint32_t i = 0u; i < count; ++i) {
+        std::uint32_t px = row[i];
+        const std::uint32_t b   = div255(static_cast<std::uint32_t>(unpackB(px)) * invLumaOp + lumaTerm);
+        const std::uint32_t g   = div255(static_cast<std::uint32_t>(unpackG(px)) * invLumaOp + lumaTerm);
+        const std::uint32_t rCh = div255(static_cast<std::uint32_t>(unpackR(px)) * invLumaOp + lumaTerm);
+        px = packBGRA(static_cast<std::uint8_t>(b),
+                      static_cast<std::uint8_t>(g),
+                      static_cast<std::uint8_t>(rCh),
+                      unpackA(px));
+        row[i] = blendSrcOver(px, tintBGRA, tintMode);
+    }
+}
+
 } // namespace scalar
 
 #if PRISMX_RT_HAS_SSE2
@@ -660,6 +711,136 @@ inline void blendRowStraight(std::uint32_t* row, std::uint32_t count, std::uint3
     }
     for (; i < count; ++i) {
         row[i] = blendSrcOverStraight(row[i], srcBGRA);
+    }
+}
+
+// Exact 4-pixel-wide SSE2 Mica luminosity pass:
+//   B,G,R = div255(c * (255 - lumaOp) + tintLuma * lumaOp)
+//   A     = unchanged (div255(a * 255 + 0) == a for all a in [0, 255])
+inline void applyMicaLumaRow(
+    std::uint32_t* row,
+    std::uint32_t count,
+    std::uint32_t tintLuma,
+    std::uint32_t lumaOp) noexcept {
+    const std::uint32_t invLumaOp = 255u - lumaOp;
+    const std::uint16_t inv16     = static_cast<std::uint16_t>(invLumaOp);
+    const std::uint16_t term16    = static_cast<std::uint16_t>(tintLuma * lumaOp);
+
+    const __m128i zero      = _mm_setzero_si128();
+    const __m128i lumaMul16 = _mm_set_epi16(
+        255, static_cast<short>(inv16), static_cast<short>(inv16), static_cast<short>(inv16),
+        255, static_cast<short>(inv16), static_cast<short>(inv16), static_cast<short>(inv16));
+    const __m128i lumaAdd16 = _mm_set_epi16(
+        0, static_cast<short>(term16), static_cast<short>(term16), static_cast<short>(term16),
+        0, static_cast<short>(term16), static_cast<short>(term16), static_cast<short>(term16));
+
+    std::uint32_t i = 0u;
+    for (; i + 4u <= count; i += 4u) {
+        const __m128i dst4   = loadU128(row + i);
+        const __m128i dstLo  = _mm_unpacklo_epi8(dst4, zero);
+        const __m128i dstHi  = _mm_unpackhi_epi8(dst4, zero);
+
+        const __m128i lumaLo = div255Epu16(_mm_add_epi16(_mm_mullo_epi16(dstLo, lumaMul16), lumaAdd16));
+        const __m128i lumaHi = div255Epu16(_mm_add_epi16(_mm_mullo_epi16(dstHi, lumaMul16), lumaAdd16));
+        storeU128(row + i, _mm_packus_epi16(lumaLo, lumaHi));
+    }
+    if (i < count) {
+        scalar::applyMicaLumaRow(row + i, count - i, tintLuma, lumaOp);
+    }
+}
+
+// Exact 4-pixel-wide fused SSE2 Mica luminosity + tint blend pass:
+//   Stage 1: B,G,R = div255(c * (255 - lumaOp) + tintLuma * lumaOp), A unchanged
+//   Stage 2: blendSrcOver(lumaPx, tintBGRA, tintMode)
+// Zero intermediate memory writes; bit-exact with scalar::applyMicaLumaTintRow
+// across all 256 alpha/luminosity levels and all destination alpha layouts.
+inline void applyMicaLumaTintRow(
+    std::uint32_t* row,
+    std::uint32_t count,
+    std::uint32_t tintLuma,
+    std::uint32_t lumaOp,
+    std::uint32_t tintBGRA,
+    AlphaMode tintMode) noexcept {
+    const std::uint32_t sa = unpackA(tintBGRA);
+    if (sa == 255u) {
+        fillRowU32(row, count, tintBGRA);
+        return;
+    }
+    if (sa == 0u && (tintMode == AlphaMode::Straight || (tintBGRA & 0x00FFFFFFu) == 0u)) {
+        applyMicaLumaRow(row, count, tintLuma, lumaOp);
+        return;
+    }
+
+    const std::uint32_t invLumaOp = 255u - lumaOp;
+    const std::uint16_t inv16     = static_cast<std::uint16_t>(invLumaOp);
+    const std::uint16_t term16    = static_cast<std::uint16_t>(tintLuma * lumaOp);
+
+    const __m128i zero      = _mm_setzero_si128();
+    const __m128i lumaMul16 = _mm_set_epi16(
+        255, static_cast<short>(inv16), static_cast<short>(inv16), static_cast<short>(inv16),
+        255, static_cast<short>(inv16), static_cast<short>(inv16), static_cast<short>(inv16));
+    const __m128i lumaAdd16 = _mm_set_epi16(
+        0, static_cast<short>(term16), static_cast<short>(term16), static_cast<short>(term16),
+        0, static_cast<short>(term16), static_cast<short>(term16), static_cast<short>(term16));
+
+    const std::uint32_t invSa = 255u - sa;
+    const __m128i invSa16     = _mm_set1_epi16(static_cast<short>(invSa));
+    const __m128i src4        = _mm_set1_epi32(static_cast<int>(tintBGRA));
+
+    std::uint32_t i = 0u;
+    if (tintMode == AlphaMode::Premultiplied) {
+        const __m128i src16 = _mm_unpacklo_epi8(src4, zero);
+        for (; i + 4u <= count; i += 4u) {
+            const __m128i dst4   = loadU128(row + i);
+            const __m128i dstLo  = _mm_unpacklo_epi8(dst4, zero);
+            const __m128i dstHi  = _mm_unpackhi_epi8(dst4, zero);
+
+            const __m128i lumaLo = div255Epu16(_mm_add_epi16(_mm_mullo_epi16(dstLo, lumaMul16), lumaAdd16));
+            const __m128i lumaHi = div255Epu16(_mm_add_epi16(_mm_mullo_epi16(dstHi, lumaMul16), lumaAdd16));
+
+            const __m128i outLo  = _mm_add_epi16(src16, div255Epu16(_mm_mullo_epi16(lumaLo, invSa16)));
+            const __m128i outHi  = _mm_add_epi16(src16, div255Epu16(_mm_mullo_epi16(lumaHi, invSa16)));
+            storeU128(row + i, _mm_packus_epi16(outLo, outHi));
+        }
+    } else {
+        const __m128i alphaMask = _mm_set1_epi32(static_cast<int>(0xFF000000u));
+        const std::uint16_t sB  = static_cast<std::uint16_t>(static_cast<std::uint32_t>(unpackB(tintBGRA)) * sa);
+        const std::uint16_t sG  = static_cast<std::uint16_t>(static_cast<std::uint32_t>(unpackG(tintBGRA)) * sa);
+        const std::uint16_t sR  = static_cast<std::uint16_t>(static_cast<std::uint32_t>(unpackR(tintBGRA)) * sa);
+        const std::uint16_t sA  = static_cast<std::uint16_t>(255u * sa);
+        const __m128i srcMulSa16 = _mm_set_epi16(
+            static_cast<short>(sA), static_cast<short>(sR), static_cast<short>(sG), static_cast<short>(sB),
+            static_cast<short>(sA), static_cast<short>(sR), static_cast<short>(sG), static_cast<short>(sB));
+
+        for (; i + 4u <= count; i += 4u) {
+            const __m128i dst4      = loadU128(row + i);
+            const __m128i dstAlphas = _mm_and_si128(dst4, alphaMask);
+            if (_mm_movemask_epi8(_mm_cmpeq_epi32(dstAlphas, zero)) == 0xFFFF) {
+                storeU128(row + i, src4);
+                continue;
+            }
+            const __m128i dstLo  = _mm_unpacklo_epi8(dst4, zero);
+            const __m128i dstHi  = _mm_unpackhi_epi8(dst4, zero);
+            const __m128i lumaLo = div255Epu16(_mm_add_epi16(_mm_mullo_epi16(dstLo, lumaMul16), lumaAdd16));
+            const __m128i lumaHi = div255Epu16(_mm_add_epi16(_mm_mullo_epi16(dstHi, lumaMul16), lumaAdd16));
+
+            if (_mm_movemask_epi8(_mm_cmpeq_epi32(dstAlphas, alphaMask)) == 0xFFFF) {
+                const __m128i sumLo = _mm_add_epi16(srcMulSa16, _mm_mullo_epi16(lumaLo, invSa16));
+                const __m128i sumHi = _mm_add_epi16(srcMulSa16, _mm_mullo_epi16(lumaHi, invSa16));
+                storeU128(row + i, _mm_packus_epi16(div255Epu16(sumLo), div255Epu16(sumHi)));
+            } else {
+                alignas(16) std::uint32_t tmp[4];
+                storeU128(tmp, _mm_packus_epi16(lumaLo, lumaHi));
+                row[i + 0u] = blendSrcOverStraight(tmp[0], tintBGRA);
+                row[i + 1u] = blendSrcOverStraight(tmp[1], tintBGRA);
+                row[i + 2u] = blendSrcOverStraight(tmp[2], tintBGRA);
+                row[i + 3u] = blendSrcOverStraight(tmp[3], tintBGRA);
+            }
+        }
+    }
+
+    if (i < count) {
+        scalar::applyMicaLumaTintRow(row + i, count - i, tintLuma, lumaOp, tintBGRA, tintMode);
     }
 }
 
@@ -1228,6 +1409,12 @@ inline void applyMicaBackdropBlur(
         return;
     }
 
+    // Opaque tint completely overwrites every pixel regardless of luminosity adjustment.
+    if (applyTint && tintA == 255u) {
+        surface.fillRect(r.x, r.y, r.w, r.h, params.tintBGRA);
+        return;
+    }
+
     // Fast path when luminosity adjustment is disabled: delegate tint pass directly to fillRectAlpha (SSE2-accelerated).
     if (!applyLuma && applyTint) {
         fillRectAlpha(surface, r.x, r.y, r.w, r.h, params.tintBGRA, params.tintMode);
@@ -1237,26 +1424,26 @@ inline void applyMicaBackdropBlur(
     const std::uint32_t tintLuma =
         (77u * unpackR(params.tintBGRA) + 150u * unpackG(params.tintBGRA) + 29u * unpackB(params.tintBGRA)) >> 8;
     const std::uint32_t lumaOp = params.luminosityOpacity;
-    const std::uint32_t invLumaOp = 255u - lumaOp;
+
+    if (!applyTint) {
+        for (std::uint32_t y = 0u; y < rh; ++y) {
+            std::uint32_t* row = surface.rowPtr(y0 + y) + x0;
+#if PRISMX_RT_HAS_SSE2
+            detail::simd::applyMicaLumaRow(row, rw, tintLuma, lumaOp);
+#else
+            detail::scalar::applyMicaLumaRow(row, rw, tintLuma, lumaOp);
+#endif
+        }
+        return;
+    }
 
     for (std::uint32_t y = 0u; y < rh; ++y) {
         std::uint32_t* row = surface.rowPtr(y0 + y) + x0;
-        for (std::uint32_t x = 0u; x < rw; ++x) {
-            std::uint32_t px = row[x];
-            if (applyLuma) {
-                const std::uint32_t b = div255(static_cast<std::uint32_t>(unpackB(px)) * invLumaOp + tintLuma * lumaOp);
-                const std::uint32_t g = div255(static_cast<std::uint32_t>(unpackG(px)) * invLumaOp + tintLuma * lumaOp);
-                const std::uint32_t rCh = div255(static_cast<std::uint32_t>(unpackR(px)) * invLumaOp + tintLuma * lumaOp);
-                px = packBGRA(static_cast<std::uint8_t>(b),
-                              static_cast<std::uint8_t>(g),
-                              static_cast<std::uint8_t>(rCh),
-                              unpackA(px));
-            }
-            if (applyTint) {
-                px = blendSrcOver(px, params.tintBGRA, params.tintMode);
-            }
-            row[x] = px;
-        }
+#if PRISMX_RT_HAS_SSE2
+        detail::simd::applyMicaLumaTintRow(row, rw, tintLuma, lumaOp, params.tintBGRA, params.tintMode);
+#else
+        detail::scalar::applyMicaLumaTintRow(row, rw, tintLuma, lumaOp, params.tintBGRA, params.tintMode);
+#endif
     }
 }
 
@@ -1394,8 +1581,25 @@ struct Vec3f {
 
     [[nodiscard]] inline Vec3f normalized() const noexcept {
         const float lenSq = lengthSq();
-        if (lenSq <= 1e-24f) {
+        if (!(lenSq > 1e-24f)) {
             return Vec3f{ 0.0f, 0.0f, 0.0f };
+        }
+        if (!math::isFinite(lenSq)) {
+            if (!math::isFinite(x) || !math::isFinite(y) || !math::isFinite(z)) {
+                return Vec3f{ 0.0f, 0.0f, 0.0f };
+            }
+            const float maxAbs = math::maxf(math::absf(x), math::maxf(math::absf(y), math::absf(z)));
+            if (!(maxAbs > 0.0f)) {
+                return Vec3f{ 0.0f, 0.0f, 0.0f };
+            }
+            const float invScale = 1.0f / maxAbs;
+            const Vec3f scaled{ x * invScale, y * invScale, z * invScale };
+            const float sLenSq = scaled.lengthSq();
+            if (!(sLenSq > 1e-24f) || !math::isFinite(sLenSq)) {
+                return Vec3f{ 0.0f, 0.0f, 0.0f };
+            }
+            const float invLen = 1.0f / math::sqrtf(sLenSq);
+            return { scaled.x * invLen, scaled.y * invLen, scaled.z * invLen };
         }
         const float invLen = 1.0f / math::sqrtf(lenSq);
         return { x * invLen, y * invLen, z * invLen };
@@ -1640,7 +1844,7 @@ struct Mat4f {
         const float c22 =  (m[0][0] * m[1][1] - m[0][1] * m[1][0]);
 
         const float det = m[0][0] * c00 + m[0][1] * c01 + m[0][2] * c02;
-        if (math::absf(det) <= 1e-20f) {
+        if (!(math::absf(det) > 1e-20f) || !math::isFinite(det)) {
             return transformVector(n).normalized();
         }
         const Vec3f out{
@@ -1774,6 +1978,12 @@ namespace detail {
     if (!tex.isValid()) {
         return Vec4f{ 1.0f, 1.0f, 1.0f, 1.0f };
     }
+    if (!math::isFinite(u)) {
+        u = 0.0f;
+    }
+    if (!math::isFinite(v)) {
+        v = 0.0f;
+    }
     const float fu = (tex.wrap == TextureWrap::Repeat) ? (u - math::floorf(u)) : math::clampf(u, 0.0f, 1.0f);
     const float fv = (tex.wrap == TextureWrap::Repeat) ? (v - math::floorf(v)) : math::clampf(v, 0.0f, 1.0f);
 
@@ -1800,6 +2010,21 @@ namespace detail {
     return Vec4f::lerp(top, bot, ty);
 }
 
+[[nodiscard]] constexpr float safeLerpF(float a, float b, float t) noexcept {
+    const float diff = b - a;
+    if (math::isFinite(diff)) {
+        const float r = a + diff * t;
+        if (math::isFinite(r)) {
+            return r;
+        }
+    }
+    if (!math::isFinite(a) || !math::isFinite(b) || !math::isFinite(t)) {
+        return 0.0f;
+    }
+    const double td = static_cast<double>(t);
+    return static_cast<float>(static_cast<double>(a) * (1.0 - td) + static_cast<double>(b) * td);
+}
+
 struct ClipVertex {
     Vec4f clipPos{};
     Vec3f worldPos{};
@@ -1814,6 +2039,26 @@ struct ClipVertex {
             Vec3f::lerp(a.worldNormal, b.worldNormal, t),
             Vec3f::lerp(a.color, b.color, t),
             Vec2f::lerp(a.uv, b.uv, t)
+        };
+    }
+
+    [[nodiscard]] static constexpr ClipVertex lerpSafe(const ClipVertex& a, const ClipVertex& b, float t) noexcept {
+        return ClipVertex{
+            Vec4f{ safeLerpF(a.clipPos.x, b.clipPos.x, t),
+                   safeLerpF(a.clipPos.y, b.clipPos.y, t),
+                   safeLerpF(a.clipPos.z, b.clipPos.z, t),
+                   safeLerpF(a.clipPos.w, b.clipPos.w, t) },
+            Vec3f{ safeLerpF(a.worldPos.x, b.worldPos.x, t),
+                   safeLerpF(a.worldPos.y, b.worldPos.y, t),
+                   safeLerpF(a.worldPos.z, b.worldPos.z, t) },
+            Vec3f{ safeLerpF(a.worldNormal.x, b.worldNormal.x, t),
+                   safeLerpF(a.worldNormal.y, b.worldNormal.y, t),
+                   safeLerpF(a.worldNormal.z, b.worldNormal.z, t) },
+            Vec3f{ safeLerpF(a.color.x, b.color.x, t),
+                   safeLerpF(a.color.y, b.color.y, t),
+                   safeLerpF(a.color.z, b.color.z, t) },
+            Vec2f{ safeLerpF(a.uv.x, b.uv.x, t),
+                   safeLerpF(a.uv.y, b.uv.y, t) }
         };
     }
 };
@@ -1839,10 +2084,25 @@ inline constexpr float kMinClipW = 1e-5f;
     }
 }
 
+[[nodiscard]] constexpr double evalClipPlaneD(const Vec4f& c, int planeIdx) noexcept {
+    switch (planeIdx) {
+        case 0: return static_cast<double>(c.z);
+        case 1: return static_cast<double>(c.w) - static_cast<double>(kMinClipW);
+        case 2: return static_cast<double>(c.w) - static_cast<double>(c.z);
+        case 3: return static_cast<double>(c.w) + static_cast<double>(c.x);
+        case 4: return static_cast<double>(c.w) - static_cast<double>(c.x);
+        case 5: return static_cast<double>(c.w) + static_cast<double>(c.y);
+        case 6: return static_cast<double>(c.w) - static_cast<double>(c.y);
+        default: return 1.0;
+    }
+}
+
 [[nodiscard]] constexpr std::uint32_t computeClipOutcode(const Vec4f& c) noexcept {
     std::uint32_t code = 0u;
     for (int p = 0; p < 7; ++p) {
-        if (evalClipPlane(c, p) < 0.0f) {
+        const float d = evalClipPlane(c, p);
+        const bool outside = math::isFinite(d) ? (d < 0.0f) : (evalClipPlaneD(c, p) < 0.0);
+        if (outside) {
             code |= (1u << static_cast<unsigned>(p));
         }
     }
@@ -1860,21 +2120,50 @@ inline int clipPolygonAgainstPlane(
     }
     int outCount = 0;
     const ClipVertex* prev = &inVerts[inCount - 1];
+    if (!clipPosFinite(prev->clipPos)) {
+        return 0;
+    }
     float prevDist = evalClipPlane(prev->clipPos, planeIdx);
-    bool prevInside = (prevDist >= 0.0f);
+    bool prevInside = math::isFinite(prevDist) ? (prevDist >= 0.0f) : (evalClipPlaneD(prev->clipPos, planeIdx) >= 0.0);
 
     for (int i = 0; i < inCount; ++i) {
         const ClipVertex* curr = &inVerts[i];
+        if (!clipPosFinite(curr->clipPos)) {
+            return 0;
+        }
         const float currDist = evalClipPlane(curr->clipPos, planeIdx);
-        const bool currInside = (currDist >= 0.0f);
+        const bool currInside = math::isFinite(currDist) ? (currDist >= 0.0f) : (evalClipPlaneD(curr->clipPos, planeIdx) >= 0.0);
 
         if (currInside != prevInside) {
+            float t = 0.0f;
             const float denom = prevDist - currDist;
-            const float t = (math::absf(denom) > 1e-12f)
-                ? math::clampf(prevDist / denom, 0.0f, 1.0f)
-                : 0.0f;
+            if (math::isFinite(prevDist) && math::isFinite(currDist) && math::isFinite(denom)) {
+                t = (math::absf(denom) > 1e-12f)
+                    ? math::clampf(prevDist / denom, 0.0f, 1.0f)
+                    : 0.0f;
+            } else {
+                const double pd = evalClipPlaneD(prev->clipPos, planeIdx);
+                const double cd = evalClipPlaneD(curr->clipPos, planeIdx);
+                const double dd = pd - cd;
+                const double absDd = (dd < 0.0) ? -dd : dd;
+                if (absDd > 1e-30) {
+                    double td = pd / dd;
+                    if (td < 0.0) {
+                        td = 0.0;
+                    } else if (td > 1.0) {
+                        td = 1.0;
+                    }
+                    t = static_cast<float>(td);
+                }
+            }
             if (outCount < maxOutVerts) {
-                outVerts[outCount++] = ClipVertex::lerp(*prev, *curr, t);
+                if (t <= 0.0f) {
+                    outVerts[outCount++] = *prev;
+                } else if (t >= 1.0f) {
+                    outVerts[outCount++] = *curr;
+                } else {
+                    outVerts[outCount++] = ClipVertex::lerpSafe(*prev, *curr, t);
+                }
             }
         }
         if (currInside) {
@@ -1911,15 +2200,21 @@ inline void rasterizeClippedTriangle(
     ClipVertex v1,
     ClipVertex v2,
     RasterStats& stats) noexcept {
-    if (v0.clipPos.w < kMinClipW * 0.5f ||
-        v1.clipPos.w < kMinClipW * 0.5f ||
-        v2.clipPos.w < kMinClipW * 0.5f) {
+    if (!clipPosFinite(v0.clipPos) ||
+        !clipPosFinite(v1.clipPos) ||
+        !clipPosFinite(v2.clipPos) ||
+        !(v0.clipPos.w >= kMinClipW * 0.5f) ||
+        !(v1.clipPos.w >= kMinClipW * 0.5f) ||
+        !(v2.clipPos.w >= kMinClipW * 0.5f)) {
         return;
     }
 
     float invW0 = 1.0f / v0.clipPos.w;
     float invW1 = 1.0f / v1.clipPos.w;
     float invW2 = 1.0f / v2.clipPos.w;
+    if (!math::isFinite(invW0) || !math::isFinite(invW1) || !math::isFinite(invW2)) {
+        return;
+    }
 
     const float vpX = static_cast<float>(vp.x);
     const float vpY = static_cast<float>(vp.y);
@@ -1951,7 +2246,7 @@ inline void rasterizeClippedTriangle(
     }
 
     float area2 = edgeFunction(p0, p1, p2);
-    if (math::absf(area2) < 1e-6f) {
+    if (!math::isFinite(area2) || math::absf(area2) < 1e-6f) {
         stats.trianglesCulled++;
         return;
     }
@@ -1990,9 +2285,13 @@ inline void rasterizeClippedTriangle(
         return;
     }
 
-    stats.trianglesRasterized++;
-
     const float invArea2 = 1.0f / area2;
+    if (!math::isFinite(invArea2) || invArea2 == 0.0f) {
+        stats.trianglesCulled++;
+        return;
+    }
+
+    stats.trianglesRasterized++;
     const bool tl0 = isTopLeftEdge(p1, p2);
     const bool tl1 = isTopLeftEdge(p2, p0);
     const bool tl2 = isTopLeftEdge(p0, p1);
@@ -2025,7 +2324,7 @@ inline void rasterizeClippedTriangle(
 
             // NDC depth z/w is linear in screen space.
             const float depth = b0 * sz0 + b1 * sz1 + b2 * sz2;
-            if (depth < -1e-5f || depth > 1.00001f) {
+            if (!math::isFinite(depth) || depth < -1e-5f || depth > 1.00001f) {
                 continue;
             }
             const float clampedDepth = math::clampf(depth, 0.0f, 1.0f);
@@ -2041,10 +2340,13 @@ inline void rasterizeClippedTriangle(
             const float w1 = b1 * invW1;
             const float w2 = b2 * invW2;
             const float wSum = w0 + w1 + w2;
-            if (wSum <= 1e-12f) {
+            if (!math::isFinite(wSum) || wSum <= 1e-12f) {
                 continue;
             }
             const float invWSum = 1.0f / wSum;
+            if (!math::isFinite(invWSum)) {
+                continue;
+            }
             const float pw0 = w0 * invWSum;
             const float pw1 = w1 * invWSum;
             const float pw2 = w2 * invWSum;
@@ -2266,6 +2568,19 @@ inline RasterStats drawMeshIndexed(
     }
 
     return stats;
+}
+
+inline RasterStats drawTriangle3D(
+    const Surface32& colorTarget,
+    float* depthBuf,
+    const Vertex3D& v0,
+    const Vertex3D& v1,
+    const Vertex3D& v2,
+    const RenderState3D& state,
+    std::uint32_t depthPitchPixels = 0u) noexcept {
+    const Vertex3D verts[3] = { v0, v1, v2 };
+    constexpr std::uint32_t indices[3] = { 0u, 1u, 2u };
+    return drawMeshIndexed(colorTarget, depthBuf, verts, 3u, indices, 3u, state, depthPitchPixels);
 }
 
 } // namespace prismx::rt

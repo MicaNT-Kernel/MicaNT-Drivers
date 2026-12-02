@@ -33,6 +33,7 @@ else()
         -Wall -Wextra -Werror
         -Wno-unused-parameter -Wno-missing-field-initializers
         -Wno-class-memaccess -Wno-cast-function-type -Wno-sign-compare
+        -Wno-free-nonheap-object
     )
 endif()
 

@@ -116,7 +116,14 @@ void Test_Canonical_DDK_ABI_And_IRP_Lifecycle() {
     TEST_ASSERT(MICA_IOCTL_EXT4_READ_RANGE == 0x00220020u, "MICA_IOCTL_EXT4_READ_RANGE mismatch");
     TEST_ASSERT(MICA_IOCTL_EXT4_WRITE_FILE == 0x00220024u, "MICA_IOCTL_EXT4_WRITE_FILE mismatch");
     TEST_ASSERT(MICA_IOCTL_EXT4_READDIR_AT == 0x00220028u, "MICA_IOCTL_EXT4_READDIR_AT mismatch");
+    TEST_ASSERT(MICA_IOCTL_EXT4_MKDIR == 0x0022002Cu, "MICA_IOCTL_EXT4_MKDIR mismatch");
+    TEST_ASSERT(MICA_IOCTL_EXT4_DELETE == 0x00220030u, "MICA_IOCTL_EXT4_DELETE mismatch");
     TEST_ASSERT(MICA_SYSINFO_MODULE_CLASS == 11u, "SystemModuleInformation class must be 11");
+
+    MicaExt4ReadDirReq rdReq{};
+    rdReq.dirInode = 15u;
+    rdReq.index = 0u;
+    TEST_ASSERT(sizeof(rdReq) == 80u && rdReq.dirInode == 15u, "MicaExt4ReadDirReq nested dirInode ABI mismatch");
 
     // Simulate DriverObject + DeviceObject + IRP dispatch + DriverUnload
     MicaDriverObject drv{};
@@ -208,6 +215,8 @@ void Test_Hardened_Milestone21_BareMetal_Drivers_ABI() {
                     "e1000 MMIO register offsets mismatch");
         TEST_ASSERT(MAX_TCP_SOCKETS == 16u && MAX_UDP_SOCKETS == 8u && MAX_ARP_ENTRIES == 16u,
                     "e1000 socket & ARP table capacities mismatch");
+        auto& e1k = BareMetalE1000Engine::get();
+        TEST_ASSERT(e1k.getRxIrqPackets() == 0ULL, "Uninitialized e1000 IRQ RX packet counter must start at 0");
     }
 
     // 4. Intel xHCI USB 3.0 + HID

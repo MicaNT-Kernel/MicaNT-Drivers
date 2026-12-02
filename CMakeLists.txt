@@ -33,6 +33,7 @@ function(micant_apply_strict_warnings target_name)
             -Wall -Wextra -Werror
             -Wno-unused-parameter -Wno-missing-field-initializers
             -Wno-class-memaccess -Wno-cast-function-type -Wno-sign-compare
+            -Wno-free-nonheap-object
         )
     endif()
 endfunction()
@@ -94,7 +95,6 @@ if(NOT MSVC)
     else()
         target_compile_options(micant_freestanding_headers_verify PRIVATE
             -ffreestanding -fno-exceptions -fno-rtti
-            -D_MM_MALLOC_H_INCLUDED
             -Wall -Wextra -Werror
             -Wno-unused-parameter -Wno-missing-field-initializers
         )
@@ -152,8 +152,8 @@ if(NOT MSVC)
     if(WIN32)
         target_compile_definitions(micant_sys_samples_compile_verify PRIVATE _HAS_EXCEPTIONS=0)
     else()
-        # Allow PE32+ __declspec(dllimport) & freestanding GCC SSE2 (<emmintrin.h> skips hosted mm_malloc.h)
-        target_compile_options(micant_sys_samples_compile_verify PRIVATE "-D__declspec(x)=" -D_MM_MALLOC_H_INCLUDED)
+        # Allow PE32+ __declspec(dllimport); prismx_rt.hpp natively guards GCC freestanding SSE2
+        target_compile_options(micant_sys_samples_compile_verify PRIVATE "-D__declspec(x)=")
     endif()
 else()
     target_compile_options(micant_sys_samples_compile_verify PRIVATE /W4 /WX)

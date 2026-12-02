@@ -304,6 +304,9 @@ private:
     bool     m_msiEnabled;
     uint8_t  m_msiVector;
     volatile uint64_t m_msiIrqCount;
+    volatile uint64_t m_rxIrqPackets;
+    volatile uint32_t m_rxLock;
+    volatile uint32_t m_txLock;
 
     uint8_t  m_mac[6];
     uint8_t  m_gatewayMac[6];
@@ -500,8 +503,33 @@ private:
         return false;
     }
 
+    static inline uint64_t acquireSpinLockIrqSave(volatile uint32_t* lock) noexcept {
+        uint64_t rflags = 0;
+#if defined(__x86_64__) && (!defined(__STDC_HOSTED__) || __STDC_HOSTED__ == 0)
+        __asm__ __volatile__("pushfq; popq %0; cli" : "=r"(rflags) : : "memory");
+#endif
+        while (__atomic_exchange_n(lock, 1u, __ATOMIC_ACQUIRE) != 0u) {
+#if defined(__x86_64__)
+            __asm__ __volatile__("pause" ::: "memory");
+#endif
+        }
+        return rflags;
+    }
+
+    static inline void releaseSpinLockIrqRestore(volatile uint32_t* lock, uint64_t rflags) noexcept {
+        __atomic_store_n(lock, 0u, __ATOMIC_RELEASE);
+#if defined(__x86_64__) && (!defined(__STDC_HOSTED__) || __STDC_HOSTED__ == 0)
+        if ((rflags & 0x200ULL) != 0) {
+            __asm__ __volatile__("sti" ::: "memory");
+        }
+#else
+        (void)rflags;
+#endif
+    }
+
     bool sendRawFrame(const void* frame, uint16_t len) noexcept {
         if (!m_initialized || !frame || len == 0 || len > 1514) return false;
+        uint64_t rflags = acquireSpinLockIrqSave(&m_txLock);
         uint32_t idx = m_txCur;
         uint16_t padLen = (len < 60) ? 60 : len;
         std::memcpy(s_e1000TxBufs[idx], frame, len);
@@ -530,6 +558,7 @@ private:
 #endif
         }
         m_txPackets++;
+        releaseSpinLockIrqRestore(&m_txLock, rflags);
         return true;
     }
 
@@ -1383,8 +1412,7 @@ public:
         return false;
     }
 
-    void pollRx() noexcept {
-        if (!m_initialized) return;
+    void drainRxUnlocked(bool fromIrq) noexcept {
         for (int budget = 0; budget < 32; ++budget) {
             auto& desc = s_e1000RxRing[m_rxCur];
             if ((__atomic_load_n(&desc.status, __ATOMIC_ACQUIRE) & 0x01u) == 0) break;
@@ -1392,6 +1420,9 @@ public:
             uint16_t pktLen = desc.length;
             if (pktLen > 0 && pktLen <= E1000_BUF_SIZE) {
                 m_rxPackets++;
+                if (fromIrq) {
+                    __atomic_fetch_add(&m_rxIrqPackets, 1ULL, __ATOMIC_RELAXED);
+                }
                 handleRxFrame(s_e1000RxBufs[m_rxCur], pktLen);
             }
 
@@ -1400,6 +1431,13 @@ public:
             m_rxCur = (oldCur + 1u) % E1000_NUM_RX_DESC;
             wr32(m_isI210 ? I210_RDT : LEG_RDT, oldCur);
         }
+    }
+
+    void pollRx() noexcept {
+        if (!m_initialized) return;
+        uint64_t rflags = acquireSpinLockIrqSave(&m_rxLock);
+        drainRxUnlocked(false);
+        releaseSpinLockIrqRestore(&m_rxLock, rflags);
     }
 
     bool sendPingAndWaitReply(uint32_t targetIp, NetIcmpReplyInfo& outInfo) noexcept {
@@ -1448,8 +1486,8 @@ public:
         uint64_t tStart = rdtsc64();
         if (!sendRawFrame(frame, sizeof(frame))) return false;
 
+        uint32_t spins = 0;
         while ((rdtsc64() - tStart) < 2000000000ULL) { // ~600ms timeout
-            pollRx();
             if (__atomic_load_n(&m_icmpGotReply, __ATOMIC_ACQUIRE)) {
                 uint64_t dt = rdtsc64() - tStart;
                 outInfo.rttUs = static_cast<uint32_t>(dt / 3000ULL); // ~3 GHz TSC approximation
@@ -1457,6 +1495,9 @@ public:
                 outInfo.replyIp = m_icmpReplyIp;
                 outInfo.bytes = m_icmpReplyBytes;
                 return true;
+            }
+            if (!m_msiEnabled || (++spins & 0x3FFFFu) == 0u) {
+                pollRx();
             }
 #if defined(__x86_64__)
             __asm__ __volatile__("pause");
@@ -1709,10 +1750,20 @@ public:
     }
 
     void onMsiInterrupt() noexcept {
+        uint32_t icr = 0;
         if (m_mmio) {
-            (void)m_mmio[REG_ICR / 4]; // Read-to-clear Intel PRO/1000 ICR
+            icr = m_mmio[REG_ICR / 4]; // Read-to-clear Intel PRO/1000 ICR
         }
         __atomic_fetch_add(&m_msiIrqCount, 1ULL, __ATOMIC_ACQ_REL);
+        if (m_initialized &&
+            ((icr & 0x000000D0u) != 0u ||
+             (__atomic_load_n(&s_e1000RxRing[m_rxCur].status, __ATOMIC_ACQUIRE) & 0x01u) != 0u)) {
+            // Non-blocking tryLock on RX ring: zero deadlock risk inside hardware MSI ISR!
+            if (__atomic_exchange_n(&m_rxLock, 1u, __ATOMIC_ACQUIRE) == 0u) {
+                drainRxUnlocked(true);
+                __atomic_store_n(&m_rxLock, 0u, __ATOMIC_RELEASE);
+            }
+        }
     }
 
     [[nodiscard]] bool     isInitialized() const noexcept { return m_initialized; }
@@ -1721,6 +1772,7 @@ public:
     [[nodiscard]] bool     isMsiEnabled() const noexcept { return m_msiEnabled; }
     [[nodiscard]] uint8_t  getMsiVector() const noexcept { return m_msiVector; }
     [[nodiscard]] uint64_t getMsiIrqCount() const noexcept { return __atomic_load_n(&m_msiIrqCount, __ATOMIC_ACQUIRE); }
+    [[nodiscard]] uint64_t getRxIrqPackets() const noexcept { return __atomic_load_n(&m_rxIrqPackets, __ATOMIC_ACQUIRE); }
     [[nodiscard]] uint32_t getLocalIp() const noexcept { return m_ip; }
     [[nodiscard]] uint32_t getDnsIp() const noexcept { return m_dnsIp; }
     [[nodiscard]] uint32_t getDhcpLeaseSeconds() const noexcept { return m_dhcpLeaseSeconds; }
