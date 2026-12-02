@@ -2062,6 +2062,262 @@ public:
         m_filesDeleted++;
         return true;
     }
+
+    /**
+     * @brief Remove an empty NTFS 3.1 directory via NVMe/AHCI DMA:
+     *        verifies directory is empty, frees any non-resident $I30 INDX clusters in $Bitmap,
+     *        marks MFT record unused (InUse=0 + USA sealed), and unlinks from parent $I30 index.
+     */
+    bool removeDirectory(const char* path) noexcept {
+        if (!m_mounted || !path) return false;
+
+        const char* p = path;
+        if (((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':') p += 2;
+        while (*p == '\\' || *p == '/') ++p;
+        if (*p == '\0') return false;
+
+        char clean[128]{};
+        size_t clen = 0;
+        while (p[clen] && clen + 1 < sizeof(clean)) { clean[clen] = p[clen]; ++clen; }
+        while (clen > 0 && (clean[clen - 1] == '\\' || clean[clen - 1] == '/')) --clen;
+        clean[clen] = '\0';
+        if (clen == 0) return false;
+
+        const char* lastSlash = nullptr;
+        for (size_t i = 0; i < clen; ++i) {
+            if (clean[i] == '\\' || clean[i] == '/') lastSlash = clean + i;
+        }
+        char parentPath[128]{};
+        char leafName[128]{};
+        if (lastSlash) {
+            size_t plen = static_cast<size_t>(lastSlash - clean);
+            if (plen + 2 >= sizeof(parentPath)) return false;
+            parentPath[0] = '\\';
+            std::memcpy(parentPath + 1, clean, plen);
+            parentPath[plen + 1] = '\0';
+            const char* leaf = lastSlash + 1;
+            size_t l = 0;
+            while (leaf[l] && l + 1 < sizeof(leafName)) { leafName[l] = leaf[l]; ++l; }
+            leafName[l] = '\0';
+        } else {
+            parentPath[0] = '\\';
+            parentPath[1] = '\0';
+            std::memcpy(leafName, clean, clen + 1);
+        }
+        if (leafName[0] == '\0') return false;
+
+        NtfsDirEntry parentDir{};
+        if (!findPath(parentPath, parentDir) || !parentDir.isDirectory) return false;
+
+        size_t leafLen = 0;
+        while (leafName[leafLen]) ++leafLen;
+        NtfsDirEntry target{};
+        if (!findChildInDirectory(parentDir.mftRecordNumber, leafName, leafLen, target)) return false;
+        if (!target.isDirectory || target.mftRecordNumber < 16) return false;
+
+        // Enforce strict empty-directory rule before unlinking
+        uint32_t childCount = 0;
+        iterateDirectory(path, [&](const NtfsDirEntry&) noexcept { childCount++; });
+        if (childCount > 0) return false;
+
+        // 1. Free any non-resident $INDEX_ALLOCATION (0xA0) clusters in $Bitmap
+        NtfsDataRun runsToFree[32]{};
+        size_t runCnt = 0;
+        if (readMftRecord(target.mftRecordNumber, s_ntfsMftBuf, sizeof(s_ntfsMftBuf))) {
+            const auto* hdr = reinterpret_cast<const MftRecordHeader*>(s_ntfsMftBuf);
+            size_t off = hdr->firstAttributeOffset;
+            while (off + sizeof(NtfsAttrHeader) <= m_mftRecordSize) {
+                const auto* attr = reinterpret_cast<const NtfsAttrHeader*>(s_ntfsMftBuf + off);
+                if (attr->type == NTFS_ATTR_END || attr->length == 0 || off + attr->length > m_mftRecordSize) break;
+                if (attr->type == NTFS_ATTR_INDEX_ALLOCATION && attr->nonResident != 0) {
+                    const auto* nr = reinterpret_cast<const NtfsNonResidentAttr*>(s_ntfsMftBuf + off);
+                    runCnt = decodeRunlist(
+                        s_ntfsMftBuf + off + nr->mappingPairsOffset,
+                        attr->length - nr->mappingPairsOffset,
+                        runsToFree,
+                        32
+                    );
+                    break;
+                }
+                off += attr->length;
+            }
+        }
+        for (size_t r = 0; r < runCnt; ++r) {
+            if (runsToFree[r].lcn >= 256 && runsToFree[r].clusterCount > 0) {
+                freeClusters(static_cast<uint64_t>(runsToFree[r].lcn), runsToFree[r].clusterCount);
+            }
+        }
+
+        // 2. Mark MFT record unused (InUse=0), bump sequenceNumber, seal USA fixups & commit via DMA
+        if (readMftRecord(target.mftRecordNumber, s_ntfsMftBuf, sizeof(s_ntfsMftBuf))) {
+            auto* hdr = reinterpret_cast<MftRecordHeader*>(s_ntfsMftBuf);
+            hdr->flags &= ~static_cast<uint16_t>(0x01u);
+            hdr->sequenceNumber++;
+            if (!writeMftRecord(target.mftRecordNumber, s_ntfsMftBuf)) return false;
+        }
+
+        // 3. Remove $I30 entry from parent directory index
+        if (!removeFromDirectoryIndex(parentDir.mftRecordNumber, leafName, leafLen)) return false;
+        m_filesDeleted++;
+        return true;
+    }
+
+    /**
+     * @brief Atomic in-volume NTFS 3.1 rename/move (same directory or across directories):
+     *        updates the target's $FILE_NAME (0x30) parent reference + name in place (preserving
+     *        exact MFT record number & $DATA cluster runs with zero data copy), inserts the new
+     *        $I30 entry into destination parent, and removes the old $I30 entry from source parent.
+     */
+    bool renamePath(const char* srcPath, const char* dstPath) noexcept {
+        if (!m_mounted || !srcPath || !dstPath) return false;
+
+        auto splitPath = [](const char* raw, char* outParent, size_t pCap, char* outLeaf, size_t lCap) noexcept -> bool {
+            const char* p = raw;
+            if (((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':') p += 2;
+            while (*p == '\\' || *p == '/') ++p;
+            if (*p == '\0') return false;
+            char clean[128]{};
+            size_t clen = 0;
+            while (p[clen] && clen + 1 < sizeof(clean)) { clean[clen] = p[clen]; ++clen; }
+            while (clen > 0 && (clean[clen - 1] == '\\' || clean[clen - 1] == '/')) --clen;
+            clean[clen] = '\0';
+            if (clen == 0) return false;
+            const char* lastSlash = nullptr;
+            for (size_t i = 0; i < clen; ++i) {
+                if (clean[i] == '\\' || clean[i] == '/') lastSlash = clean + i;
+            }
+            if (lastSlash) {
+                size_t plen = static_cast<size_t>(lastSlash - clean);
+                if (plen + 2 >= pCap) return false;
+                outParent[0] = '\\';
+                std::memcpy(outParent + 1, clean, plen);
+                outParent[plen + 1] = '\0';
+                const char* leaf = lastSlash + 1;
+                size_t l = 0;
+                while (leaf[l] && l + 1 < lCap) { outLeaf[l] = leaf[l]; ++l; }
+                outLeaf[l] = '\0';
+                return l > 0;
+            }
+            if (pCap < 2 || clen + 1 > lCap) return false;
+            outParent[0] = '\\';
+            outParent[1] = '\0';
+            std::memcpy(outLeaf, clean, clen + 1);
+            return true;
+        };
+
+        char srcParentPath[128]{}, srcLeaf[128]{};
+        char dstParentPath[128]{}, dstLeaf[128]{};
+        if (!splitPath(srcPath, srcParentPath, sizeof(srcParentPath), srcLeaf, sizeof(srcLeaf))) return false;
+        if (!splitPath(dstPath, dstParentPath, sizeof(dstParentPath), dstLeaf, sizeof(dstLeaf))) return false;
+
+        NtfsDirEntry srcParent{}, dstParent{};
+        if (!findPath(srcParentPath, srcParent) || !srcParent.isDirectory) return false;
+        if (!findPath(dstParentPath, dstParent) || !dstParent.isDirectory) return false;
+
+        size_t srcLeafLen = 0; while (srcLeaf[srcLeafLen]) ++srcLeafLen;
+        size_t dstLeafLen = 0; while (dstLeaf[dstLeafLen]) ++dstLeafLen;
+        if (dstLeafLen == 0 || dstLeafLen > 120) return false;
+
+        NtfsDirEntry target{};
+        if (!findChildInDirectory(srcParent.mftRecordNumber, srcLeaf, srcLeafLen, target)) return false;
+        if (target.mftRecordNumber < 16) return false;
+        if (target.isDirectory && dstParent.mftRecordNumber == target.mftRecordNumber) return false;
+
+        NtfsDirEntry collision{};
+        if (findChildInDirectory(dstParent.mftRecordNumber, dstLeaf, dstLeafLen, collision)) return false;
+
+        // Read target MFT record into private buffer and update $FILE_NAME (0x30) in place
+        alignas(16) uint8_t recBuf[4096]{};
+        if (m_mftRecordSize == 0 || m_mftRecordSize > sizeof(recBuf)) return false;
+        if (!readMftRecord(target.mftRecordNumber, recBuf, sizeof(recBuf))) return false;
+        auto* hdr = reinterpret_cast<MftRecordHeader*>(recBuf);
+        if ((hdr->flags & 0x01) == 0) return false;
+
+        size_t fnAttrOff = 0;
+        uint32_t oldFnAttrLen = 0;
+        uint64_t realSize = target.isDirectory ? 0 : extractDataSize(recBuf);
+        uint64_t allocSize = target.isDirectory
+            ? 0
+            : ((realSize > 512)
+                ? (((realSize + m_bytesPerCluster - 1) / m_bytesPerCluster) * m_bytesPerCluster)
+                : realSize);
+
+        size_t off = hdr->firstAttributeOffset;
+        while (off + sizeof(NtfsAttrHeader) <= m_mftRecordSize) {
+            const auto* attr = reinterpret_cast<const NtfsAttrHeader*>(recBuf + off);
+            if (attr->type == NTFS_ATTR_END || attr->length == 0 || off + attr->length > m_mftRecordSize) break;
+            if (attr->type == NTFS_ATTR_FILE_NAME && attr->nonResident == 0) {
+                fnAttrOff = off;
+                oldFnAttrLen = attr->length;
+                break;
+            }
+            off += attr->length;
+        }
+        if (fnAttrOff == 0 || oldFnAttrLen == 0) return false;
+
+        uint32_t newPayloadLen = static_cast<uint32_t>(66 + dstLeafLen * 2);
+        uint16_t valOff = 24;
+        uint32_t newFnAttrLen = (valOff + newPayloadLen + 7u) & ~7u;
+        int64_t delta = static_cast<int64_t>(newFnAttrLen) - static_cast<int64_t>(oldFnAttrLen);
+        if (static_cast<int64_t>(hdr->usedSize) + delta > static_cast<int64_t>(m_mftRecordSize)) return false;
+
+        // Preserve existing timestamps & attributes from old $FILE_NAME
+        NtfsFileNameAttr savedFn{};
+        {
+            const auto* oldRes = reinterpret_cast<const NtfsResidentAttr*>(recBuf + fnAttrOff);
+            if (oldRes->valueOffset + sizeof(NtfsFileNameAttr) <= oldFnAttrLen) {
+                std::memcpy(&savedFn, recBuf + fnAttrOff + oldRes->valueOffset, sizeof(savedFn));
+            }
+        }
+
+        // Shift all trailing attributes (including $DATA / $INDEX_ROOT / 0xFFFFFFFF terminator) cleanly
+        size_t tailStart = fnAttrOff + oldFnAttrLen;
+        size_t tailLen = (hdr->usedSize > tailStart) ? (hdr->usedSize - tailStart) : 0;
+        if (delta != 0 && tailLen > 0) {
+            std::memmove(recBuf + fnAttrOff + newFnAttrLen, recBuf + tailStart, tailLen);
+        }
+        if (delta < 0) {
+            std::memset(recBuf + static_cast<size_t>(static_cast<int64_t>(hdr->usedSize) + delta), 0, static_cast<size_t>(-delta));
+        }
+        hdr->usedSize = static_cast<uint32_t>(static_cast<int64_t>(hdr->usedSize) + delta);
+
+        // Rebuild $FILE_NAME (0x30) header + payload with new parent MFT ref & new UTF-16LE filename
+        std::memset(recBuf + fnAttrOff, 0, newFnAttrLen);
+        auto* newRes = reinterpret_cast<NtfsResidentAttr*>(recBuf + fnAttrOff);
+        newRes->header.type = NTFS_ATTR_FILE_NAME;
+        newRes->header.length = newFnAttrLen;
+        newRes->header.nonResident = 0;
+        newRes->header.attributeId = 1;
+        newRes->valueLength = newPayloadLen;
+        newRes->valueOffset = valOff;
+
+        auto* newFn = reinterpret_cast<NtfsFileNameAttr*>(recBuf + fnAttrOff + valOff);
+        *newFn = savedFn;
+        newFn->parentDirectory = (1ULL << 48) | (dstParent.mftRecordNumber & 0x0000FFFFFFFFFFFFULL);
+        newFn->allocatedSize = allocSize;
+        newFn->realSize = realSize;
+        newFn->fileAttributes = target.isDirectory ? 0x10000000u : 0x00000020u;
+        newFn->nameLength = static_cast<uint8_t>(dstLeafLen);
+        newFn->nameNamespace = 3;
+        for (size_t i = 0; i < dstLeafLen; ++i) {
+            newFn->name[i] = static_cast<uint16_t>(static_cast<unsigned char>(dstLeaf[i]));
+        }
+
+        // 1. Insert new $I30 entry into destination parent BEFORE unlinking source
+        if (!insertIntoDirectoryIndex(dstParent.mftRecordNumber, target.mftRecordNumber, dstLeaf, realSize, allocSize, target.isDirectory)) {
+            return false;
+        }
+        // 2. Commit updated MFT record with USA fixups sealed
+        if (!writeMftRecord(target.mftRecordNumber, recBuf)) {
+            removeFromDirectoryIndex(dstParent.mftRecordNumber, dstLeaf, dstLeafLen);
+            return false;
+        }
+        // 3. Remove old $I30 entry from source parent
+        if (!removeFromDirectoryIndex(srcParent.mftRecordNumber, srcLeaf, srcLeafLen)) {
+            return false;
+        }
+        return true;
+    }
 };
 
 } // namespace micant::km::ntfs_baremetal

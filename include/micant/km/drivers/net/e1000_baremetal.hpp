@@ -614,8 +614,10 @@ private:
         for (int attempt = 0; attempt < 4; ++attempt) {
             sendArpRequest(nextHop);
             uint64_t t0 = rdtsc64();
+            uint32_t spins = 0;
             while ((rdtsc64() - t0) < 400000000ULL) { // ~120ms per attempt
-                pollRx();
+                if (lookupArp(nextHop, outMac)) return true;
+                if (!m_msiEnabled || (++spins & 0x3FFFFu) == 0u) pollRx();
                 if (lookupArp(nextHop, outMac)) return true;
 #if defined(__x86_64__)
                 __asm__ __volatile__("pause");
@@ -1576,7 +1578,7 @@ public:
             if (!sendTcpSegment(s, 0x18u /* PSH | ACK */, p + sent, chunk)) return -1;
             s.localSeq += chunk;
             sent += chunk;
-            pollRx();
+            if (!m_msiEnabled) pollRx();
         }
         return static_cast<int32_t>(sent);
     }
@@ -1602,9 +1604,13 @@ public:
 
         // Briefly drain any trailing segments already in flight so complete HTTP replies arrive cleanly
         uint64_t settle = rdtsc64();
+        uint32_t settleSpins = 0;
         while ((rdtsc64() - settle) < 50000000ULL) {
-            pollRx();
-            if (s.peerFin) break;
+            if (__atomic_load_n(&s.peerFin, __ATOMIC_ACQUIRE)) break;
+            if (!m_msiEnabled || (++settleSpins & 0x3FFFFu) == 0u) pollRx();
+#if defined(__x86_64__)
+            __asm__ __volatile__("pause");
+#endif
         }
 
         auto* dst = static_cast<uint8_t*>(outBuf);
@@ -1675,8 +1681,12 @@ public:
             sendTcpSegment(s, 0x11u /* FIN | ACK */, nullptr, 0);
             s.localSeq += 1u;
             uint64_t t0 = rdtsc64();
+            uint32_t closeSpins = 0;
             while ((rdtsc64() - t0) < 60000000ULL) {
-                pollRx();
+                if (!m_msiEnabled || (++closeSpins & 0x3FFFFu) == 0u) pollRx();
+#if defined(__x86_64__)
+                __asm__ __volatile__("pause");
+#endif
             }
         }
         s.state = ClientTcpState::Free;
