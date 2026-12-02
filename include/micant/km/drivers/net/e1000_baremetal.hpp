@@ -228,6 +228,11 @@ struct NetAdapterInfo {
     uint32_t dhcpRenewCount;
     uint64_t udpPackets;
     uint64_t dnsResolved;
+    // Milestone 25 appended fields (ABI backwards-compatible!)
+    uint64_t msiIrqs;
+    uint64_t rxIrqPackets;
+    uint32_t msiVector;
+    uint32_t msiEnabled;
 };
 
 struct NetIcmpReplyInfo {
@@ -905,7 +910,7 @@ private:
                     us.rxSrcIp = ip->srcIp;
                     us.rxSrcPort = srcPort;
                     us.rxLen = static_cast<uint16_t>(copyLen);
-                    us.rxReady = true;
+                    __atomic_store_n(&us.rxReady, true, __ATOMIC_RELEASE);
                     return;
                 }
             }
@@ -1221,9 +1226,10 @@ public:
         for (int attempt = 0; attempt < 5 && !__atomic_load_n(&m_dhcpOfferReceived, __ATOMIC_ACQUIRE); ++attempt) {
             if (!sendDhcpMessage(1u /* DISCOVER */, 0, 0)) break;
             uint64_t t0 = rdtsc64();
+            uint32_t spins = 0;
             while ((rdtsc64() - t0) < 700000000ULL) {
-                pollRx();
                 if (__atomic_load_n(&m_dhcpOfferReceived, __ATOMIC_ACQUIRE)) break;
+                if (!m_msiEnabled || (++spins & 0x3FFFFu) == 0u) pollRx();
 #if defined(__x86_64__)
                 __asm__ __volatile__("pause");
 #endif
@@ -1238,9 +1244,10 @@ public:
         for (int attempt = 0; attempt < 4 && !__atomic_load_n(&m_dhcpAckReceived, __ATOMIC_ACQUIRE); ++attempt) {
             if (!sendDhcpMessage(3u /* REQUEST */, m_dhcpOfferedIp, m_dhcpOfferServer)) break;
             uint64_t t0 = rdtsc64();
+            uint32_t spins = 0;
             while ((rdtsc64() - t0) < 700000000ULL) {
-                pollRx();
                 if (__atomic_load_n(&m_dhcpAckReceived, __ATOMIC_ACQUIRE)) break;
+                if (!m_msiEnabled || (++spins & 0x3FFFFu) == 0u) pollRx();
 #if defined(__x86_64__)
                 __asm__ __volatile__("pause");
 #endif
@@ -1293,14 +1300,15 @@ public:
         auto& us = m_udpSockets[idx];
 
         uint64_t t0 = rdtsc64();
-        while (!us.rxReady && (rdtsc64() - t0) < 2000000000ULL) {
-            pollRx();
-            if (us.rxReady) break;
+        uint32_t spins = 0;
+        while (!__atomic_load_n(&us.rxReady, __ATOMIC_ACQUIRE) && (rdtsc64() - t0) < 2000000000ULL) {
+            if (!m_msiEnabled || (++spins & 0x3FFFFu) == 0u) pollRx();
+            if (__atomic_load_n(&us.rxReady, __ATOMIC_ACQUIRE)) break;
 #if defined(__x86_64__)
             __asm__ __volatile__("pause");
 #endif
         }
-        if (!us.rxReady) return -1;
+        if (!__atomic_load_n(&us.rxReady, __ATOMIC_ACQUIRE)) return -1;
 
         uint32_t copyLen = (us.rxLen <= maxLen) ? us.rxLen : maxLen;
         if (copyLen > 0) std::memcpy(outBuf, s_udpRxStorage[idx], copyLen);
@@ -1540,10 +1548,11 @@ public:
         for (int attempt = 0; attempt < 3; ++attempt) {
             if (!sendTcpSegment(s, 0x02u /* SYN */, nullptr, 0)) return false;
             uint64_t t0 = rdtsc64();
+            uint32_t spins = 0;
             while ((rdtsc64() - t0) < 1200000000ULL) {
-                pollRx();
-                if (s.state == ClientTcpState::Established) return true;
-                if (s.peerRst) return false;
+                if (__atomic_load_n(reinterpret_cast<const uint8_t*>(&s.state), __ATOMIC_ACQUIRE) == static_cast<uint8_t>(ClientTcpState::Established)) return true;
+                if (__atomic_load_n(&s.peerRst, __ATOMIC_ACQUIRE)) return false;
+                if (!m_msiEnabled || (++spins & 0x3FFFFu) == 0u) pollRx();
 #if defined(__x86_64__)
                 __asm__ __volatile__("pause");
 #endif
@@ -1580,10 +1589,11 @@ public:
         if (s.state != ClientTcpState::Established && s.state != ClientTcpState::CloseWait) return 0;
 
         uint64_t t0 = rdtsc64();
-        while (s.rxHead == s.rxTail) {
-            pollRx();
-            if (s.rxHead != s.rxTail) break;
-            if (s.peerFin || s.peerRst) return 0; // Clean EOF
+        uint32_t spins = 0;
+        while (__atomic_load_n(&s.rxHead, __ATOMIC_ACQUIRE) == __atomic_load_n(&s.rxTail, __ATOMIC_ACQUIRE)) {
+            if (!m_msiEnabled || (++spins & 0x3FFFFu) == 0u) pollRx();
+            if (__atomic_load_n(&s.rxHead, __ATOMIC_ACQUIRE) != __atomic_load_n(&s.rxTail, __ATOMIC_ACQUIRE)) break;
+            if (__atomic_load_n(&s.peerFin, __ATOMIC_ACQUIRE) || __atomic_load_n(&s.peerRst, __ATOMIC_ACQUIRE)) return 0; // Clean EOF
             if ((rdtsc64() - t0) > 2500000000ULL) break; // Timeout
 #if defined(__x86_64__)
             __asm__ __volatile__("pause");
@@ -1699,6 +1709,10 @@ public:
         info.dhcpRenewCount = m_dhcpRenewCount;
         info.udpPackets = m_udpPackets;
         info.dnsResolved = m_dnsResolved;
+        info.msiIrqs = __atomic_load_n(&m_msiIrqCount, __ATOMIC_ACQUIRE);
+        info.rxIrqPackets = __atomic_load_n(&m_rxIrqPackets, __ATOMIC_ACQUIRE);
+        info.msiVector = m_msiVector;
+        info.msiEnabled = m_msiEnabled ? 1u : 0u;
     }
 
     bool enableMsiInterrupts(uint8_t vector, uint8_t targetApicId = 0) noexcept {

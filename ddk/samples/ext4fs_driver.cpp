@@ -668,6 +668,241 @@ bool deleteFileAtPath(const char* relPath) noexcept {
     return flushSuperblockAndBgdt();
 }
 
+bool removeDirAtPath(const char* relPath, int32_t& outStatus) noexcept {
+    outStatus = static_cast<int32_t>(0xC0000034u); // STATUS_OBJECT_NAME_NOT_FOUND
+    uint32_t parentIno = 2u;
+    char leaf[60]{};
+    if (!splitParentAndLeaf(relPath, parentIno, leaf)) return false;
+    if ((leaf[0] == '.' && leaf[1] == '\0') || (leaf[0] == '.' && leaf[1] == '.' && leaf[2] == '\0')) {
+        outStatus = static_cast<int32_t>(0xC000000Du);
+        return false;
+    }
+
+    uint8_t parentRaw[256]{};
+    if (!readInode(parentIno, parentRaw)) return false;
+    uint64_t parentDirBlk = 0;
+    if (!resolveInodeExtentBlock(parentRaw, 0, parentDirBlk) || !readBlock(parentDirBlk, s_dirBuf)) return false;
+
+    uint32_t targetIno = 0;
+    size_t targetPos = 0;
+    size_t prevPos = 0;
+    bool hasPrev = false;
+    bool found = false;
+    for (int pass = 0; pass < 2 && !found; ++pass) {
+        size_t pos = 0;
+        hasPrev = false;
+        while (pos + sizeof(Ext4DirEntry2) <= s_vol.blockSize) {
+            auto* de = reinterpret_cast<Ext4DirEntry2*>(s_dirBuf + pos);
+            if (de->rec_len < 8 || pos + de->rec_len > s_vol.blockSize) break;
+            if (de->inode != 0 && de->name_len > 0) {
+                const char* nm = reinterpret_cast<const char*>(s_dirBuf + pos + 8);
+                if (eqName(nm, de->name_len, leaf, pass == 1)) {
+                    targetIno = de->inode;
+                    targetPos = pos;
+                    found = true;
+                    break;
+                }
+            }
+            prevPos = pos;
+            hasPrev = true;
+            pos += de->rec_len;
+        }
+    }
+    if (!found || targetIno <= 11u) return false;
+
+    uint8_t targetRaw[256]{};
+    if (!readInode(targetIno, targetRaw)) return false;
+    if ((rd16(targetRaw, 0x00) & 0xF000u) != 0x4000u) {
+        outStatus = static_cast<int32_t>(0xC0000103u); // STATUS_NOT_A_DIRECTORY
+        return false;
+    }
+
+    // Verify target directory is strictly empty (only '.' and '..' permitted)
+    uint64_t targetDirBlk = 0;
+    if (resolveInodeExtentBlock(targetRaw, 0, targetDirBlk) && readBlock(targetDirBlk, s_blkBuf)) {
+        size_t pos = 0;
+        while (pos + sizeof(Ext4DirEntry2) <= s_vol.blockSize) {
+            const auto* de = reinterpret_cast<const Ext4DirEntry2*>(s_blkBuf + pos);
+            if (de->rec_len < 8 || pos + de->rec_len > s_vol.blockSize) break;
+            if (de->inode != 0 && de->name_len > 0) {
+                const char* nm = reinterpret_cast<const char*>(s_blkBuf + pos + 8);
+                bool isDot    = (de->name_len == 1 && nm[0] == '.');
+                bool isDotDot = (de->name_len == 2 && nm[0] == '.' && nm[1] == '.');
+                if (!isDot && !isDotDot) {
+                    outStatus = static_cast<int32_t>(0xC0000101u); // STATUS_DIRECTORY_NOT_EMPTY
+                    return false;
+                }
+            }
+            pos += de->rec_len;
+        }
+    }
+
+    // 1. Unlink directory entry from parent directory block
+    auto* targetDe = reinterpret_cast<Ext4DirEntry2*>(s_dirBuf + targetPos);
+    if (hasPrev) {
+        auto* prevDe = reinterpret_cast<Ext4DirEntry2*>(s_dirBuf + prevPos);
+        prevDe->rec_len = static_cast<uint16_t>(prevDe->rec_len + targetDe->rec_len);
+    } else {
+        targetDe->inode = 0;
+    }
+    if (!writeBlock(parentDirBlk, s_dirBuf)) {
+        outStatus = static_cast<int32_t>(0xC0000185u);
+        return false;
+    }
+    if (parentIno == 2u && s_vol.rootDirEntryCount > 0) s_vol.rootDirEntryCount--;
+
+    // 2. Decrement parent directory i_links_count for removed '..' link
+    uint16_t pLinks = rd16(parentRaw, 0x1A);
+    if (pLinks > 2u) {
+        wr16(parentRaw, 0x1A, static_cast<uint16_t>(pLinks - 1u));
+        writeInode(parentIno, parentRaw);
+    }
+
+    // 3. Reclaim all inline depth-0 extent blocks of target directory
+    const auto* eh = reinterpret_cast<const Ext4ExtentHeader*>(targetRaw + 0x28);
+    if (eh->eh_magic == EXT4_EXTENT_MAGIC && eh->eh_depth == 0) {
+        const auto* exts = reinterpret_cast<const Ext4Extent*>(eh + 1);
+        for (uint16_t i = 0; i < eh->eh_entries && i < 4u; ++i) {
+            uint32_t blen = exts[i].ee_len & 0x7FFFu;
+            freeBlockRange(exts[i].ee_start_lo, blen);
+        }
+    }
+
+    // 4. Mark directory inode deleted & reclaim inode bit + BGDT usedDirsCount
+    wr16(targetRaw, 0x1A, 0u);
+    wr32(targetRaw, 0x14, 1735689600u);
+    wr32(targetRaw, 0x04, 0u);
+    wr32(targetRaw, 0x1C, 0u);
+    writeInode(targetIno, targetRaw);
+    freeInodeBit(targetIno);
+    if (s_vol.usedDirsCount > 1u) s_vol.usedDirsCount--;
+
+    if (!flushSuperblockAndBgdt()) {
+        outStatus = static_cast<int32_t>(0xC0000185u);
+        return false;
+    }
+    outStatus = 0;
+    return true;
+}
+
+bool renamePath(const char* srcRel, const char* dstRel, int32_t& outStatus) noexcept {
+    outStatus = static_cast<int32_t>(0xC0000034u);
+    uint32_t srcParentIno = 2u, dstParentIno = 2u;
+    char srcLeaf[60]{}, dstLeaf[60]{};
+    if (!splitParentAndLeaf(srcRel, srcParentIno, srcLeaf)) return false;
+    if (!splitParentAndLeaf(dstRel, dstParentIno, dstLeaf)) return false;
+    if ((srcLeaf[0] == '.' && (srcLeaf[1] == '\0' || (srcLeaf[1] == '.' && srcLeaf[2] == '\0'))) ||
+        (dstLeaf[0] == '.' && (dstLeaf[1] == '\0' || (dstLeaf[1] == '.' && dstLeaf[2] == '\0')))) {
+        outStatus = static_cast<int32_t>(0xC000000Du);
+        return false;
+    }
+
+    uint32_t srcIno = findInDir(srcParentIno, srcLeaf);
+    if (srcIno <= 11u) {
+        outStatus = static_cast<int32_t>(0xC0000034u); // STATUS_OBJECT_NAME_NOT_FOUND
+        return false;
+    }
+    if (findInDir(dstParentIno, dstLeaf) != 0) {
+        outStatus = static_cast<int32_t>(0xC0000035u); // STATUS_OBJECT_NAME_COLLISION
+        return false;
+    }
+
+    uint8_t srcRaw[256]{};
+    if (!readInode(srcIno, srcRaw)) return false;
+    bool isDir = ((rd16(srcRaw, 0x00) & 0xF000u) == 0x4000u);
+    if (isDir && dstParentIno == srcIno) {
+        outStatus = static_cast<int32_t>(0xC000000Du); // Cannot move dir into itself
+        return false;
+    }
+
+    // 1. Insert new directory entry pointing to exact same inode (zero data copy!)
+    if (!appendDirEntry(dstParentIno, srcIno, isDir ? 2u : 1u, dstLeaf)) {
+        outStatus = static_cast<int32_t>(0xC0000185u);
+        return false;
+    }
+
+    // 2. Unlink old directory entry from srcParentIno
+    uint8_t srcParentRaw[256]{};
+    uint64_t srcParentBlk = 0;
+    if (!readInode(srcParentIno, srcParentRaw) ||
+        !resolveInodeExtentBlock(srcParentRaw, 0, srcParentBlk) ||
+        !readBlock(srcParentBlk, s_dirBuf)) {
+        outStatus = static_cast<int32_t>(0xC0000185u);
+        return false;
+    }
+    size_t targetPos = 0, prevPos = 0;
+    bool hasPrev = false, found = false;
+    for (int pass = 0; pass < 2 && !found; ++pass) {
+        size_t pos = 0;
+        hasPrev = false;
+        while (pos + sizeof(Ext4DirEntry2) <= s_vol.blockSize) {
+            auto* de = reinterpret_cast<Ext4DirEntry2*>(s_dirBuf + pos);
+            if (de->rec_len < 8 || pos + de->rec_len > s_vol.blockSize) break;
+            if (de->inode == srcIno && de->name_len > 0) {
+                const char* nm = reinterpret_cast<const char*>(s_dirBuf + pos + 8);
+                if (eqName(nm, de->name_len, srcLeaf, pass == 1)) {
+                    targetPos = pos;
+                    found = true;
+                    break;
+                }
+            }
+            prevPos = pos;
+            hasPrev = true;
+            pos += de->rec_len;
+        }
+    }
+    if (found) {
+        auto* targetDe = reinterpret_cast<Ext4DirEntry2*>(s_dirBuf + targetPos);
+        if (hasPrev) {
+            auto* prevDe = reinterpret_cast<Ext4DirEntry2*>(s_dirBuf + prevPos);
+            prevDe->rec_len = static_cast<uint16_t>(prevDe->rec_len + targetDe->rec_len);
+        } else {
+            targetDe->inode = 0;
+        }
+        if (!writeBlock(srcParentBlk, s_dirBuf)) {
+            outStatus = static_cast<int32_t>(0xC0000185u);
+            return false;
+        }
+        if (srcParentIno == 2u && s_vol.rootDirEntryCount > 0) s_vol.rootDirEntryCount--;
+    }
+
+    // 3. If moving a directory across parents, update '..' and parent link counts!
+    if (isDir && srcParentIno != dstParentIno) {
+        uint64_t movedDirBlk = 0;
+        if (resolveInodeExtentBlock(srcRaw, 0, movedDirBlk) && readBlock(movedDirBlk, s_blkBuf)) {
+            size_t pos = 0;
+            while (pos + sizeof(Ext4DirEntry2) <= s_vol.blockSize) {
+                auto* de = reinterpret_cast<Ext4DirEntry2*>(s_blkBuf + pos);
+                if (de->rec_len < 8 || pos + de->rec_len > s_vol.blockSize) break;
+                if (de->inode != 0 && de->name_len == 2 && s_blkBuf[pos + 8] == '.' && s_blkBuf[pos + 9] == '.') {
+                    de->inode = dstParentIno;
+                    writeBlock(movedDirBlk, s_blkBuf);
+                    break;
+                }
+                pos += de->rec_len;
+            }
+        }
+        uint16_t oldLinks = rd16(srcParentRaw, 0x1A);
+        if (oldLinks > 2u) {
+            wr16(srcParentRaw, 0x1A, static_cast<uint16_t>(oldLinks - 1u));
+            writeInode(srcParentIno, srcParentRaw);
+        }
+        uint8_t dstParentRaw[256]{};
+        if (readInode(dstParentIno, dstParentRaw)) {
+            uint16_t newLinks = rd16(dstParentRaw, 0x1A);
+            wr16(dstParentRaw, 0x1A, static_cast<uint16_t>(newLinks + 1u));
+            writeInode(dstParentIno, dstParentRaw);
+        }
+    }
+
+    if (!flushSuperblockAndBgdt()) {
+        outStatus = static_cast<int32_t>(0xC0000185u);
+        return false;
+    }
+    outStatus = 0;
+    return true;
+}
+
 bool writeFileContents(const char* relPath, const uint8_t* data, uint32_t len, uint32_t& outIno) noexcept {
     if (!relPath || relPath[0] == '\0' || len > 65536u) return false;
     uint32_t ino = resolvePathInode(relPath);
@@ -1004,6 +1239,41 @@ int32_t Ext4DeviceControl(micant::abi::MicaDeviceObject* /*dev*/, micant::abi::M
         req->name[sizeof(req->name) - 1] = '\0';
         if (!deleteFileAtPath(req->name)) {
             irp->ioStatus.status = static_cast<int32_t>(0xC0000034u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+        irp->ioStatus.status = 0;
+        irp->ioStatus.information = sizeof(*req);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (code == micant::abi::MICA_IOCTL_EXT4_RMDIR &&
+        irp->currentStack.inputLength >= sizeof(micant::abi::MicaExt4FileInfoReq)) {
+        auto* req = static_cast<micant::abi::MicaExt4FileInfoReq*>(irp->currentStack.systemBuffer);
+        req->name[sizeof(req->name) - 1] = '\0';
+        int32_t rmSt = 0;
+        if (!removeDirAtPath(req->name, rmSt)) {
+            irp->ioStatus.status = rmSt;
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+        irp->ioStatus.status = 0;
+        irp->ioStatus.information = sizeof(*req);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (code == micant::abi::MICA_IOCTL_EXT4_RENAME &&
+        irp->currentStack.inputLength >= sizeof(micant::abi::MicaExt4RenameReq)) {
+        auto* req = static_cast<micant::abi::MicaExt4RenameReq*>(irp->currentStack.systemBuffer);
+        req->srcName[sizeof(req->srcName) - 1] = '\0';
+        req->dstName[sizeof(req->dstName) - 1] = '\0';
+        int32_t rnSt = 0;
+        if (!renamePath(req->srcName, req->dstName, rnSt)) {
+            irp->ioStatus.status = rnSt;
             irp->ioStatus.information = 0;
             IoCompleteRequest(irp, 0);
             return irp->ioStatus.status;

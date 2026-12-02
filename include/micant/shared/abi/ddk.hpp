@@ -36,6 +36,8 @@ inline constexpr uint32_t MICA_IOCTL_EXT4_WRITE_FILE = 0x00220024u;
 inline constexpr uint32_t MICA_IOCTL_EXT4_READDIR_AT = 0x00220028u;
 inline constexpr uint32_t MICA_IOCTL_EXT4_MKDIR      = 0x0022002Cu;
 inline constexpr uint32_t MICA_IOCTL_EXT4_DELETE     = 0x00220030u;
+inline constexpr uint32_t MICA_IOCTL_EXT4_RMDIR      = 0x00220034u;
+inline constexpr uint32_t MICA_IOCTL_EXT4_RENAME     = 0x00220038u;
 
 inline constexpr uint32_t MICA_SYSINFO_MODULE_CLASS = 11u; // SystemModuleInformation
 
@@ -202,6 +204,11 @@ struct MicaExt4ReadDirReq {
     char     name[60];
 };
 
+struct MicaExt4RenameReq {
+    char     srcName[64];
+    char     dstName[64];
+};
+
 struct MicaSystemModuleSnapshot {
     uint32_t              moduleCount;
     uint32_t              smepCoresMask;
@@ -232,6 +239,7 @@ static_assert(sizeof(MicaExt4FileInfoReq) == 80, "MicaExt4FileInfoReq ABI mismat
 static_assert(sizeof(MicaExt4ReadRangeReq) == 32, "MicaExt4ReadRangeReq ABI mismatch");
 static_assert(sizeof(MicaExt4WriteFileReq) == 80, "MicaExt4WriteFileReq ABI mismatch");
 static_assert(sizeof(MicaExt4ReadDirReq) == 80, "MicaExt4ReadDirReq ABI mismatch");
+static_assert(sizeof(MicaExt4RenameReq) == 128, "MicaExt4RenameReq ABI mismatch");
 static_assert(sizeof(MicaSystemModuleSnapshot) == 56 + 16 * 136, "MicaSystemModuleSnapshot ABI mismatch");
 
 } // namespace micant::abi
