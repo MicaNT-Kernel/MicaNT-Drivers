@@ -951,17 +951,17 @@ private:
                 }
 
                 if ((tcp->flags & 0x04u) != 0) { // RST
-                    s.peerRst = true;
-                    s.state = ClientTcpState::Closed;
+                    __atomic_store_n(&s.peerRst, true, __ATOMIC_RELEASE);
+                    __atomic_store_n(reinterpret_cast<uint8_t*>(&s.state), static_cast<uint8_t>(ClientTcpState::Closed), __ATOMIC_RELEASE);
                     return;
                 }
 
                 if (s.state == ClientTcpState::SynSent && (tcp->flags & 0x12u) == 0x12u && segAck == s.localSeq + 1u) {
                     s.localSeq += 1u;
                     s.remoteSeq = segSeq + 1u;
-                    s.state = ClientTcpState::Established;
                     m_tcpHandshakes++;
                     sendTcpSegment(s, 0x10u, nullptr, 0); // Complete active 3-way handshake with ACK!
+                    __atomic_store_n(reinterpret_cast<uint8_t*>(&s.state), static_cast<uint8_t>(ClientTcpState::Established), __ATOMIC_RELEASE);
                     return;
                 }
 
@@ -974,8 +974,8 @@ private:
                     if ((tcp->flags & 0x10u) != 0 && segAck == s.localSeq + 1u) {
                         // Passive server 3-way handshake COMPLETE! Fall through to capture any piggybacked payload!
                         s.localSeq += 1u;
-                        s.state = ClientTcpState::Established;
                         m_tcpHandshakes++;
+                        __atomic_store_n(reinterpret_cast<uint8_t*>(&s.state), static_cast<uint8_t>(ClientTcpState::Established), __ATOMIC_RELEASE);
                     } else {
                         return;
                     }
@@ -988,9 +988,9 @@ private:
                             size_t buffered = 0;
                             for (size_t b = 0; b < payloadLen; ++b) {
                                 uint32_t nextTail = (s.rxTail + 1u) % TCP_RX_BUF_CAP;
-                                if (nextTail == s.rxHead) break;
+                                if (nextTail == __atomic_load_n(&s.rxHead, __ATOMIC_ACQUIRE)) break;
                                 s_tcpRxStorage[i][s.rxTail] = payload[b];
-                                s.rxTail = nextTail;
+                                __atomic_store_n(&s.rxTail, nextTail, __ATOMIC_RELEASE);
                                 buffered++;
                             }
                             s.remoteSeq += static_cast<uint32_t>(buffered);
@@ -1000,8 +1000,8 @@ private:
                     if ((tcp->flags & 0x01u) != 0) { // FIN
                         if (!s.peerFin) {
                             s.remoteSeq += 1u;
-                            s.peerFin = true;
-                            s.state = ClientTcpState::CloseWait;
+                            __atomic_store_n(&s.peerFin, true, __ATOMIC_RELEASE);
+                            __atomic_store_n(reinterpret_cast<uint8_t*>(&s.state), static_cast<uint8_t>(ClientTcpState::CloseWait), __ATOMIC_RELEASE);
                         }
                         needAck = true;
                     }
@@ -1642,7 +1642,7 @@ public:
         return true;
     }
 
-    // Non-blocking poll-accept (returns 0 if no completed inbound 3-way handshake ready yet -> ws2_32 yields!)
+    // Non-blocking MSI-aware accept (returns 0 if no completed inbound 3-way handshake ready yet -> ws2_32 yields!)
     uint64_t tcpAcceptNonBlocking(uint64_t hListenSock, uint32_t& outPeerIp, uint16_t& outPeerPortHost) noexcept {
         outPeerIp = 0;
         outPeerPortHost = 0;
@@ -1650,13 +1650,17 @@ public:
         size_t lidx = static_cast<size_t>(hListenSock & ~NET_SOCKET_HANDLE_TAG);
         if (lidx == 0 || lidx >= MAX_TCP_SOCKETS || m_sockets[lidx].state != ClientTcpState::Listen) return 0;
 
-        // Pump hardware RX ring briefly so inbound SYN -> SYN|ACK -> ACK advances smoothly
+        // When PCIe MSI Vector 0x43 is armed, inbound SYN -> SYN|ACK -> ACK advances 100% inside the hardware ISR!
         for (int p = 0; p < 8; ++p) {
-            pollRx();
+            if (!m_msiEnabled) {
+                pollRx();
+            }
             for (size_t i = 1; i < MAX_TCP_SOCKETS; ++i) {
                 auto& c = m_sockets[i];
+                uint8_t st = __atomic_load_n(reinterpret_cast<const uint8_t*>(&c.state), __ATOMIC_ACQUIRE);
                 if (c.parentListenerIdx == static_cast<uint8_t>(lidx) && !c.acceptedByApp &&
-                    (c.state == ClientTcpState::Established || c.state == ClientTcpState::CloseWait)) {
+                    (st == static_cast<uint8_t>(ClientTcpState::Established) ||
+                     st == static_cast<uint8_t>(ClientTcpState::CloseWait))) {
                     c.acceptedByApp = true;
                     outPeerIp = c.remoteIp;
                     outPeerPortHost = c.remotePort;
@@ -1689,7 +1693,7 @@ public:
 #endif
             }
         }
-        s.state = ClientTcpState::Free;
+        __atomic_store_n(reinterpret_cast<uint8_t*>(&s.state), static_cast<uint8_t>(ClientTcpState::Free), __ATOMIC_RELEASE);
         return true;
     }
 
