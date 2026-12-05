@@ -917,19 +917,40 @@ bool writeFileContents(const char* relPath, const uint8_t* data, uint32_t len, u
     auto* ex = reinterpret_cast<Ext4Extent*>(s_inodeBuf + 0x28 + sizeof(Ext4ExtentHeader));
 
     uint32_t blocksNeeded = (len == 0) ? 1u : ((len + s_vol.blockSize - 1u) / s_vol.blockSize);
-    uint32_t curLen = ex->ee_len & 0x7FFFu;
-    uint32_t startBlk = ex->ee_start_lo;
+    uint32_t curLen = ex[0].ee_len & 0x7FFFu;
+    uint32_t startBlk = ex[0].ee_start_lo;
 
     bool allocatedNew = false;
+    // Free any trailing extents beyond extent[0] on multi-extent overwrite so zero blocks leak
+    if (eh->eh_entries > 1u) {
+        uint16_t lim = (eh->eh_entries <= 4u) ? eh->eh_entries : 4u;
+        for (uint16_t e = 1u; e < lim; ++e) {
+            uint32_t eLen = ex[e].ee_len & 0x7FFFu;
+            if (ex[e].ee_start_lo != 0 && eLen > 0) {
+                freeBlockRange(ex[e].ee_start_lo, eLen);
+            }
+            memset(&ex[e], 0, sizeof(Ext4Extent));
+        }
+        eh->eh_entries = 1u;
+        wr32(s_inodeBuf, 0x1C, curLen * (s_vol.blockSize / 512u));
+        allocatedNew = true;
+    }
+
     if (blocksNeeded > curLen) {
         uint32_t newStart = 0;
         if (!allocContiguousBlocks(blocksNeeded, newStart)) return false;
         freeBlockRange(startBlk, curLen);
         startBlk = newStart;
-        ex->ee_block    = 0u;
-        ex->ee_len      = static_cast<uint16_t>(blocksNeeded);
-        ex->ee_start_hi = 0u;
-        ex->ee_start_lo = startBlk;
+        ex[0].ee_block    = 0u;
+        ex[0].ee_len      = static_cast<uint16_t>(blocksNeeded);
+        ex[0].ee_start_hi = 0u;
+        ex[0].ee_start_lo = startBlk;
+        wr32(s_inodeBuf, 0x1C, blocksNeeded * (s_vol.blockSize / 512u));
+        allocatedNew = true;
+    } else if (blocksNeeded < curLen) {
+        // Reclaim excess tail blocks immediately on shrinking overwrite!
+        freeBlockRange(startBlk + blocksNeeded, curLen - blocksNeeded);
+        ex[0].ee_len = static_cast<uint16_t>(blocksNeeded);
         wr32(s_inodeBuf, 0x1C, blocksNeeded * (s_vol.blockSize / 512u));
         allocatedNew = true;
     }
