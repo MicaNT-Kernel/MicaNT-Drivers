@@ -35,7 +35,7 @@ inline constexpr size_t   E1000_BUF_SIZE        = 2048;
 inline constexpr size_t   MAX_ARP_ENTRIES       = 16;
 inline constexpr size_t   MAX_TCP_SOCKETS       = 16;
 inline constexpr size_t   MAX_UDP_SOCKETS       = 8;
-inline constexpr size_t   TCP_RX_BUF_CAP        = 8192;
+inline constexpr size_t   TCP_RX_BUF_CAP        = 16384;
 inline constexpr size_t   UDP_RX_PKT_CAP        = 1500;
 
 // Intel PRO/1000 MMIO Register Offsets
@@ -661,8 +661,10 @@ private:
         tcp->ackNum = bswap32(s.remoteSeq);
         tcp->dataOff = static_cast<uint8_t>((tcpHdrLen / 4) << 4);
         tcp->flags = flags;
-        uint32_t usedRx = (s.rxTail >= s.rxHead) ? (s.rxTail - s.rxHead) : (TCP_RX_BUF_CAP - s.rxHead + s.rxTail);
-        uint32_t freeRx = (TCP_RX_BUF_CAP > usedRx + 1u) ? (TCP_RX_BUF_CAP - 1u - usedRx) : 0u;
+        uint32_t rxH = __atomic_load_n(&s.rxHead, __ATOMIC_ACQUIRE);
+        uint32_t rxT = __atomic_load_n(&s.rxTail, __ATOMIC_ACQUIRE);
+        uint32_t usedRx = (rxT >= rxH) ? (rxT - rxH) : (static_cast<uint32_t>(TCP_RX_BUF_CAP) - rxH + rxT);
+        uint32_t freeRx = (TCP_RX_BUF_CAP > usedRx + 1u) ? (static_cast<uint32_t>(TCP_RX_BUF_CAP) - 1u - usedRx) : 0u;
         tcp->window = bswap16(static_cast<uint16_t>((freeRx > 65535u) ? 65535u : freeRx));
         tcp->checksum = 0;
         tcp->urgentPtr = 0;
@@ -1613,11 +1615,27 @@ public:
 #endif
         }
 
+        uint32_t headBefore = __atomic_load_n(&s.rxHead, __ATOMIC_ACQUIRE);
+        uint32_t tailBefore = __atomic_load_n(&s.rxTail, __ATOMIC_ACQUIRE);
+        uint32_t prevUsed = (tailBefore >= headBefore)
+            ? (tailBefore - headBefore)
+            : (static_cast<uint32_t>(TCP_RX_BUF_CAP) - headBefore + tailBefore);
+
         auto* dst = static_cast<uint8_t*>(outBuf);
         uint32_t copied = 0;
-        while (copied < maxLen && s.rxHead != s.rxTail) {
-            dst[copied++] = s_tcpRxStorage[idx][s.rxHead];
-            s.rxHead = (s.rxHead + 1u) % TCP_RX_BUF_CAP;
+        uint32_t curHead = headBefore;
+        while (copied < maxLen && curHead != __atomic_load_n(&s.rxTail, __ATOMIC_ACQUIRE)) {
+            dst[copied++] = s_tcpRxStorage[idx][curHead];
+            curHead = (curHead + 1u) % static_cast<uint32_t>(TCP_RX_BUF_CAP);
+        }
+        __atomic_store_n(&s.rxHead, curHead, __ATOMIC_RELEASE);
+
+        // RFC 793 / RFC 1122 Section 4.2.3.3: Send immediate Window-Update ACK when draining a
+        // significantly occupied receive buffer so large inbound TCP uploads never stall at window=0!
+        if (copied > 0 && !__atomic_load_n(&s.peerFin, __ATOMIC_ACQUIRE) &&
+            !__atomic_load_n(&s.peerRst, __ATOMIC_ACQUIRE) &&
+            prevUsed >= (static_cast<uint32_t>(TCP_RX_BUF_CAP) / 4u)) {
+            sendTcpSegment(s, 0x10u /* ACK */, nullptr, 0);
         }
         return static_cast<int32_t>(copied);
     }
