@@ -216,11 +216,11 @@ inline constexpr float kRadToDeg = 180.0f / kPi;
 
     const double d = static_cast<double>(x);
     const double cycles = d * kInvTwoPiD;
-    double r = d;
-    if (cycles > -4.5e15 && cycles < 4.5e15) {
-        const std::int64_t q = static_cast<std::int64_t>(cycles >= 0.0 ? (cycles + 0.5) : (cycles - 0.5));
-        r = d - static_cast<double>(q) * kTwoPiD;
+    if (!(cycles > -4.5e15 && cycles < 4.5e15)) {
+        return 0.0f;
     }
+    const std::int64_t q = static_cast<std::int64_t>(cycles >= 0.0 ? (cycles + 0.5) : (cycles - 0.5));
+    double r = d - static_cast<double>(q) * kTwoPiD;
     if (r > kHalfPiD) {
         r = kPiD - r;
     } else if (r < -kHalfPiD) {
@@ -249,11 +249,11 @@ inline constexpr float kRadToDeg = 180.0f / kPi;
 
     const double d = static_cast<double>(x);
     const double cycles = d * kInvTwoPiD;
-    double r = d;
-    if (cycles > -4.5e15 && cycles < 4.5e15) {
-        const std::int64_t q = static_cast<std::int64_t>(cycles >= 0.0 ? (cycles + 0.5) : (cycles - 0.5));
-        r = d - static_cast<double>(q) * kTwoPiD;
+    if (!(cycles > -4.5e15 && cycles < 4.5e15)) {
+        return 1.0f;
     }
+    const std::int64_t q = static_cast<std::int64_t>(cycles >= 0.0 ? (cycles + 0.5) : (cycles - 0.5));
+    double r = d - static_cast<double>(q) * kTwoPiD;
     if (r < 0.0) {
         r = -r;
     }
@@ -589,6 +589,84 @@ inline void applyMicaLumaTintRow(
     }
 }
 
+inline void blitRowPremul(
+    std::uint32_t* dst,
+    const std::uint32_t* src,
+    std::uint32_t count,
+    std::uint8_t opacity,
+    bool reverse) noexcept {
+    if (opacity == 255u) {
+        if (!reverse) {
+            for (std::uint32_t x = 0u; x < count; ++x) {
+                dst[x] = blendSrcOverPremul(dst[x], src[x]);
+            }
+        } else {
+            for (std::uint32_t x = count; x-- > 0u;) {
+                dst[x] = blendSrcOverPremul(dst[x], src[x]);
+            }
+        }
+        return;
+    }
+    const std::uint32_t op = opacity;
+    if (!reverse) {
+        for (std::uint32_t x = 0u; x < count; ++x) {
+            const std::uint32_t sp = src[x];
+            const std::uint32_t scaled = packBGRA(
+                static_cast<std::uint8_t>(div255(static_cast<std::uint32_t>(unpackB(sp)) * op)),
+                static_cast<std::uint8_t>(div255(static_cast<std::uint32_t>(unpackG(sp)) * op)),
+                static_cast<std::uint8_t>(div255(static_cast<std::uint32_t>(unpackR(sp)) * op)),
+                static_cast<std::uint8_t>(div255(static_cast<std::uint32_t>(unpackA(sp)) * op)));
+            dst[x] = blendSrcOverPremul(dst[x], scaled);
+        }
+    } else {
+        for (std::uint32_t x = count; x-- > 0u;) {
+            const std::uint32_t sp = src[x];
+            const std::uint32_t scaled = packBGRA(
+                static_cast<std::uint8_t>(div255(static_cast<std::uint32_t>(unpackB(sp)) * op)),
+                static_cast<std::uint8_t>(div255(static_cast<std::uint32_t>(unpackG(sp)) * op)),
+                static_cast<std::uint8_t>(div255(static_cast<std::uint32_t>(unpackR(sp)) * op)),
+                static_cast<std::uint8_t>(div255(static_cast<std::uint32_t>(unpackA(sp)) * op)));
+            dst[x] = blendSrcOverPremul(dst[x], scaled);
+        }
+    }
+}
+
+inline void blitRowStraight(
+    std::uint32_t* dst,
+    const std::uint32_t* src,
+    std::uint32_t count,
+    std::uint8_t opacity,
+    bool reverse) noexcept {
+    if (opacity == 255u) {
+        if (!reverse) {
+            for (std::uint32_t x = 0u; x < count; ++x) {
+                dst[x] = blendSrcOverStraight(dst[x], src[x]);
+            }
+        } else {
+            for (std::uint32_t x = count; x-- > 0u;) {
+                dst[x] = blendSrcOverStraight(dst[x], src[x]);
+            }
+        }
+        return;
+    }
+    const std::uint32_t op = opacity;
+    if (!reverse) {
+        for (std::uint32_t x = 0u; x < count; ++x) {
+            const std::uint32_t sp = src[x];
+            const std::uint32_t sa = div255(static_cast<std::uint32_t>(unpackA(sp)) * op);
+            const std::uint32_t scaled = (sp & 0x00FFFFFFu) | (sa << 24);
+            dst[x] = blendSrcOverStraight(dst[x], scaled);
+        }
+    } else {
+        for (std::uint32_t x = count; x-- > 0u;) {
+            const std::uint32_t sp = src[x];
+            const std::uint32_t sa = div255(static_cast<std::uint32_t>(unpackA(sp)) * op);
+            const std::uint32_t scaled = (sp & 0x00FFFFFFu) | (sa << 24);
+            dst[x] = blendSrcOverStraight(dst[x], scaled);
+        }
+    }
+}
+
 } // namespace scalar
 
 #if PRISMX_RT_HAS_SSE2
@@ -841,6 +919,405 @@ inline void applyMicaLumaTintRow(
 
     if (i < count) {
         scalar::applyMicaLumaTintRow(row + i, count - i, tintLuma, lumaOp, tintBGRA, tintMode);
+    }
+}
+
+// Exact Granlund-Montgomery unsigned 16-bit constant division floor(x / win)
+// for all odd win = 2*r + 1 (r in [1, 127]) and all x in [0, 255*win + r].
+// Exhaustively bit-exact with scalar (sum + r) / (2*r + 1) across all radii 1..127.
+struct DivWinMagic16 {
+    std::uint16_t mExt;
+    std::uint32_t shift;
+};
+
+[[nodiscard]] constexpr DivWinMagic16 makeDivWinMagic16(std::uint32_t radius) noexcept {
+    const std::uint32_t win = 2u * radius + 1u;
+    std::uint32_t k = 0u;
+    while ((1u << (k + 1u)) <= win) {
+        ++k;
+    }
+    const std::uint64_t num   = (static_cast<std::uint64_t>(1u) << (17u + k)) + static_cast<std::uint64_t>(win - 1u);
+    const std::uint64_t mFull = num / static_cast<std::uint64_t>(win);
+    return DivWinMagic16{ static_cast<std::uint16_t>(mFull - 65536u), k };
+}
+
+[[nodiscard]] inline __m128i divConstEpu16(__m128i x, __m128i mExt16, __m128i shiftVec) noexcept {
+    const __m128i t1   = _mm_mulhi_epu16(x, mExt16);
+    const __m128i diff = _mm_srli_epi16(_mm_sub_epi16(x, t1), 1);
+    return _mm_srl_epi16(_mm_add_epi16(diff, t1), shiftVec);
+}
+
+inline constexpr std::uint32_t kMaxSse2BoxBlurRadius = 127u;
+
+// SSE2 2-row simultaneous horizontal box blur (8 unsigned 16-bit channels per vector).
+// Zero heap allocations (1024-byte stack ring buffer); bit-exact with scalar boxBlur.
+inline void boxBlurHorizontalPair(
+    std::uint32_t* row0,
+    std::uint32_t* row1,
+    std::uint32_t len,
+    std::uint32_t radius) noexcept {
+    std::uint32_t ring[2u * (kMaxSse2BoxBlurRadius + 1u)]{};
+    const std::uint32_t ringMod = radius + 1u;
+
+    const __m128i zero      = _mm_setzero_si128();
+    const __m128i rPlus1    = _mm_set1_epi16(static_cast<short>(radius + 1u));
+    const __m128i halfWin16 = _mm_set1_epi16(static_cast<short>(radius));
+    const DivWinMagic16 mag = makeDivWinMagic16(radius);
+    const __m128i mExt16    = _mm_set1_epi16(static_cast<short>(mag.mExt));
+    const __m128i shiftVec  = _mm_cvtsi32_si128(static_cast<int>(mag.shift));
+
+    auto unpackPair = [&](std::uint32_t p0, std::uint32_t p1) noexcept -> __m128i {
+        return _mm_unpacklo_epi8(
+            _mm_set_epi32(0, 0, static_cast<int>(p1), static_cast<int>(p0)), zero);
+    };
+
+    const __m128i first16 = unpackPair(row0[0], row1[0]);
+    const __m128i last16  = unpackPair(row0[len - 1u], row1[len - 1u]);
+
+    __m128i sum16 = _mm_mullo_epi16(first16, rPlus1);
+    for (std::uint32_t k = 1u; k <= radius; ++k) {
+        const __m128i in16 = (k < len) ? unpackPair(row0[k], row1[k]) : last16;
+        sum16 = _mm_add_epi16(sum16, in16);
+    }
+
+    std::uint32_t curSlot = 0u;
+    std::uint32_t outSlot = 1u;
+    for (std::uint32_t i = 0u; i < len; ++i) {
+        const std::uint32_t orig0 = row0[i];
+        const std::uint32_t orig1 = row1[i];
+
+        const __m128i q16    = divConstEpu16(_mm_add_epi16(sum16, halfWin16), mExt16, shiftVec);
+        const __m128i packed = _mm_packus_epi16(q16, zero);
+        row0[i] = static_cast<std::uint32_t>(_mm_cvtsi128_si32(packed));
+        row1[i] = static_cast<std::uint32_t>(_mm_cvtsi128_si32(_mm_srli_si128(packed, 4)));
+
+        __m128i out16;
+        if (i <= radius) {
+            out16 = first16;
+        } else {
+            out16 = unpackPair(ring[outSlot * 2u + 0u], ring[outSlot * 2u + 1u]);
+            if (++outSlot == ringMod) {
+                outSlot = 0u;
+            }
+        }
+        ring[curSlot * 2u + 0u] = orig0;
+        ring[curSlot * 2u + 1u] = orig1;
+        if (++curSlot == ringMod) {
+            curSlot = 0u;
+        }
+
+        const std::size_t inIdx = static_cast<std::size_t>(i) + radius + 1u;
+        const __m128i in16 = (inIdx >= static_cast<std::size_t>(len - 1u))
+            ? last16
+            : unpackPair(row0[inIdx], row1[inIdx]);
+
+        sum16 = _mm_add_epi16(_mm_sub_epi16(sum16, out16), in16);
+    }
+}
+
+// SSE2 single-line box blur (handles odd trailing row or trailing single column).
+inline void boxBlurLineSingle(
+    std::uint32_t* line,
+    std::size_t stride,
+    std::uint32_t len,
+    std::uint32_t radius) noexcept {
+    std::uint32_t ring[kMaxSse2BoxBlurRadius + 1u]{};
+    const std::uint32_t ringMod = radius + 1u;
+
+    const __m128i zero      = _mm_setzero_si128();
+    const __m128i rPlus1    = _mm_set1_epi16(static_cast<short>(radius + 1u));
+    const __m128i halfWin16 = _mm_set1_epi16(static_cast<short>(radius));
+    const DivWinMagic16 mag = makeDivWinMagic16(radius);
+    const __m128i mExt16    = _mm_set1_epi16(static_cast<short>(mag.mExt));
+    const __m128i shiftVec  = _mm_cvtsi32_si128(static_cast<int>(mag.shift));
+
+    auto unpackOne = [&](std::uint32_t px) noexcept -> __m128i {
+        return _mm_unpacklo_epi8(_mm_cvtsi32_si128(static_cast<int>(px)), zero);
+    };
+
+    const __m128i first16 = unpackOne(line[0]);
+    const __m128i last16  = unpackOne(line[static_cast<std::size_t>(len - 1u) * stride]);
+
+    __m128i sum16 = _mm_mullo_epi16(first16, rPlus1);
+    for (std::uint32_t k = 1u; k <= radius; ++k) {
+        const __m128i in16 = (k < len)
+            ? unpackOne(line[static_cast<std::size_t>(k) * stride])
+            : last16;
+        sum16 = _mm_add_epi16(sum16, in16);
+    }
+
+    std::uint32_t curSlot = 0u;
+    std::uint32_t outSlot = 1u;
+    for (std::uint32_t i = 0u; i < len; ++i) {
+        std::uint32_t& slot = line[static_cast<std::size_t>(i) * stride];
+        const std::uint32_t orig = slot;
+
+        const __m128i q16 = divConstEpu16(_mm_add_epi16(sum16, halfWin16), mExt16, shiftVec);
+        slot = static_cast<std::uint32_t>(_mm_cvtsi128_si32(_mm_packus_epi16(q16, zero)));
+
+        __m128i out16;
+        if (i <= radius) {
+            out16 = first16;
+        } else {
+            out16 = unpackOne(ring[outSlot]);
+            if (++outSlot == ringMod) {
+                outSlot = 0u;
+            }
+        }
+        ring[curSlot] = orig;
+        if (++curSlot == ringMod) {
+            curSlot = 0u;
+        }
+
+        const std::size_t inIdx = static_cast<std::size_t>(i) + radius + 1u;
+        const __m128i in16 = (inIdx >= static_cast<std::size_t>(len - 1u))
+            ? last16
+            : unpackOne(line[inIdx * stride]);
+
+        sum16 = _mm_add_epi16(_mm_sub_epi16(sum16, out16), in16);
+    }
+}
+
+// SSE2 4-column simultaneous vertical box blur (16 channels per step with contiguous 16B loads).
+// Zero heap allocations (2048-byte stack ring buffer); bit-exact with scalar boxBlur.
+inline void boxBlurVerticalQuad(
+    std::uint32_t* baseCol,
+    std::size_t pitchPixels,
+    std::uint32_t len,
+    std::uint32_t radius) noexcept {
+    alignas(16) std::uint32_t ring[4u * (kMaxSse2BoxBlurRadius + 1u)]{};
+    const std::uint32_t ringMod = radius + 1u;
+
+    const __m128i zero      = _mm_setzero_si128();
+    const __m128i rPlus1    = _mm_set1_epi16(static_cast<short>(radius + 1u));
+    const __m128i halfWin16 = _mm_set1_epi16(static_cast<short>(radius));
+    const DivWinMagic16 mag = makeDivWinMagic16(radius);
+    const __m128i mExt16    = _mm_set1_epi16(static_cast<short>(mag.mExt));
+    const __m128i shiftVec  = _mm_cvtsi32_si128(static_cast<int>(mag.shift));
+
+    const __m128i first4  = loadU128(baseCol);
+    const __m128i last4   = loadU128(baseCol + static_cast<std::size_t>(len - 1u) * pitchPixels);
+    const __m128i firstLo = _mm_unpacklo_epi8(first4, zero);
+    const __m128i firstHi = _mm_unpackhi_epi8(first4, zero);
+    const __m128i lastLo  = _mm_unpacklo_epi8(last4, zero);
+    const __m128i lastHi  = _mm_unpackhi_epi8(last4, zero);
+
+    __m128i sumLo = _mm_mullo_epi16(firstLo, rPlus1);
+    __m128i sumHi = _mm_mullo_epi16(firstHi, rPlus1);
+    for (std::uint32_t k = 1u; k <= radius; ++k) {
+        if (k < len) {
+            const __m128i px4 = loadU128(baseCol + static_cast<std::size_t>(k) * pitchPixels);
+            sumLo = _mm_add_epi16(sumLo, _mm_unpacklo_epi8(px4, zero));
+            sumHi = _mm_add_epi16(sumHi, _mm_unpackhi_epi8(px4, zero));
+        } else {
+            sumLo = _mm_add_epi16(sumLo, lastLo);
+            sumHi = _mm_add_epi16(sumHi, lastHi);
+        }
+    }
+
+    std::uint32_t curSlot = 0u;
+    std::uint32_t outSlot = 1u;
+    for (std::uint32_t i = 0u; i < len; ++i) {
+        std::uint32_t* slot = baseCol + static_cast<std::size_t>(i) * pitchPixels;
+        const __m128i orig4 = loadU128(slot);
+
+        const __m128i qLo = divConstEpu16(_mm_add_epi16(sumLo, halfWin16), mExt16, shiftVec);
+        const __m128i qHi = divConstEpu16(_mm_add_epi16(sumHi, halfWin16), mExt16, shiftVec);
+        storeU128(slot, _mm_packus_epi16(qLo, qHi));
+
+        __m128i outLo;
+        __m128i outHi;
+        if (i <= radius) {
+            outLo = firstLo;
+            outHi = firstHi;
+        } else {
+            const __m128i out4 = loadU128(ring + static_cast<std::size_t>(outSlot) * 4u);
+            outLo = _mm_unpacklo_epi8(out4, zero);
+            outHi = _mm_unpackhi_epi8(out4, zero);
+            if (++outSlot == ringMod) {
+                outSlot = 0u;
+            }
+        }
+        storeU128(ring + static_cast<std::size_t>(curSlot) * 4u, orig4);
+        if (++curSlot == ringMod) {
+            curSlot = 0u;
+        }
+
+        const std::size_t inIdx = static_cast<std::size_t>(i) + radius + 1u;
+        __m128i inLo;
+        __m128i inHi;
+        if (inIdx >= static_cast<std::size_t>(len - 1u)) {
+            inLo = lastLo;
+            inHi = lastHi;
+        } else {
+            const __m128i in4 = loadU128(baseCol + inIdx * pitchPixels);
+            inLo = _mm_unpacklo_epi8(in4, zero);
+            inHi = _mm_unpackhi_epi8(in4, zero);
+        }
+
+        sumLo = _mm_add_epi16(_mm_sub_epi16(sumLo, outLo), inLo);
+        sumHi = _mm_add_epi16(_mm_sub_epi16(sumHi, outHi), inHi);
+    }
+}
+
+// Pure-SSE2 4-pixel premultiplied SrcOver blit block (bit-exact with blendSrcOverPremul).
+[[nodiscard]] inline __m128i blendPremulBlock4(
+    __m128i dst4,
+    __m128i src4,
+    __m128i zero,
+    __m128i c255,
+    bool scaleOpacity,
+    __m128i op16) noexcept {
+    __m128i srcLo = _mm_unpacklo_epi8(src4, zero);
+    __m128i srcHi = _mm_unpackhi_epi8(src4, zero);
+    if (scaleOpacity) {
+        srcLo = div255Epu16(_mm_mullo_epi16(srcLo, op16));
+        srcHi = div255Epu16(_mm_mullo_epi16(srcHi, op16));
+    }
+    const __m128i dstLo = _mm_unpacklo_epi8(dst4, zero);
+    const __m128i dstHi = _mm_unpackhi_epi8(dst4, zero);
+
+    const __m128i saLo = _mm_shufflehi_epi16(
+        _mm_shufflelo_epi16(srcLo, _MM_SHUFFLE(3, 3, 3, 3)), _MM_SHUFFLE(3, 3, 3, 3));
+    const __m128i saHi = _mm_shufflehi_epi16(
+        _mm_shufflelo_epi16(srcHi, _MM_SHUFFLE(3, 3, 3, 3)), _MM_SHUFFLE(3, 3, 3, 3));
+    const __m128i invSaLo = _mm_sub_epi16(c255, saLo);
+    const __m128i invSaHi = _mm_sub_epi16(c255, saHi);
+
+    const __m128i outLo = _mm_add_epi16(srcLo, div255Epu16(_mm_mullo_epi16(dstLo, invSaLo)));
+    const __m128i outHi = _mm_add_epi16(srcHi, div255Epu16(_mm_mullo_epi16(dstHi, invSaHi)));
+    return _mm_packus_epi16(outLo, outHi);
+}
+
+inline void blitRowPremul(
+    std::uint32_t* dst,
+    const std::uint32_t* src,
+    std::uint32_t count,
+    std::uint8_t opacity,
+    bool reverse) noexcept {
+    const __m128i zero = _mm_setzero_si128();
+    const __m128i c255 = _mm_set1_epi16(255);
+    const bool scaleOp = (opacity != 255u);
+    const __m128i op16 = _mm_set1_epi16(static_cast<short>(opacity));
+
+    if (!reverse) {
+        std::uint32_t i = 0u;
+        for (; i + 4u <= count; i += 4u) {
+            const __m128i s4 = loadU128(src + i);
+            const __m128i d4 = loadU128(dst + i);
+            storeU128(dst + i, blendPremulBlock4(d4, s4, zero, c255, scaleOp, op16));
+        }
+        if (i < count) {
+            scalar::blitRowPremul(dst + i, src + i, count - i, opacity, false);
+        }
+    } else {
+        std::uint32_t i = count;
+        while (i >= 4u) {
+            i -= 4u;
+            const __m128i s4 = loadU128(src + i);
+            const __m128i d4 = loadU128(dst + i);
+            storeU128(dst + i, blendPremulBlock4(d4, s4, zero, c255, scaleOp, op16));
+        }
+        if (i > 0u) {
+            scalar::blitRowPremul(dst, src, i, opacity, true);
+        }
+    }
+}
+
+// Pure-SSE2 4-pixel straight SrcOver blit block (bit-exact with blendSrcOverStraight).
+[[nodiscard]] inline __m128i blendStraightBlock4(
+    __m128i dst4,
+    __m128i src4,
+    __m128i zero,
+    __m128i c255,
+    __m128i alphaMask,
+    bool scaleOpacity,
+    __m128i opAlphaMul16) noexcept {
+    if (scaleOpacity) {
+        const __m128i sLo = div255Epu16(_mm_mullo_epi16(_mm_unpacklo_epi8(src4, zero), opAlphaMul16));
+        const __m128i sHi = div255Epu16(_mm_mullo_epi16(_mm_unpackhi_epi8(src4, zero), opAlphaMul16));
+        src4 = _mm_packus_epi16(sLo, sHi);
+    }
+
+    const __m128i srcAlphas = _mm_and_si128(src4, alphaMask);
+    if (_mm_movemask_epi8(_mm_cmpeq_epi32(srcAlphas, zero)) == 0xFFFF) {
+        return dst4;
+    }
+    if (_mm_movemask_epi8(_mm_cmpeq_epi32(srcAlphas, alphaMask)) == 0xFFFF) {
+        return src4;
+    }
+
+    const __m128i dstAlphas = _mm_and_si128(dst4, alphaMask);
+    if (_mm_movemask_epi8(_mm_cmpeq_epi32(dstAlphas, alphaMask)) == 0xFFFF) {
+        const __m128i srcLo = _mm_unpacklo_epi8(src4, zero);
+        const __m128i srcHi = _mm_unpackhi_epi8(src4, zero);
+        const __m128i dstLo = _mm_unpacklo_epi8(dst4, zero);
+        const __m128i dstHi = _mm_unpackhi_epi8(dst4, zero);
+
+        const __m128i saLo = _mm_shufflehi_epi16(
+            _mm_shufflelo_epi16(srcLo, _MM_SHUFFLE(3, 3, 3, 3)), _MM_SHUFFLE(3, 3, 3, 3));
+        const __m128i saHi = _mm_shufflehi_epi16(
+            _mm_shufflelo_epi16(srcHi, _MM_SHUFFLE(3, 3, 3, 3)), _MM_SHUFFLE(3, 3, 3, 3));
+        const __m128i invSaLo = _mm_sub_epi16(c255, saLo);
+        const __m128i invSaHi = _mm_sub_epi16(c255, saHi);
+
+        const __m128i sumLo = _mm_add_epi16(_mm_mullo_epi16(srcLo, saLo), _mm_mullo_epi16(dstLo, invSaLo));
+        const __m128i sumHi = _mm_add_epi16(_mm_mullo_epi16(srcHi, saHi), _mm_mullo_epi16(dstHi, invSaHi));
+        return _mm_or_si128(_mm_packus_epi16(div255Epu16(sumLo), div255Epu16(sumHi)), alphaMask);
+    }
+
+    if (_mm_movemask_epi8(_mm_cmpeq_epi32(dstAlphas, zero)) == 0xFFFF) {
+        const __m128i srcZeroMask = _mm_cmpeq_epi32(srcAlphas, zero);
+        return _mm_or_si128(_mm_and_si128(srcZeroMask, dst4), _mm_andnot_si128(srcZeroMask, src4));
+    }
+
+    alignas(16) std::uint32_t dTmp[4];
+    alignas(16) std::uint32_t sTmp[4];
+    alignas(16) std::uint32_t oTmp[4];
+    storeU128(dTmp, dst4);
+    storeU128(sTmp, src4);
+    oTmp[0] = blendSrcOverStraight(dTmp[0], sTmp[0]);
+    oTmp[1] = blendSrcOverStraight(dTmp[1], sTmp[1]);
+    oTmp[2] = blendSrcOverStraight(dTmp[2], sTmp[2]);
+    oTmp[3] = blendSrcOverStraight(dTmp[3], sTmp[3]);
+    return loadU128(oTmp);
+}
+
+inline void blitRowStraight(
+    std::uint32_t* dst,
+    const std::uint32_t* src,
+    std::uint32_t count,
+    std::uint8_t opacity,
+    bool reverse) noexcept {
+    const __m128i zero      = _mm_setzero_si128();
+    const __m128i c255      = _mm_set1_epi16(255);
+    const __m128i alphaMask = _mm_set1_epi32(static_cast<int>(0xFF000000u));
+    const bool scaleOp      = (opacity != 255u);
+    const __m128i opAlphaMul16 = _mm_set_epi16(
+        static_cast<short>(opacity), 255, 255, 255,
+        static_cast<short>(opacity), 255, 255, 255);
+
+    if (!reverse) {
+        std::uint32_t i = 0u;
+        for (; i + 4u <= count; i += 4u) {
+            const __m128i s4 = loadU128(src + i);
+            const __m128i d4 = loadU128(dst + i);
+            storeU128(dst + i, blendStraightBlock4(d4, s4, zero, c255, alphaMask, scaleOp, opAlphaMul16));
+        }
+        if (i < count) {
+            scalar::blitRowStraight(dst + i, src + i, count - i, opacity, false);
+        }
+    } else {
+        std::uint32_t i = count;
+        while (i >= 4u) {
+            i -= 4u;
+            const __m128i s4 = loadU128(src + i);
+            const __m128i d4 = loadU128(dst + i);
+            storeU128(dst + i, blendStraightBlock4(d4, s4, zero, c255, alphaMask, scaleOp, opAlphaMul16));
+        }
+        if (i > 0u) {
+            scalar::blitRowStraight(dst, src, i, opacity, true);
+        }
     }
 }
 
@@ -1103,7 +1580,7 @@ inline void decodeToPremulFloats(
 
 // Analytic SDF anti-aliased rounded rectangle with optional border.
 // Guarantees exact 4-way mirror symmetry, seam-free fill/border transition,
-// and strict bounds clipping (zero OOB writes).
+// strict bounds clipping (zero OOB writes), and SSE2-accelerated interior spans.
 inline void drawRoundedRect(
     const Surface32& dst,
     std::int32_t x,
@@ -1117,6 +1594,9 @@ inline void drawRoundedRect(
     AlphaMode mode = AlphaMode::Straight,
     const RectI* clip = nullptr) noexcept {
     if (!dst.isValid() || w <= 0 || h <= 0) {
+        return;
+    }
+    if (clip != nullptr && clip->isEmpty()) {
         return;
     }
 
@@ -1166,6 +1646,7 @@ inline void drawRoundedRect(
     const float bw = hasBorder ? math::clampf(borderWidth, 0.0f, math::minf(hx, hy)) : 0.0f;
     const float innerHx = hx - r;
     const float innerHy = hy - r;
+    const std::uint32_t fillA = unpackA(fillBGRA);
 
     float fillPB = 0.0f, fillPG = 0.0f, fillPR = 0.0f, fillPA = 0.0f;
     float bordPB = 0.0f, bordPG = 0.0f, bordPR = 0.0f, bordPA = 0.0f;
@@ -1176,13 +1657,16 @@ inline void drawRoundedRect(
         detail::decodeToPremulFloats(borderBGRA, mode, bordPB, bordPG, bordPR, bordPA);
     }
 
+    const float minXf = static_cast<float>(minX);
+    const float maxXf = static_cast<float>(maxX);
+
     for (std::int64_t py = minY; py < maxY; ++py) {
         std::uint32_t* row = dst.rowPtr(static_cast<std::uint32_t>(py));
         const float dy = math::absf((static_cast<float>(py) + 0.5f) - centerY) - innerHy;
         const float my = math::maxf(dy, 0.0f);
         const float my2 = my * my;
 
-        for (std::int64_t px = minX; px < maxX; ++px) {
+        auto evalSdfPixel = [&](std::int64_t px) noexcept {
             const float dx = math::absf((static_cast<float>(px) + 0.5f) - centerX) - innerHx;
             const float mx = math::maxf(dx, 0.0f);
             const float outsideDist = math::sqrtf(mx * mx + my2);
@@ -1191,7 +1675,7 @@ inline void drawRoundedRect(
 
             const float outerCov = math::clampf(0.5f - sd, 0.0f, 1.0f);
             if (outerCov <= 0.0f) {
-                continue;
+                return;
             }
 
             const float fillCov = hasBorder
@@ -1217,8 +1701,96 @@ inline void drawRoundedRect(
                 const float pa = fillPA * fillCov + bordPA * borderCov;
                 dstPx = detail::blendPremulFloatsOverDst(dstPx, pb, pg, pr, pa, mode);
             }
+        };
+
+        auto isPureFillPixel = [&](std::int64_t px) noexcept -> bool {
+            const float dx = math::absf((static_cast<float>(px) + 0.5f) - centerX) - innerHx;
+            const float mx = math::maxf(dx, 0.0f);
+            const float outsideDist = math::sqrtf(mx * mx + my2);
+            const float insideDist  = math::minf(math::maxf(dx, dy), 0.0f);
+            const float sd = outsideDist + insideDist - r;
+            const float outerCov = math::clampf(0.5f - sd, 0.0f, 1.0f);
+            if (outerCov < 1.0f) {
+                return false;
+            }
+            const float fillCov = hasBorder
+                ? math::clampf(0.5f - (sd + bw), 0.0f, 1.0f)
+                : outerCov;
+            const float borderCov = hasBorder
+                ? math::maxf(0.0f, outerCov - fillCov)
+                : 0.0f;
+            return fillCov >= 1.0f && borderCov <= 0.0f;
+        };
+
+        std::int64_t spanX0 = maxX;
+        std::int64_t spanX1 = maxX;
+        if (hasFill && dy <= (r - bw - 0.5f)) {
+            const float halfSpan = (dy <= 0.0f) ? (hx - bw - 0.5f) : innerHx;
+            if (halfSpan > 1.0f) {
+                const float loF = math::clampf(centerX - halfSpan - 0.5f, minXf, maxXf);
+                const float hiF = math::clampf(centerX + halfSpan - 0.5f, minXf, maxXf);
+                spanX0 = static_cast<std::int64_t>(math::ceilToInt(loF));
+                spanX1 = static_cast<std::int64_t>(math::floorToInt(hiF)) + 1;
+                if (spanX0 < minX) spanX0 = minX;
+                if (spanX1 > maxX) spanX1 = maxX;
+                while (spanX0 < spanX1 && !isPureFillPixel(spanX0)) {
+                    ++spanX0;
+                }
+                while (spanX1 > spanX0 && !isPureFillPixel(spanX1 - 1)) {
+                    --spanX1;
+                }
+            }
+        }
+
+        if (spanX1 > spanX0) {
+            for (std::int64_t px = minX; px < spanX0; ++px) {
+                evalSdfPixel(px);
+            }
+            std::uint32_t* spanPtr = row + static_cast<std::size_t>(spanX0);
+            const std::uint32_t spanLen = static_cast<std::uint32_t>(spanX1 - spanX0);
+            if (fillA == 255u) {
+#if PRISMX_RT_HAS_SSE2
+                detail::simd::fillRowU32(spanPtr, spanLen, fillBGRA);
+#else
+                detail::scalar::fillRowU32(spanPtr, spanLen, fillBGRA);
+#endif
+            } else if (mode == AlphaMode::Premultiplied) {
+#if PRISMX_RT_HAS_SSE2
+                detail::simd::blendRowPremul(spanPtr, spanLen, fillBGRA);
+#else
+                detail::scalar::blendRowPremul(spanPtr, spanLen, fillBGRA);
+#endif
+            } else {
+#if PRISMX_RT_HAS_SSE2
+                detail::simd::blendRowStraight(spanPtr, spanLen, fillBGRA);
+#else
+                detail::scalar::blendRowStraight(spanPtr, spanLen, fillBGRA);
+#endif
+            }
+            for (std::int64_t px = spanX1; px < maxX; ++px) {
+                evalSdfPixel(px);
+            }
+        } else {
+            for (std::int64_t px = minX; px < maxX; ++px) {
+                evalSdfPixel(px);
+            }
         }
     }
+}
+
+// SSE2-accelerated anti-aliased SDF rounded rectangle fill with clipped bounds.
+// Bit-exact between SSE2 and PRISMX_RT_NO_SIMD scalar paths.
+inline void fillRoundedRectAlpha(
+    const Surface32& dst,
+    std::int32_t x,
+    std::int32_t y,
+    std::int32_t w,
+    std::int32_t h,
+    float cornerRadius,
+    std::uint32_t fillBGRA,
+    AlphaMode mode = AlphaMode::Straight,
+    const RectI* clip = nullptr) noexcept {
+    drawRoundedRect(dst, x, y, w, h, cornerRadius, fillBGRA, 0u, 0.0f, mode, clip);
 }
 
 // ============================================================================
@@ -1267,10 +1839,11 @@ inline void boxBlurLineWithScratch(
             static_cast<std::uint8_t>((sumR + halfWin) / win),
             static_cast<std::uint8_t>((sumA + halfWin) / win));
 
-        const std::uint32_t outIdx = (i <= radius) ? 0u : (i - radius);
-        const std::uint32_t inIdx  = (i + radius + 1u < len) ? (i + radius + 1u) : (len - 1u);
-        const std::uint32_t outPx  = line[static_cast<std::size_t>(outIdx) * stride];
-        const std::uint32_t inPx   = line[static_cast<std::size_t>(inIdx) * stride];
+        const std::size_t outIdx = (i <= radius) ? 0u : static_cast<std::size_t>(i - radius);
+        const std::size_t inCand = static_cast<std::size_t>(i) + radius + 1u;
+        const std::size_t inIdx  = (inCand < static_cast<std::size_t>(len)) ? inCand : static_cast<std::size_t>(len - 1u);
+        const std::uint32_t outPx = line[outIdx * stride];
+        const std::uint32_t inPx  = line[inIdx * stride];
 
         sumB = sumB - unpackB(outPx) + unpackB(inPx);
         sumG = sumG - unpackG(outPx) + unpackG(inPx);
@@ -1320,10 +1893,10 @@ inline void boxBlurLineInPlaceRing(
         const std::uint32_t outPx = (i <= radius) ? firstVal : ring[(i - radius) % ringMod];
         ring[i % ringMod] = orig;
 
-        const std::uint32_t inIdx = i + radius + 1u;
-        const std::uint32_t inPx  = (inIdx >= len - 1u)
+        const std::size_t inIdx = static_cast<std::size_t>(i) + radius + 1u;
+        const std::uint32_t inPx = (inIdx >= static_cast<std::size_t>(len - 1u))
             ? lastVal
-            : line[static_cast<std::size_t>(inIdx) * stride];
+            : line[inIdx * stride];
 
         sumB = sumB - unpackB(outPx) + unpackB(inPx);
         sumG = sumG - unpackG(outPx) + unpackG(inPx);
@@ -1333,6 +1906,104 @@ inline void boxBlurLineInPlaceRing(
 }
 
 } // namespace detail
+
+// SSE2-accelerated zero-heap separable box blur on a clipped rectangle.
+// Uses exact 16-bit Granlund-Montgomery SSE2 division (2 rows horizontal,
+// 4 columns vertical) for radius in [1, 127], and exact 32-bit scalar fallback
+// for radius >= 128. 100% bit-exact between SSE2 and PRISMX_RT_NO_SIMD scalar.
+inline void blurRectBox(
+    const Surface32& surface,
+    const RectI& region,
+    std::uint32_t radius,
+    std::uint32_t passes = 1u,
+    std::uint32_t* scratchLine = nullptr,
+    std::size_t scratchCapacity = 0u) noexcept {
+    if (!surface.isValid() || radius == 0u || passes == 0u) {
+        return;
+    }
+    const RectI r = region.intersect(surface.bounds());
+    if (r.isEmpty()) {
+        return;
+    }
+
+    const std::uint32_t x0 = static_cast<std::uint32_t>(r.x);
+    const std::uint32_t y0 = static_cast<std::uint32_t>(r.y);
+    const std::uint32_t rw = static_cast<std::uint32_t>(r.w);
+    const std::uint32_t rh = static_cast<std::uint32_t>(r.h);
+    const std::uint32_t clampedRadius = math::minU32(radius, 65535u);
+
+#if PRISMX_RT_HAS_SSE2
+    if (clampedRadius <= detail::simd::kMaxSse2BoxBlurRadius) {
+        for (std::uint32_t pass = 0u; pass < passes; ++pass) {
+            std::uint32_t y = 0u;
+            for (; y + 2u <= rh; y += 2u) {
+                detail::simd::boxBlurHorizontalPair(
+                    surface.rowPtr(y0 + y) + x0,
+                    surface.rowPtr(y0 + y + 1u) + x0,
+                    rw, clampedRadius);
+            }
+            if (y < rh) {
+                detail::simd::boxBlurLineSingle(
+                    surface.rowPtr(y0 + y) + x0, 1u, rw, clampedRadius);
+            }
+
+            std::uint32_t x = 0u;
+            for (; x + 4u <= rw; x += 4u) {
+                detail::simd::boxBlurVerticalQuad(
+                    surface.rowPtr(y0) + (x0 + x),
+                    surface.pitchPixels, rh, clampedRadius);
+            }
+            for (; x < rw; ++x) {
+                detail::simd::boxBlurLineSingle(
+                    surface.rowPtr(y0) + (x0 + x),
+                    surface.pitchPixels, rh, clampedRadius);
+            }
+        }
+        return;
+    }
+#endif
+
+    const std::uint32_t maxDim = math::maxU32(rw, rh);
+    const bool useFullScratch = (scratchLine != nullptr) && (scratchCapacity >= static_cast<std::size_t>(maxDim));
+
+    if (useFullScratch) {
+        for (std::uint32_t pass = 0u; pass < passes; ++pass) {
+            for (std::uint32_t y = 0u; y < rh; ++y) {
+                std::uint32_t* row = surface.rowPtr(y0 + y) + x0;
+                detail::boxBlurLineWithScratch(row, 1u, rw, clampedRadius, scratchLine);
+            }
+            for (std::uint32_t x = 0u; x < rw; ++x) {
+                std::uint32_t* col = surface.rowPtr(y0) + (x0 + x);
+                detail::boxBlurLineWithScratch(col, surface.pitchPixels, rh, clampedRadius, scratchLine);
+            }
+        }
+    } else {
+        constexpr std::uint32_t kInlineRingCap = 129u; // supports radius up to 128 on ~516 bytes of stack
+        std::uint32_t inlineRing[kInlineRingCap]{};
+
+        std::uint32_t* ringBuf = inlineRing;
+        std::uint32_t ringCap = kInlineRingCap;
+        if (scratchLine != nullptr && scratchCapacity > kInlineRingCap) {
+            ringBuf = scratchLine;
+            ringCap = (scratchCapacity > 65536u) ? 65536u : static_cast<std::uint32_t>(scratchCapacity);
+        }
+        const std::uint32_t effRadius = math::minU32(clampedRadius, ringCap - 1u);
+        const std::uint32_t ringMod = effRadius + 1u;
+
+        if (effRadius > 0u) {
+            for (std::uint32_t pass = 0u; pass < passes; ++pass) {
+                for (std::uint32_t y = 0u; y < rh; ++y) {
+                    std::uint32_t* row = surface.rowPtr(y0 + y) + x0;
+                    detail::boxBlurLineInPlaceRing(row, 1u, rw, effRadius, ringBuf, ringMod);
+                }
+                for (std::uint32_t x = 0u; x < rw; ++x) {
+                    std::uint32_t* col = surface.rowPtr(y0) + (x0 + x);
+                    detail::boxBlurLineInPlaceRing(col, surface.pitchPixels, rh, effRadius, ringBuf, ringMod);
+                }
+            }
+        }
+    }
+}
 
 // Separable box-blur + optional Mica/Acrylic luminosity & tint pass.
 // Operates with zero heap allocations using either the caller-provided
@@ -1358,47 +2029,7 @@ inline void applyMicaBackdropBlur(
     const std::uint32_t rh = static_cast<std::uint32_t>(r.h);
 
     if (params.blurRadius > 0u && params.blurPasses > 0u) {
-        const std::uint32_t clampedRadius = math::minU32(params.blurRadius, 65535u);
-        const std::uint32_t maxDim = math::maxU32(rw, rh);
-        const bool useFullScratch = (scratchLine != nullptr) && (scratchCapacity >= static_cast<std::size_t>(maxDim));
-
-        if (useFullScratch) {
-            for (std::uint32_t pass = 0u; pass < params.blurPasses; ++pass) {
-                for (std::uint32_t y = 0u; y < rh; ++y) {
-                    std::uint32_t* row = surface.rowPtr(y0 + y) + x0;
-                    detail::boxBlurLineWithScratch(row, 1u, rw, clampedRadius, scratchLine);
-                }
-                for (std::uint32_t x = 0u; x < rw; ++x) {
-                    std::uint32_t* col = surface.rowPtr(y0) + (x0 + x);
-                    detail::boxBlurLineWithScratch(col, surface.pitchPixels, rh, clampedRadius, scratchLine);
-                }
-            }
-        } else {
-            constexpr std::uint32_t kInlineRingCap = 129u; // supports radius up to 128 on ~516 bytes of stack
-            std::uint32_t inlineRing[kInlineRingCap]{};
-
-            std::uint32_t* ringBuf = inlineRing;
-            std::uint32_t ringCap = kInlineRingCap;
-            if (scratchLine != nullptr && scratchCapacity > kInlineRingCap) {
-                ringBuf = scratchLine;
-                ringCap = (scratchCapacity > 65536u) ? 65536u : static_cast<std::uint32_t>(scratchCapacity);
-            }
-            const std::uint32_t effRadius = math::minU32(clampedRadius, ringCap - 1u);
-            const std::uint32_t ringMod = effRadius + 1u;
-
-            if (effRadius > 0u) {
-                for (std::uint32_t pass = 0u; pass < params.blurPasses; ++pass) {
-                    for (std::uint32_t y = 0u; y < rh; ++y) {
-                        std::uint32_t* row = surface.rowPtr(y0 + y) + x0;
-                        detail::boxBlurLineInPlaceRing(row, 1u, rw, effRadius, ringBuf, ringMod);
-                    }
-                    for (std::uint32_t x = 0u; x < rw; ++x) {
-                        std::uint32_t* col = surface.rowPtr(y0) + (x0 + x);
-                        detail::boxBlurLineInPlaceRing(col, surface.pitchPixels, rh, effRadius, ringBuf, ringMod);
-                    }
-                }
-            }
-        }
+        blurRectBox(surface, r, params.blurRadius, params.blurPasses, scratchLine, scratchCapacity);
     }
 
     const std::uint32_t tintA = unpackA(params.tintBGRA);
@@ -1448,10 +2079,10 @@ inline void applyMicaBackdropBlur(
 }
 
 // ============================================================================
-// 6. Blit with Clip Rect & Opacity (Zero-Heap)
+// 6. SSE2-Accelerated RGBA32 / BGRA32 Alpha Blit with Clip Rect & Overlap Safety
 // ============================================================================
 
-inline void blitSurfaceAlpha(
+inline void blitRgba32(
     const Surface32& dst,
     std::int32_t dstX,
     std::int32_t dstY,
@@ -1464,63 +2095,117 @@ inline void blitSurfaceAlpha(
         return;
     }
 
-    RectI sr = (srcRect != nullptr) ? srcRect->intersect(src.bounds()) : src.bounds();
-    if (sr.isEmpty()) {
+    const RectI rawSr = (srcRect != nullptr) ? *srcRect : src.bounds();
+    if (rawSr.isEmpty()) {
+        return;
+    }
+    if (dstClip != nullptr && dstClip->isEmpty()) {
         return;
     }
 
-    const RectI dstDesired{ dstX, dstY, sr.w, sr.h };
-    RectI dr = dstDesired.intersect(dst.bounds());
+    // 64-bit overflow-free intersection of source rect, source bounds,
+    // destination bounds, and optional destination clip rect.
+    const std::int64_t sx64   = static_cast<std::int64_t>(rawSr.x);
+    const std::int64_t sy64   = static_cast<std::int64_t>(rawSr.y);
+    const std::int64_t sw64   = static_cast<std::int64_t>(rawSr.w);
+    const std::int64_t sh64   = static_cast<std::int64_t>(rawSr.h);
+    const std::int64_t dx64   = static_cast<std::int64_t>(dstX);
+    const std::int64_t dy64   = static_cast<std::int64_t>(dstY);
+    const std::int64_t srcW64 = static_cast<std::int64_t>(src.width);
+    const std::int64_t srcH64 = static_cast<std::int64_t>(src.height);
+    const std::int64_t dstW64 = static_cast<std::int64_t>(dst.width);
+    const std::int64_t dstH64 = static_cast<std::int64_t>(dst.height);
+
+    std::int64_t uMin = 0;
+    if (-sx64 > uMin) uMin = -sx64;
+    if (-dx64 > uMin) uMin = -dx64;
+
+    std::int64_t vMin = 0;
+    if (-sy64 > vMin) vMin = -sy64;
+    if (-dy64 > vMin) vMin = -dy64;
+
+    std::int64_t uMax = sw64;
+    if (srcW64 - sx64 < uMax) uMax = srcW64 - sx64;
+    if (dstW64 - dx64 < uMax) uMax = dstW64 - dx64;
+
+    std::int64_t vMax = sh64;
+    if (srcH64 - sy64 < vMax) vMax = srcH64 - sy64;
+    if (dstH64 - dy64 < vMax) vMax = dstH64 - dy64;
+
     if (dstClip != nullptr) {
-        dr = dr.intersect(*dstClip);
+        const std::int64_t clipUMin = static_cast<std::int64_t>(dstClip->x) - dx64;
+        const std::int64_t clipVMin = static_cast<std::int64_t>(dstClip->y) - dy64;
+        const std::int64_t clipUMax = dstClip->right64() - dx64;
+        const std::int64_t clipVMax = dstClip->bottom64() - dy64;
+        if (clipUMin > uMin) uMin = clipUMin;
+        if (clipVMin > vMin) vMin = clipVMin;
+        if (clipUMax < uMax) uMax = clipUMax;
+        if (clipVMax < vMax) vMax = clipVMax;
     }
-    if (dr.isEmpty()) {
+
+    if (uMin >= uMax || vMin >= vMax) {
         return;
     }
 
-    const std::int64_t offX = static_cast<std::int64_t>(dr.x) - static_cast<std::int64_t>(dstX);
-    const std::int64_t offY = static_cast<std::int64_t>(dr.y) - static_cast<std::int64_t>(dstY);
-    const std::uint32_t sx0 = static_cast<std::uint32_t>(static_cast<std::int64_t>(sr.x) + offX);
-    const std::uint32_t sy0 = static_cast<std::uint32_t>(static_cast<std::int64_t>(sr.y) + offY);
-    const std::uint32_t dx0 = static_cast<std::uint32_t>(dr.x);
-    const std::uint32_t dy0 = static_cast<std::uint32_t>(dr.y);
-    const std::uint32_t copyW = static_cast<std::uint32_t>(dr.w);
-    const std::uint32_t copyH = static_cast<std::uint32_t>(dr.h);
+    const std::uint32_t sx0   = static_cast<std::uint32_t>(sx64 + uMin);
+    const std::uint32_t sy0   = static_cast<std::uint32_t>(sy64 + vMin);
+    const std::uint32_t dx0   = static_cast<std::uint32_t>(dx64 + uMin);
+    const std::uint32_t dy0   = static_cast<std::uint32_t>(dy64 + vMin);
+    const std::uint32_t copyW = static_cast<std::uint32_t>(uMax - uMin);
+    const std::uint32_t copyH = static_cast<std::uint32_t>(vMax - vMin);
 
-    const std::uint32_t op = opacity;
-    for (std::uint32_t rowIdx = 0u; rowIdx < copyH; ++rowIdx) {
+    // 2D overlapping memory order safety (memmove semantics for aliased self-blits).
+    const std::size_t srcStartAddr = reinterpret_cast<std::size_t>(src.rowPtr(sy0) + sx0);
+    const std::size_t srcEndAddr   = reinterpret_cast<std::size_t>(src.rowPtr(sy0 + copyH - 1u) + sx0 + copyW);
+    const std::size_t dstStartAddr = reinterpret_cast<std::size_t>(dst.rowPtr(dy0) + dx0);
+    const bool reverseRows = (dstStartAddr > srcStartAddr) && (dstStartAddr < srcEndAddr);
+    const std::size_t rowBytes = static_cast<std::size_t>(copyW) * sizeof(std::uint32_t);
+
+    auto blitOneRow = [&](std::uint32_t rowIdx) noexcept {
         const std::uint32_t* sRow = src.rowPtr(sy0 + rowIdx) + sx0;
         std::uint32_t* dRow = dst.rowPtr(dy0 + rowIdx) + dx0;
-
-        if (op == 255u) {
+        const std::size_t sAddr = reinterpret_cast<std::size_t>(sRow);
+        const std::size_t dAddr = reinterpret_cast<std::size_t>(dRow);
+        const bool reverseCols = (dAddr > sAddr) && (dAddr < sAddr + rowBytes);
+#if PRISMX_RT_HAS_SSE2
+        const bool subPixelOverlap = reverseCols && ((dAddr - sAddr) < sizeof(std::uint32_t));
+        if (!subPixelOverlap) {
             if (mode == AlphaMode::Premultiplied) {
-                for (std::uint32_t x = 0u; x < copyW; ++x) {
-                    dRow[x] = blendSrcOverPremul(dRow[x], sRow[x]);
-                }
+                detail::simd::blitRowPremul(dRow, sRow, copyW, opacity, reverseCols);
             } else {
-                for (std::uint32_t x = 0u; x < copyW; ++x) {
-                    dRow[x] = blendSrcOverStraight(dRow[x], sRow[x]);
-                }
+                detail::simd::blitRowStraight(dRow, sRow, copyW, opacity, reverseCols);
             }
-        } else if (mode == AlphaMode::Premultiplied) {
-            for (std::uint32_t x = 0u; x < copyW; ++x) {
-                const std::uint32_t sp = sRow[x];
-                const std::uint32_t scaled = packBGRA(
-                    static_cast<std::uint8_t>(div255(static_cast<std::uint32_t>(unpackB(sp)) * op)),
-                    static_cast<std::uint8_t>(div255(static_cast<std::uint32_t>(unpackG(sp)) * op)),
-                    static_cast<std::uint8_t>(div255(static_cast<std::uint32_t>(unpackR(sp)) * op)),
-                    static_cast<std::uint8_t>(div255(static_cast<std::uint32_t>(unpackA(sp)) * op)));
-                dRow[x] = blendSrcOverPremul(dRow[x], scaled);
-            }
+            return;
+        }
+#endif
+        if (mode == AlphaMode::Premultiplied) {
+            detail::scalar::blitRowPremul(dRow, sRow, copyW, opacity, reverseCols);
         } else {
-            for (std::uint32_t x = 0u; x < copyW; ++x) {
-                const std::uint32_t sp = sRow[x];
-                const std::uint32_t sa = div255(static_cast<std::uint32_t>(unpackA(sp)) * op);
-                const std::uint32_t scaled = (sp & 0x00FFFFFFu) | (sa << 24);
-                dRow[x] = blendSrcOverStraight(dRow[x], scaled);
-            }
+            detail::scalar::blitRowStraight(dRow, sRow, copyW, opacity, reverseCols);
+        }
+    };
+
+    if (!reverseRows) {
+        for (std::uint32_t rowIdx = 0u; rowIdx < copyH; ++rowIdx) {
+            blitOneRow(rowIdx);
+        }
+    } else {
+        for (std::uint32_t rowIdx = copyH; rowIdx-- > 0u;) {
+            blitOneRow(rowIdx);
         }
     }
+}
+
+inline void blitSurfaceAlpha(
+    const Surface32& dst,
+    std::int32_t dstX,
+    std::int32_t dstY,
+    const Surface32& src,
+    const RectI* srcRect = nullptr,
+    const RectI* dstClip = nullptr,
+    std::uint8_t opacity = 255u,
+    AlphaMode mode = AlphaMode::Straight) noexcept {
+    blitRgba32(dst, dstX, dstY, src, srcRect, dstClip, opacity, mode);
 }
 
 // ============================================================================
@@ -1756,7 +2441,10 @@ struct Mat4f {
     // Left-Handed Perspective Projection mapping z_view in [nearZ, farZ] to z_ndc in [0, 1].
     [[nodiscard]] static inline Mat4f perspectiveLH(float fovYRad, float aspect, float nearZ, float farZ) noexcept {
         Mat4f r = zero();
-        if (aspect <= 1e-6f || nearZ <= 0.0f || farZ <= nearZ) {
+        if (!math::isFinite(fovYRad) || !math::isFinite(aspect) ||
+            !math::isFinite(nearZ) || !math::isFinite(farZ) ||
+            fovYRad <= 1e-5f || fovYRad >= math::kPi - 1e-5f ||
+            aspect <= 1e-6f || nearZ <= 0.0f || farZ <= nearZ) {
             return identity();
         }
         const float yScale = 1.0f / math::tanf(fovYRad * 0.5f);
@@ -1774,7 +2462,10 @@ struct Mat4f {
     // Right-Handed Perspective Projection mapping z_view in [-nearZ, -farZ] to z_ndc in [0, 1].
     [[nodiscard]] static inline Mat4f perspectiveRH(float fovYRad, float aspect, float nearZ, float farZ) noexcept {
         Mat4f r = zero();
-        if (aspect <= 1e-6f || nearZ <= 0.0f || farZ <= nearZ) {
+        if (!math::isFinite(fovYRad) || !math::isFinite(aspect) ||
+            !math::isFinite(nearZ) || !math::isFinite(farZ) ||
+            fovYRad <= 1e-5f || fovYRad >= math::kPi - 1e-5f ||
+            aspect <= 1e-6f || nearZ <= 0.0f || farZ <= nearZ) {
             return identity();
         }
         const float yScale = 1.0f / math::tanf(fovYRad * 0.5f);
