@@ -42,9 +42,11 @@ inline constexpr uint32_t MEM_RESET       = 0x00080000;
 inline constexpr uint32_t PAGE_NOACCESS          = 0x01;
 inline constexpr uint32_t PAGE_READONLY          = 0x02;
 inline constexpr uint32_t PAGE_READWRITE         = 0x04;
+inline constexpr uint32_t PAGE_WRITECOPY         = 0x08;
 inline constexpr uint32_t PAGE_EXECUTE           = 0x10;
 inline constexpr uint32_t PAGE_EXECUTE_READ      = 0x20;
 inline constexpr uint32_t PAGE_EXECUTE_READWRITE = 0x40;
+inline constexpr uint32_t PAGE_EXECUTE_WRITECOPY = 0x80;
 inline constexpr uint32_t PAGE_GUARD             = 0x100;
 
 // Hardware x86-64 PTE Bitmasks
@@ -58,7 +60,10 @@ inline constexpr uint64_t PTE_DIRTY       = 1ULL << 6;
 inline constexpr uint64_t PTE_LARGE_PAGE  = 1ULL << 7;
 inline constexpr uint64_t PTE_GLOBAL         = 1ULL << 8;
 inline constexpr uint64_t PTE_SHARED_SECTION = 1ULL << 9;  // OS-available bit: PFN owned by NT Section Object Manager (never double-freed on PML4 teardown)
+inline constexpr uint64_t PTE_COW            = 1ULL << 10; // OS-available bit: Hardware Copy-on-Write (P=1, W=0 -> #PF splits into private writable PFN)
 inline constexpr uint64_t PTE_TRANSITION     = 1ULL << 11; // Software transition bit for HMB 2.0 swap
+inline constexpr uint64_t PTE_GUARD          = 1ULL << 52; // OS-available high bit: One-shot PAGE_GUARD (P=0, backing PFN or DEMAND_ZERO preserved)
+inline constexpr uint64_t PTE_DEMAND_ZERO    = 1ULL << 53; // OS-available high bit: Lazy MEM_COMMIT demand-zero page (P=0, 0 PFNs allocated until first touch)
 inline constexpr uint64_t PTE_NO_EXECUTE  = 1ULL << 63;
 inline constexpr uint64_t PTE_PHYS_MASK   = 0x000FFFFFFFFFF000ULL;
 inline constexpr uint64_t PTE_SLOT_MASK   = 0x00000000FFFFF000ULL;
@@ -404,16 +409,81 @@ public:
         if (!(pd[pdIdx] & PTE_PRESENT) || (pd[pdIdx] & PTE_LARGE_PAGE)) return false;
 
         auto* pt = reinterpret_cast<uint64_t*>(pd[pdIdx] & PTE_PHYS_MASK);
-        if (!(pt[ptIdx] & PTE_PRESENT)) return false;
-
         uint64_t entry = pt[ptIdx];
+        if (entry == 0) return false;
+
         uint64_t physAddr = entry & PTE_PHYS_MASK;
+        bool hasBackingPfn = ((entry & PTE_PRESENT) != 0 || ((entry & PTE_GUARD) != 0 && (entry & PTE_DEMAND_ZERO) == 0));
         pt[ptIdx] = 0;
 
-        if (freePhysical && !(entry & PTE_SHARED_SECTION) && physAddr != 0) {
+        if (freePhysical && hasBackingPfn && !(entry & PTE_SHARED_SECTION) && physAddr >= PFN_POOL_PHYS_BASE) {
             BareMetalPfnAllocator::get().freePage(physAddr);
         }
 
+#if defined(__x86_64__) && (!defined(__STDC_HOSTED__) || __STDC_HOSTED__ == 0)
+        __asm__ __volatile__("invlpg (%0)" : : "r"(va) : "memory");
+#endif
+        return true;
+    }
+
+    /**
+     * @brief Write an arbitrary raw 64-bit leaf PTE (used for PTE_DEMAND_ZERO, PTE_GUARD,
+     *        or CoW replacement), allocating intermediate page tables if absent.
+     */
+    static bool setRawLeafPte(uint64_t cr3Phys, uint64_t va, uint64_t rawPte) noexcept {
+        if (cr3Phys == 0) return false;
+        va &= ~PAGE_MASK_4KB;
+
+        uint64_t savedCr0 = 0;
+#if defined(__x86_64__) && (!defined(__STDC_HOSTED__) || __STDC_HOSTED__ == 0)
+        __asm__ __volatile__("mov %%cr0, %0" : "=r"(savedCr0));
+        if (savedCr0 & (1ULL << 16)) {
+            uint64_t wpOff = savedCr0 & ~(1ULL << 16);
+            __asm__ __volatile__("mov %0, %%cr0" : : "r"(wpOff) : "memory");
+        }
+#endif
+        struct Cr0WpRestore {
+            uint64_t orig;
+            ~Cr0WpRestore() noexcept {
+#if defined(__x86_64__) && (!defined(__STDC_HOSTED__) || __STDC_HOSTED__ == 0)
+                if (orig & (1ULL << 16)) {
+                    __asm__ __volatile__("mov %0, %%cr0" : : "r"(orig) : "memory");
+                }
+#else
+                (void)orig;
+#endif
+            }
+        } wpRestore{savedCr0};
+
+        uint64_t pml4Idx = (va >> 39) & 0x1FF;
+        uint64_t pdptIdx = (va >> 30) & 0x1FF;
+        uint64_t pdIdx   = (va >> 21) & 0x1FF;
+        uint64_t ptIdx   = (va >> 12) & 0x1FF;
+
+        auto* pml4 = reinterpret_cast<uint64_t*>(cr3Phys & PTE_PHYS_MASK);
+        if (!(pml4[pml4Idx] & PTE_PRESENT)) {
+            uint64_t newPdpt = BareMetalPfnAllocator::get().allocatePage();
+            if (!newPdpt) return false;
+            pml4[pml4Idx] = newPdpt | PTE_PRESENT | PTE_WRITABLE | PTE_USER;
+        }
+        auto* pdpt = reinterpret_cast<uint64_t*>(pml4[pml4Idx] & PTE_PHYS_MASK);
+        if (!(pdpt[pdptIdx] & PTE_PRESENT)) {
+            uint64_t newPd = BareMetalPfnAllocator::get().allocatePage();
+            if (!newPd) return false;
+            pdpt[pdptIdx] = newPd | PTE_PRESENT | PTE_WRITABLE | PTE_USER;
+        } else if (pdpt[pdptIdx] & PTE_LARGE_PAGE) {
+            return false;
+        }
+        auto* pd = reinterpret_cast<uint64_t*>(pdpt[pdptIdx] & PTE_PHYS_MASK);
+        if (!(pd[pdIdx] & PTE_PRESENT)) {
+            uint64_t newPt = BareMetalPfnAllocator::get().allocatePage();
+            if (!newPt) return false;
+            pd[pdIdx] = newPt | PTE_PRESENT | PTE_WRITABLE | PTE_USER;
+        } else if (pd[pdIdx] & PTE_LARGE_PAGE) {
+            return false;
+        }
+        auto* pt = reinterpret_cast<uint64_t*>(pd[pdIdx] & PTE_PHYS_MASK);
+        pt[ptIdx] = rawPte;
 #if defined(__x86_64__) && (!defined(__STDC_HOSTED__) || __STDC_HOSTED__ == 0)
         __asm__ __volatile__("invlpg (%0)" : : "r"(va) : "memory");
 #endif
@@ -545,11 +615,12 @@ public:
                     uint64_t ptPhys = pd[j] & PTE_PHYS_MASK;
                     auto* pt = reinterpret_cast<uint64_t*>(ptPhys);
                     for (size_t k = 0; k < 512; ++k) {
-                        if (pt[k] & PTE_PRESENT) {
-                            uint64_t entry = pt[k];
+                        uint64_t entry = pt[k];
+                        if (entry != 0) {
                             uint64_t leafPhys = entry & PTE_PHYS_MASK;
+                            bool hasBackingPfn = ((entry & PTE_PRESENT) != 0 || ((entry & PTE_GUARD) != 0 && (entry & PTE_DEMAND_ZERO) == 0));
                             pt[k] = 0;
-                            if (!(entry & PTE_SHARED_SECTION) && leafPhys >= PFN_POOL_PHYS_BASE) {
+                            if (hasBackingPfn && !(entry & PTE_SHARED_SECTION) && leafPhys >= PFN_POOL_PHYS_BASE) {
                                 pfn.freePage(leafPhys);
                                 reclaimed++;
                             }
@@ -857,11 +928,23 @@ public:
             auto* pd = reinterpret_cast<uint64_t*>(pdpt[pdptIdx] & PTE_PHYS_MASK);
             if (!(pd[pdIdx] & PTE_PRESENT) || (pd[pdIdx] & PTE_LARGE_PAGE)) continue;
             auto* pt = reinterpret_cast<uint64_t*>(pd[pdIdx] & PTE_PHYS_MASK);
-            if (!(pt[ptIdx] & PTE_PRESENT)) continue;
+            uint64_t curEntry = pt[ptIdx];
+            if (curEntry == 0) continue;
 
-            uint64_t phys = pt[ptIdx] & PTE_PHYS_MASK;
-            uint64_t preserved = pt[ptIdx] & PTE_SHARED_SECTION;
-            pt[ptIdx] = phys | leafFlags | preserved | PTE_PRESENT;
+            uint64_t phys = curEntry & PTE_PHYS_MASK;
+            uint64_t preserved = curEntry & PTE_SHARED_SECTION;
+            bool isDemandZero = ((curEntry & PTE_DEMAND_ZERO) != 0 && (curEntry & PTE_PRESENT) == 0);
+            if (isDemandZero) {
+                // Keep lazy demand-zero page uncommitted while updating its target protection & guard bits
+                uint64_t newEntry = (leafFlags & ~PTE_PRESENT) | PTE_DEMAND_ZERO | preserved;
+                pt[ptIdx] = newEntry;
+            } else if ((curEntry & PTE_PRESENT) != 0 || (curEntry & PTE_GUARD) != 0) {
+                // Apply leafFlags cleanly: if PTE_GUARD requested, leafFlags has PTE_PRESENT=0 & PTE_GUARD=1
+                uint64_t effectiveFlags = (leafFlags & PTE_GUARD) ? (leafFlags & ~PTE_PRESENT) : (leafFlags | PTE_PRESENT);
+                pt[ptIdx] = phys | effectiveFlags | preserved;
+            } else {
+                continue;
+            }
 #if defined(__x86_64__) && (!defined(__STDC_HOSTED__) || __STDC_HOSTED__ == 0)
             __asm__ __volatile__("invlpg (%0)" : : "r"(va) : "memory");
 #endif
@@ -872,21 +955,26 @@ public:
     }
 
     /**
-     * @brief Translate Win32 PAGE_* protection flags to hardware x86-64 user leaf PTE flags.
-     *        For PAGE_NOACCESS, clears PTE_USER (trapping Ring-3 read/write via #PF) while
-     *        retaining PTE_PRESENT so PML4 teardown still reclaims private backing PFNs safely.
+     * @brief Translate Win32 PAGE_* protection flags (incl. PAGE_WRITECOPY & PAGE_GUARD) to
+     *        hardware x86-64 user leaf PTE flags.
      */
     [[nodiscard]] static uint64_t win32ProtectToUserPteFlags(uint32_t protect) noexcept {
         uint32_t baseProt = protect & 0xFFu;
-        uint64_t flags = PTE_PRESENT;
+        bool isGuard = (protect & PAGE_GUARD) != 0;
         bool isNoAccess = (baseProt == PAGE_NOACCESS);
+        bool isCow = (baseProt == PAGE_WRITECOPY || baseProt == PAGE_EXECUTE_WRITECOPY);
+        uint64_t flags = isGuard ? PTE_GUARD : PTE_PRESENT;
         if (!isNoAccess) {
             flags |= PTE_USER;
         }
-        if (baseProt == PAGE_READWRITE || baseProt == PAGE_EXECUTE_READWRITE) {
+        if (isCow) {
+            // CoW maps read-only (PTE_WRITABLE=0) with PTE_COW=1 so the first write traps #PF and splits!
+            flags |= PTE_COW;
+        } else if (baseProt == PAGE_READWRITE || baseProt == PAGE_EXECUTE_READWRITE) {
             flags |= PTE_WRITABLE;
         }
-        bool isExec = (baseProt == PAGE_EXECUTE || baseProt == PAGE_EXECUTE_READ || baseProt == PAGE_EXECUTE_READWRITE);
+        bool isExec = (baseProt == PAGE_EXECUTE || baseProt == PAGE_EXECUTE_READ ||
+                       baseProt == PAGE_EXECUTE_READWRITE || baseProt == PAGE_EXECUTE_WRITECOPY);
         if (!isExec) {
 #if defined(__x86_64__) && (!defined(__STDC_HOSTED__) || __STDC_HOSTED__ == 0)
             uint32_t eferLo = 0, eferHi = 0;
@@ -905,18 +993,24 @@ public:
      * @brief Decode live hardware x86-64 user leaf PTE bits back to canonical Win32 PAGE_*.
      */
     [[nodiscard]] static uint32_t userPteFlagsToWin32Protect(uint64_t pte, uint32_t fallbackProtect) noexcept {
-        if ((pte & PTE_PRESENT) == 0) return PAGE_NOACCESS;
+        if (pte == 0) return 0; // Uncommitted MEM_RESERVE page
+        bool isGuard      = (pte & PTE_GUARD) != 0;
+        bool isDemandZero = (pte & PTE_DEMAND_ZERO) != 0;
+        if ((pte & PTE_PRESENT) == 0 && !isGuard && !isDemandZero) return PAGE_NOACCESS;
         if ((pte & PTE_USER) == 0) return PAGE_NOACCESS;
+        bool isCow    = (pte & PTE_COW) != 0;
         bool writable = (pte & PTE_WRITABLE) != 0;
         bool nx       = (pte & PTE_NO_EXECUTE) != 0;
-        if (!nx) {
-            // If EFER.NXE is active on bare-metal x86_64, NX=0 means executable
-            bool fallbackExec = (fallbackProtect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE)) != 0;
-            if (fallbackExec) {
-                return writable ? PAGE_EXECUTE_READWRITE : PAGE_EXECUTE_READ;
-            }
+        uint32_t baseProt = PAGE_READONLY;
+        if (isCow) {
+            baseProt = (!nx && ((fallbackProtect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) != 0))
+                ? PAGE_EXECUTE_WRITECOPY : PAGE_WRITECOPY;
+        } else if (!nx && ((fallbackProtect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE)) != 0)) {
+            baseProt = writable ? PAGE_EXECUTE_READWRITE : PAGE_EXECUTE_READ;
+        } else {
+            baseProt = writable ? PAGE_READWRITE : PAGE_READONLY;
         }
-        return writable ? PAGE_READWRITE : PAGE_READONLY;
+        return isGuard ? (baseProt | PAGE_GUARD) : baseProt;
     }
 };
 
@@ -1042,11 +1136,13 @@ public:
             }
         }
 
-        // Find or create VAD
+        // Find existing VAD (required when committing a sub-range inside a MEM_RESERVE region!)
         BareMetalVad* vad = nullptr;
+        bool existedBefore = false;
         for (size_t i = 0; i < MAX_VADS; ++i) {
             if (m_vads[i].inUse && m_vads[i].startVa <= targetVa && m_vads[i].endVa >= targetVa + alignedSize) {
                 vad = &m_vads[i];
+                existedBefore = true;
                 break;
             }
         }
@@ -1073,35 +1169,44 @@ public:
 
         // If MEM_COMMIT requested:
         if (allocationType & MEM_COMMIT) {
-            uint64_t pteFlags = PTE_USER | PTE_PRESENT;
-            if (protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)) {
-                pteFlags |= PTE_WRITABLE;
-            }
-            if (!(protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE))) {
-#if defined(__x86_64__) && (!defined(__STDC_HOSTED__) || __STDC_HOSTED__ == 0)
-                uint32_t eferLo = 0, eferHi = 0;
-                __asm__ __volatile__("rdmsr" : "=a"(eferLo), "=d"(eferHi) : "c"(0xC0000080));
-                if (eferLo & (1u << 11)) { // Only set NX bit if EFER.NXE is enabled in MSR
-                    pteFlags |= PTE_NO_EXECUTE;
-                }
-#endif
-            }
+            uint64_t pteFlags = BareMetalPaging::win32ProtectToUserPteFlags(protect);
+            bool twoPhaseLazyCommit = existedBefore && ((allocationType & MEM_RESERVE) == 0) && !fromHeapPool;
 
             if (fromHeapPool) {
                 // Ensure backing pages in heap pool have user/write access mapped
                 for (uint64_t va = targetVa; va < targetVa + alignedSize; va += PAGE_SIZE_4KB) {
                     BareMetalPaging::mapVirtualPage(cr3Phys, va, va, pteFlags);
                 }
+                vad->allocationType |= MEM_COMMIT;
+            } else if (twoPhaseLazyCommit && cr3Phys != 0) {
+                // Authentic NT two-phase MEM_RESERVE -> MEM_COMMIT: install lazy PTE_DEMAND_ZERO
+                // (0 physical PFNs consumed until first hardware access triggers #PF!)
+                uint64_t dzPte = (pteFlags & ~PTE_PRESENT) | PTE_DEMAND_ZERO;
+                for (uint64_t va = targetVa; va < targetVa + alignedSize; va += PAGE_SIZE_4KB) {
+                    uint64_t cur = BareMetalPaging::getRawPte(cr3Phys, va);
+                    if (cur == 0) {
+                        if (!BareMetalPaging::setRawLeafPte(cr3Phys, va, dzPte)) {
+                            return NtStatus::InsufficientResources;
+                        }
+                    }
+                }
             } else {
+                // Classic one-shot MEM_RESERVE | MEM_COMMIT: eagerly back with zeroed PFNs (DMA/SMAP-ready!)
                 for (uint64_t va = targetVa; va < targetVa + alignedSize; va += PAGE_SIZE_4KB) {
                     uint64_t phys = BareMetalPfnAllocator::get().allocatePage();
                     if (!phys) return NtStatus::InsufficientResources;
-                    if (!BareMetalPaging::mapVirtualPage(cr3Phys, va, phys, pteFlags)) {
+                    if (pteFlags & PTE_GUARD) {
+                        if (!BareMetalPaging::setRawLeafPte(cr3Phys, va, (phys & PTE_PHYS_MASK) | (pteFlags & ~PTE_PRESENT))) {
+                            BareMetalPfnAllocator::get().freePage(phys);
+                            return NtStatus::InsufficientResources;
+                        }
+                    } else if (!BareMetalPaging::mapVirtualPage(cr3Phys, va, phys, pteFlags)) {
+                        BareMetalPfnAllocator::get().freePage(phys);
                         return NtStatus::InsufficientResources;
                     }
                 }
+                vad->allocationType |= MEM_COMMIT;
             }
-            vad->allocationType |= MEM_COMMIT;
         }
 
         baseAddress = targetVa;
@@ -1128,24 +1233,26 @@ public:
                     // Authentic NT semantics: section views must be released via NtUnmapViewOfSection, not NtFreeVirtualMemory
                     return NtStatus::InvalidParameter;
                 }
-                if (alignedSize == 0) {
-                    alignedSize = static_cast<size_t>(m_vads[i].endVa - baseAddress);
-                }
 
                 if (freeType & MEM_RELEASE) {
                     if (!inHeapPool) {
-                        for (uint64_t va = baseAddress; va < baseAddress + alignedSize; va += PAGE_SIZE_4KB) {
+                        for (uint64_t va = m_vads[i].startVa; va < m_vads[i].endVa; va += PAGE_SIZE_4KB) {
                             BareMetalPaging::unmapVirtualPage(cr3Phys, va, true);
                         }
                         m_vads[i].inUse = false;
                     }
                 } else if (freeType & MEM_DECOMMIT) {
+                    size_t decommitLen = (alignedSize > 0) ? alignedSize : static_cast<size_t>(m_vads[i].endVa - baseAddress);
+                    uint64_t decommitEnd = baseAddress + decommitLen;
+                    if (decommitEnd > m_vads[i].endVa) decommitEnd = m_vads[i].endVa;
                     if (!inHeapPool) {
-                        for (uint64_t va = baseAddress; va < baseAddress + alignedSize; va += PAGE_SIZE_4KB) {
+                        for (uint64_t va = baseAddress; va < decommitEnd; va += PAGE_SIZE_4KB) {
                             BareMetalPaging::unmapVirtualPage(cr3Phys, va, true);
                         }
                     }
-                    m_vads[i].allocationType &= ~MEM_COMMIT;
+                    if (baseAddress == m_vads[i].startVa && decommitEnd == m_vads[i].endVa) {
+                        m_vads[i].allocationType &= ~MEM_COMMIT;
+                    }
                 }
                 return NtStatus::Success;
             }
@@ -1208,8 +1315,13 @@ public:
             return NtStatus::InvalidParameter;
         }
         uint32_t baseProt = newProtect & 0xFFu;
+        uint32_t guardBit = newProtect & PAGE_GUARD;
         if (baseProt != PAGE_NOACCESS && baseProt != PAGE_READONLY && baseProt != PAGE_READWRITE &&
-            baseProt != PAGE_EXECUTE && baseProt != PAGE_EXECUTE_READ && baseProt != PAGE_EXECUTE_READWRITE) {
+            baseProt != PAGE_WRITECOPY && baseProt != PAGE_EXECUTE && baseProt != PAGE_EXECUTE_READ &&
+            baseProt != PAGE_EXECUTE_READWRITE && baseProt != PAGE_EXECUTE_WRITECOPY) {
+            return NtStatus::InvalidParameter;
+        }
+        if (guardBit != 0 && baseProt == PAGE_NOACCESS) {
             return NtStatus::InvalidParameter;
         }
         uint64_t alignedStart = baseAddress & ~PAGE_MASK_4KB;
@@ -1222,23 +1334,26 @@ public:
 
         for (size_t i = 0; i < MAX_VADS; ++i) {
             if (m_vads[i].inUse && alignedStart >= m_vads[i].startVa && alignedEnd <= m_vads[i].endVa) {
-                if ((m_vads[i].allocationType & MEM_COMMIT) == 0) {
-                    return NtStatus::InvalidParameter;
+                uint64_t firstPte = BareMetalPaging::getRawPte(cr3Phys, alignedStart);
+                if (firstPte == 0) {
+                    return NtStatus::InvalidParameter; // Uncommitted MEM_RESERVE page cannot be VirtualProtected
                 }
                 if (m_vads[i].isSectionView &&
                     (m_vads[i].initialProtect & 0xFFu) == PAGE_READONLY &&
                     (baseProt == PAGE_READWRITE || baseProt == PAGE_EXECUTE_READWRITE)) {
                     return NtStatus::AccessDenied;
                 }
-                outOldProtect = m_vads[i].protection;
-                uint64_t pteFlags = BareMetalPaging::win32ProtectToUserPteFlags(baseProt);
+                outOldProtect = BareMetalPaging::userPteFlagsToWin32Protect(firstPte, m_vads[i].protection);
+                uint64_t pteFlags = BareMetalPaging::win32ProtectToUserPteFlags(baseProt | guardBit);
                 uint32_t updated = BareMetalPaging::protectPageRange(
                     cr3Phys, alignedStart, static_cast<size_t>(alignedEnd - alignedStart), pteFlags
                 );
                 if (updated == 0) {
                     return NtStatus::InvalidParameter;
                 }
-                m_vads[i].protection = baseProt;
+                if (alignedStart == m_vads[i].startVa && alignedEnd == m_vads[i].endVa) {
+                    m_vads[i].protection = baseProt | guardBit;
+                }
                 return NtStatus::Success;
             }
         }
@@ -1290,6 +1405,8 @@ public:
 struct MmTelemetry {
     uint64_t pageFaultCount{0};
     uint64_t demandPagesResolved{0};
+    uint64_t cowSplits{0};
+    uint64_t guardViolations{0};
     uint64_t stackExpansions{0};
     uint64_t accessViolations{0};
     uint64_t syscallAllocCount{0};
@@ -1297,6 +1414,13 @@ struct MmTelemetry {
     uint64_t totalBytesAllocated{0};
     uint64_t lastFaultVa{0};
     uint64_t lastFaultRip{0};
+};
+
+enum class PageFaultResult : uint8_t {
+    ResolvedSilent     = 0, // Demand-zero, CoW split, or automatic stack expansion -> IRETQ silently
+    GuardPageViolation = 1, // One-shot PAGE_GUARD stripped -> deliver STATUS_GUARD_PAGE_VIOLATION (0x80000001)
+    StackOverflow      = 2, // Hit hard bottom of stack reservation -> deliver STATUS_STACK_OVERFLOW (0xC00000FD)
+    AccessViolation    = 3  // Fatal RO write, NX fetch, NOACCESS, uncommitted MEM_RESERVE, or NULL -> 0xC0000005
 };
 
 class BareMetalMemoryManager {
@@ -1350,6 +1474,178 @@ public:
 
     [[nodiscard]] bool isInitialized() const noexcept { return m_initialized; }
     [[nodiscard]] const MmTelemetry& getTelemetry() const noexcept { return m_telemetry; }
+
+    /**
+     * @brief Authentic NT Ring-0 Hardware #PF Resolver (Milestone 34):
+     *        Handles Hardware Copy-on-Write (PTE_COW), One-Shot PAGE_GUARD (PTE_GUARD),
+     *        Lazy MEM_COMMIT Demand-Zero (PTE_DEMAND_ZERO), Automatic Stack Expansion &
+     *        STATUS_STACK_OVERFLOW, and strict uncommitted MEM_RESERVE Access Violations.
+     */
+    PageFaultResult resolveHardwarePageFault(
+        uint64_t faultVa,
+        uint64_t errorCode,
+        uint64_t faultRip,
+        uint64_t /*faultRsp*/
+    ) noexcept {
+        m_telemetry.pageFaultCount++;
+        m_telemetry.lastFaultVa  = faultVa;
+        m_telemetry.lastFaultRip = faultRip;
+
+        bool isPresent = (errorCode & 0x01ULL) != 0;
+        bool isWrite   = (errorCode & 0x02ULL) != 0;
+        bool isUser    = (errorCode & 0x04ULL) != 0;
+        bool isExec    = (errorCode & 0x10ULL) != 0;
+
+        if (faultVa < USER_SPACE_MIN || (isUser && faultVa >= 0xFFFF8000'00000000ULL)) {
+            m_telemetry.accessViolations++;
+            return PageFaultResult::AccessViolation;
+        }
+
+        uint64_t cr3 = 0;
+#if defined(__x86_64__) && (!defined(__STDC_HOSTED__) || __STDC_HOSTED__ == 0)
+        __asm__ __volatile__("mov %%cr3, %0" : "=r"(cr3));
+#endif
+        uint64_t cr3Phys = cr3 & PTE_PHYS_MASK;
+        if (cr3Phys == 0) {
+            m_telemetry.accessViolations++;
+            return PageFaultResult::AccessViolation;
+        }
+
+        uint64_t faultPage = faultVa & ~PAGE_MASK_4KB;
+        uint64_t rawPte    = BareMetalPaging::getRawPte(cr3Phys, faultPage);
+        const auto* vad    = BareMetalVadTable::get().findVad(faultPage);
+
+        // CASE A: Hardware Copy-on-Write (P=1, W=1, PTE_COW=1) -> split into private writable PFN!
+        if (isPresent && isWrite && (rawPte & PTE_COW) != 0 && (rawPte & PTE_USER) != 0) {
+            uint64_t oldPhys = rawPte & PTE_PHYS_MASK;
+            uint64_t newPhys = BareMetalPfnAllocator::get().allocatePage();
+            if (newPhys == 0) {
+                m_telemetry.accessViolations++;
+                return PageFaultResult::AccessViolation;
+            }
+            if (oldPhys != 0) {
+                std::memcpy(reinterpret_cast<void*>(newPhys), reinterpret_cast<const void*>(oldPhys), PAGE_SIZE_4KB);
+            }
+            uint64_t newFlags = ((rawPte & ~PTE_PHYS_MASK) & ~(PTE_COW | PTE_SHARED_SECTION)) | PTE_PRESENT | PTE_WRITABLE;
+            if (!BareMetalPaging::setRawLeafPte(cr3Phys, faultPage, (newPhys & PTE_PHYS_MASK) | newFlags)) {
+                BareMetalPfnAllocator::get().freePage(newPhys);
+                m_telemetry.accessViolations++;
+                return PageFaultResult::AccessViolation;
+            }
+            m_telemetry.cowSplits++;
+            return PageFaultResult::ResolvedSilent;
+        }
+
+        // CASE B: Hardware One-Shot PAGE_GUARD (P=0, PTE_GUARD=1)
+        if (!isPresent && (rawPte & PTE_GUARD) != 0) {
+            uint64_t phys = 0;
+            bool allocatedNow = false;
+            if ((rawPte & PTE_DEMAND_ZERO) != 0) {
+                phys = BareMetalPfnAllocator::get().allocatePage();
+                if (phys == 0) {
+                    m_telemetry.accessViolations++;
+                    return PageFaultResult::AccessViolation;
+                }
+                allocatedNow = true;
+            } else {
+                phys = rawPte & PTE_PHYS_MASK;
+            }
+            uint64_t clearedFlags = ((rawPte & ~PTE_PHYS_MASK) & ~(PTE_GUARD | PTE_DEMAND_ZERO)) | PTE_PRESENT;
+            if (!BareMetalPaging::setRawLeafPte(cr3Phys, faultPage, (phys & PTE_PHYS_MASK) | clearedFlags)) {
+                if (allocatedNow) BareMetalPfnAllocator::get().freePage(phys);
+                m_telemetry.accessViolations++;
+                return PageFaultResult::AccessViolation;
+            }
+            m_telemetry.guardViolations++;
+
+            // Automatic NT Stack Guard Expansion: if this was the process stack's guard page, commit
+            // silently and push the guard page down by 4 KiB (until hitting the hard bottom tripwire)!
+            if (vad && vad->isStack && faultPage >= vad->startVa + PAGE_SIZE_4KB) {
+                m_telemetry.stackExpansions++;
+                uint64_t nextGuardVa = faultPage - PAGE_SIZE_4KB;
+                if (nextGuardVa >= vad->startVa + PAGE_SIZE_4KB &&
+                    BareMetalPaging::getRawPte(cr3Phys, nextGuardVa) == 0) {
+                    uint64_t nextGuardPte = (BareMetalPaging::win32ProtectToUserPteFlags(PAGE_READWRITE | PAGE_GUARD) & ~PTE_PRESENT)
+                                          | PTE_DEMAND_ZERO;
+                    BareMetalPaging::setRawLeafPte(cr3Phys, nextGuardVa, nextGuardPte);
+                }
+                return PageFaultResult::ResolvedSilent;
+            }
+            return PageFaultResult::GuardPageViolation;
+        }
+
+        // CASE C: Lazy Two-Phase MEM_COMMIT Demand-Zero (P=0, PTE_DEMAND_ZERO=1)
+        if (!isPresent && (rawPte & PTE_DEMAND_ZERO) != 0) {
+            if ((rawPte & PTE_USER) == 0 ||
+                (isWrite && (rawPte & PTE_WRITABLE) == 0 && (rawPte & PTE_COW) == 0) ||
+                (isExec  && (rawPte & PTE_NO_EXECUTE) != 0)) {
+                m_telemetry.accessViolations++;
+                return PageFaultResult::AccessViolation;
+            }
+            uint64_t phys = BareMetalPfnAllocator::get().allocatePage();
+            if (phys == 0) {
+                m_telemetry.accessViolations++;
+                return PageFaultResult::AccessViolation;
+            }
+            uint64_t liveFlags = ((rawPte & ~PTE_PHYS_MASK) & ~PTE_DEMAND_ZERO) | PTE_PRESENT;
+            if (!BareMetalPaging::setRawLeafPte(cr3Phys, faultPage, (phys & PTE_PHYS_MASK) | liveFlags)) {
+                BareMetalPfnAllocator::get().freePage(phys);
+                m_telemetry.accessViolations++;
+                return PageFaultResult::AccessViolation;
+            }
+            m_telemetry.demandPagesResolved++;
+            return PageFaultResult::ResolvedSilent;
+        }
+
+        // CASE D: Stack VAD Reservation (P=0, rawPte == 0) -> auto-grow or STATUS_STACK_OVERFLOW!
+        if (!isPresent && rawPte == 0 && vad && vad->isStack) {
+            if (faultPage < vad->startVa + PAGE_SIZE_4KB) {
+                // Bottommost 4 KiB page of stack reservation is the hard overflow tripwire!
+                m_telemetry.accessViolations++;
+                return PageFaultResult::StackOverflow;
+            }
+            uint64_t phys = BareMetalPfnAllocator::get().allocatePage();
+            if (phys == 0) {
+                m_telemetry.accessViolations++;
+                return PageFaultResult::AccessViolation;
+            }
+            uint64_t stackFlags = BareMetalPaging::win32ProtectToUserPteFlags(PAGE_READWRITE);
+            if (!BareMetalPaging::mapVirtualPage(cr3Phys, faultPage, phys, stackFlags)) {
+                BareMetalPfnAllocator::get().freePage(phys);
+                m_telemetry.accessViolations++;
+                return PageFaultResult::AccessViolation;
+            }
+            m_telemetry.stackExpansions++;
+            m_telemetry.demandPagesResolved++;
+            return PageFaultResult::ResolvedSilent;
+        }
+
+        // CASE E: HMB 2.0 Transition PTE (P=0, PTE_TRANSITION=1)
+        if (!isPresent && (rawPte & PTE_TRANSITION) != 0) {
+            uint32_t slotId = static_cast<uint32_t>((rawPte & PTE_SLOT_MASK) >> PTE_SLOT_SHIFT);
+            uint64_t phys = BareMetalPfnAllocator::get().allocatePage();
+            if (phys == 0) {
+                m_telemetry.accessViolations++;
+                return PageFaultResult::AccessViolation;
+            }
+            if (!micant::km::hmb_pagefile::HmbPagefileManager::get().readPage(slotId, reinterpret_cast<void*>(phys))) {
+                std::memset(reinterpret_cast<void*>(phys), 0, PAGE_SIZE_4KB);
+            }
+            micant::km::hmb_pagefile::HmbPagefileManager::get().freeSlot(slotId);
+            uint64_t pteFlags = BareMetalPaging::win32ProtectToUserPteFlags(vad ? vad->protection : PAGE_READWRITE);
+            if (BareMetalPaging::mapVirtualPage(cr3Phys, faultPage, phys, pteFlags)) {
+                m_telemetry.demandPagesResolved++;
+                return PageFaultResult::ResolvedSilent;
+            }
+            BareMetalPfnAllocator::get().freePage(phys);
+            m_telemetry.accessViolations++;
+            return PageFaultResult::AccessViolation;
+        }
+
+        // CASE F: Uncommitted MEM_RESERVE, RO write, NX fetch, PAGE_NOACCESS, or unmapped address -> Access Violation!
+        m_telemetry.accessViolations++;
+        return PageFaultResult::AccessViolation;
+    }
 
     /**
      * @brief Core Dave Cutler Demand Paging Handler (Vector 0x0E / #PF).
