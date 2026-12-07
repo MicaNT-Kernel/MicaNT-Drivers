@@ -56,8 +56,9 @@ inline constexpr uint64_t PTE_PCD         = 1ULL << 4;
 inline constexpr uint64_t PTE_ACCESSED    = 1ULL << 5;
 inline constexpr uint64_t PTE_DIRTY       = 1ULL << 6;
 inline constexpr uint64_t PTE_LARGE_PAGE  = 1ULL << 7;
-inline constexpr uint64_t PTE_GLOBAL      = 1ULL << 8;
-inline constexpr uint64_t PTE_TRANSITION  = 1ULL << 11; // Software transition bit for HMB 2.0 swap
+inline constexpr uint64_t PTE_GLOBAL         = 1ULL << 8;
+inline constexpr uint64_t PTE_SHARED_SECTION = 1ULL << 9;  // OS-available bit: PFN owned by NT Section Object Manager (never double-freed on PML4 teardown)
+inline constexpr uint64_t PTE_TRANSITION     = 1ULL << 11; // Software transition bit for HMB 2.0 swap
 inline constexpr uint64_t PTE_NO_EXECUTE  = 1ULL << 63;
 inline constexpr uint64_t PTE_PHYS_MASK   = 0x000FFFFFFFFFF000ULL;
 inline constexpr uint64_t PTE_SLOT_MASK   = 0x00000000FFFFF000ULL;
@@ -405,10 +406,11 @@ public:
         auto* pt = reinterpret_cast<uint64_t*>(pd[pdIdx] & PTE_PHYS_MASK);
         if (!(pt[ptIdx] & PTE_PRESENT)) return false;
 
-        uint64_t physAddr = pt[ptIdx] & PTE_PHYS_MASK;
+        uint64_t entry = pt[ptIdx];
+        uint64_t physAddr = entry & PTE_PHYS_MASK;
         pt[ptIdx] = 0;
 
-        if (freePhysical && physAddr != 0) {
+        if (freePhysical && !(entry & PTE_SHARED_SECTION) && physAddr != 0) {
             BareMetalPfnAllocator::get().freePage(physAddr);
         }
 
@@ -544,9 +546,10 @@ public:
                     auto* pt = reinterpret_cast<uint64_t*>(ptPhys);
                     for (size_t k = 0; k < 512; ++k) {
                         if (pt[k] & PTE_PRESENT) {
-                            uint64_t leafPhys = pt[k] & PTE_PHYS_MASK;
+                            uint64_t entry = pt[k];
+                            uint64_t leafPhys = entry & PTE_PHYS_MASK;
                             pt[k] = 0;
-                            if (leafPhys >= PFN_POOL_PHYS_BASE) {
+                            if (!(entry & PTE_SHARED_SECTION) && leafPhys >= PFN_POOL_PHYS_BASE) {
                                 pfn.freePage(leafPhys);
                                 reclaimed++;
                             }
@@ -857,7 +860,8 @@ public:
             if (!(pt[ptIdx] & PTE_PRESENT)) continue;
 
             uint64_t phys = pt[ptIdx] & PTE_PHYS_MASK;
-            pt[ptIdx] = phys | leafFlags | PTE_PRESENT;
+            uint64_t preserved = pt[ptIdx] & PTE_SHARED_SECTION;
+            pt[ptIdx] = phys | leafFlags | preserved | PTE_PRESENT;
 #if defined(__x86_64__) && (!defined(__STDC_HOSTED__) || __STDC_HOSTED__ == 0)
             __asm__ __volatile__("invlpg (%0)" : : "r"(va) : "memory");
 #endif
@@ -865,6 +869,54 @@ public:
         }
         s_wxProtectedPages += updated;
         return updated;
+    }
+
+    /**
+     * @brief Translate Win32 PAGE_* protection flags to hardware x86-64 user leaf PTE flags.
+     *        For PAGE_NOACCESS, clears PTE_USER (trapping Ring-3 read/write via #PF) while
+     *        retaining PTE_PRESENT so PML4 teardown still reclaims private backing PFNs safely.
+     */
+    [[nodiscard]] static uint64_t win32ProtectToUserPteFlags(uint32_t protect) noexcept {
+        uint32_t baseProt = protect & 0xFFu;
+        uint64_t flags = PTE_PRESENT;
+        bool isNoAccess = (baseProt == PAGE_NOACCESS);
+        if (!isNoAccess) {
+            flags |= PTE_USER;
+        }
+        if (baseProt == PAGE_READWRITE || baseProt == PAGE_EXECUTE_READWRITE) {
+            flags |= PTE_WRITABLE;
+        }
+        bool isExec = (baseProt == PAGE_EXECUTE || baseProt == PAGE_EXECUTE_READ || baseProt == PAGE_EXECUTE_READWRITE);
+        if (!isExec) {
+#if defined(__x86_64__) && (!defined(__STDC_HOSTED__) || __STDC_HOSTED__ == 0)
+            uint32_t eferLo = 0, eferHi = 0;
+            __asm__ __volatile__("rdmsr" : "=a"(eferLo), "=d"(eferHi) : "c"(0xC0000080));
+            if (eferLo & (1u << 11)) {
+                flags |= PTE_NO_EXECUTE;
+            }
+#else
+            flags |= PTE_NO_EXECUTE;
+#endif
+        }
+        return flags;
+    }
+
+    /**
+     * @brief Decode live hardware x86-64 user leaf PTE bits back to canonical Win32 PAGE_*.
+     */
+    [[nodiscard]] static uint32_t userPteFlagsToWin32Protect(uint64_t pte, uint32_t fallbackProtect) noexcept {
+        if ((pte & PTE_PRESENT) == 0) return PAGE_NOACCESS;
+        if ((pte & PTE_USER) == 0) return PAGE_NOACCESS;
+        bool writable = (pte & PTE_WRITABLE) != 0;
+        bool nx       = (pte & PTE_NO_EXECUTE) != 0;
+        if (!nx) {
+            // If EFER.NXE is active on bare-metal x86_64, NX=0 means executable
+            bool fallbackExec = (fallbackProtect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE)) != 0;
+            if (fallbackExec) {
+                return writable ? PAGE_EXECUTE_READWRITE : PAGE_EXECUTE_READ;
+            }
+        }
+        return writable ? PAGE_READWRITE : PAGE_READONLY;
     }
 };
 
@@ -876,8 +928,10 @@ struct BareMetalVad {
     uint64_t startVa{0};
     uint64_t endVa{0};
     uint32_t allocationType{0}; // MEM_COMMIT or MEM_RESERVE
-    uint32_t protection{0};     // PAGE_READWRITE, PAGE_EXECUTE_READ, etc.
+    uint32_t protection{0};     // Current PAGE_READWRITE, PAGE_READONLY, PAGE_EXECUTE_READ, etc.
+    uint32_t initialProtect{0}; // Initial AllocationProtect for MEMORY_BASIC_INFORMATION
     bool     isStack{false};
+    bool     isSectionView{false};
     bool     inUse{false};
 };
 
@@ -942,7 +996,9 @@ public:
                 m_vads[i].endVa = endVa;
                 m_vads[i].allocationType = allocType;
                 m_vads[i].protection = protect;
+                m_vads[i].initialProtect = protect;
                 m_vads[i].isStack = isStack;
+                m_vads[i].isSectionView = false;
                 m_vads[i].inUse = true;
                 return true;
             }
@@ -1004,7 +1060,9 @@ public:
                     vad->endVa = targetVa + alignedSize;
                     vad->allocationType = allocationType;
                     vad->protection = protect;
+                    vad->initialProtect = protect;
                     vad->isStack = false;
+                    vad->isSectionView = false;
                     vad->inUse = true;
                     break;
                 }
@@ -1066,6 +1124,10 @@ public:
 
         for (size_t i = 0; i < MAX_VADS; ++i) {
             if (m_vads[i].inUse && m_vads[i].startVa <= baseAddress && m_vads[i].endVa > baseAddress) {
+                if (m_vads[i].isSectionView) {
+                    // Authentic NT semantics: section views must be released via NtUnmapViewOfSection, not NtFreeVirtualMemory
+                    return NtStatus::InvalidParameter;
+                }
                 if (alignedSize == 0) {
                     alignedSize = static_cast<size_t>(m_vads[i].endVa - baseAddress);
                 }
@@ -1085,6 +1147,98 @@ public:
                     }
                     m_vads[i].allocationType &= ~MEM_COMMIT;
                 }
+                return NtStatus::Success;
+            }
+        }
+        return NtStatus::InvalidParameter;
+    }
+
+    /**
+     * @brief Reserve a non-overlapping private virtual range inside this process's VAD table
+     *        for an NT Section Object view (NtMapViewOfSection).
+     */
+    [[nodiscard]] uint64_t allocateSectionVa(size_t alignedSize, uint32_t protect) noexcept {
+        if (alignedSize == 0 || (alignedSize & PAGE_MASK_4KB) != 0) return 0;
+        for (size_t i = 0; i < MAX_VADS; ++i) {
+            if (!m_vads[i].inUse) {
+                uint64_t targetVa = m_nextDynamicVa;
+                if (targetVa < USER_SPACE_MIN || targetVa + alignedSize > USER_SPACE_MAX) return 0;
+                m_nextDynamicVa += alignedSize + PAGE_SIZE_4KB; // +1 guard page
+                m_vads[i].startVa        = targetVa;
+                m_vads[i].endVa          = targetVa + alignedSize;
+                m_vads[i].allocationType = MEM_COMMIT | MEM_RESERVE;
+                m_vads[i].protection     = protect;
+                m_vads[i].initialProtect = protect;
+                m_vads[i].isStack        = false;
+                m_vads[i].isSectionView  = true;
+                m_vads[i].inUse          = true;
+                return targetVa;
+            }
+        }
+        return 0;
+    }
+
+    /**
+     * @brief Remove a section view VAD upon NtUnmapViewOfSection.
+     */
+    bool removeSectionVad(uint64_t startVa) noexcept {
+        startVa &= ~PAGE_MASK_4KB;
+        for (size_t i = 0; i < MAX_VADS; ++i) {
+            if (m_vads[i].inUse && m_vads[i].isSectionView && m_vads[i].startVa == startVa) {
+                m_vads[i].inUse = false;
+                m_vads[i].isSectionView = false;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * @brief Change hardware x86-64 PTE protection on a committed VAD range (NtProtectVirtualMemory 0x50).
+     */
+    NtStatus protectVirtualMemory(
+        uint64_t cr3Phys,
+        uint64_t baseAddress,
+        size_t size,
+        uint32_t newProtect,
+        uint32_t& outOldProtect
+    ) noexcept {
+        outOldProtect = 0;
+        if (cr3Phys == 0 || baseAddress < USER_SPACE_MIN || size == 0 || size > (SIZE_MAX - PAGE_MASK_4KB)) {
+            return NtStatus::InvalidParameter;
+        }
+        uint32_t baseProt = newProtect & 0xFFu;
+        if (baseProt != PAGE_NOACCESS && baseProt != PAGE_READONLY && baseProt != PAGE_READWRITE &&
+            baseProt != PAGE_EXECUTE && baseProt != PAGE_EXECUTE_READ && baseProt != PAGE_EXECUTE_READWRITE) {
+            return NtStatus::InvalidParameter;
+        }
+        uint64_t alignedStart = baseAddress & ~PAGE_MASK_4KB;
+        uint64_t endReq = baseAddress + size;
+        if (endReq < baseAddress) return NtStatus::InvalidParameter;
+        uint64_t alignedEnd = (endReq + PAGE_MASK_4KB) & ~PAGE_MASK_4KB;
+        if (alignedEnd <= alignedStart || alignedEnd > USER_SPACE_MAX) {
+            return NtStatus::InvalidParameter;
+        }
+
+        for (size_t i = 0; i < MAX_VADS; ++i) {
+            if (m_vads[i].inUse && alignedStart >= m_vads[i].startVa && alignedEnd <= m_vads[i].endVa) {
+                if ((m_vads[i].allocationType & MEM_COMMIT) == 0) {
+                    return NtStatus::InvalidParameter;
+                }
+                if (m_vads[i].isSectionView &&
+                    (m_vads[i].initialProtect & 0xFFu) == PAGE_READONLY &&
+                    (baseProt == PAGE_READWRITE || baseProt == PAGE_EXECUTE_READWRITE)) {
+                    return NtStatus::AccessDenied;
+                }
+                outOldProtect = m_vads[i].protection;
+                uint64_t pteFlags = BareMetalPaging::win32ProtectToUserPteFlags(baseProt);
+                uint32_t updated = BareMetalPaging::protectPageRange(
+                    cr3Phys, alignedStart, static_cast<size_t>(alignedEnd - alignedStart), pteFlags
+                );
+                if (updated == 0) {
+                    return NtStatus::InvalidParameter;
+                }
+                m_vads[i].protection = baseProt;
                 return NtStatus::Success;
             }
         }
@@ -1382,6 +1536,23 @@ public:
             m_telemetry.syscallFreeCount++;
         }
         return status;
+    }
+
+    /**
+     * @brief Ring-0 NtProtectVirtualMemory (0x50) entry point operating on the caller's active CR3 & VAD table.
+     */
+    NtStatus protectVirtualMemory(
+        uint64_t baseAddress,
+        size_t size,
+        uint32_t newProtect,
+        uint32_t& outOldProtect
+    ) noexcept {
+        uint64_t cr3Phys = 0;
+#if defined(__x86_64__) && (!defined(__STDC_HOSTED__) || __STDC_HOSTED__ == 0)
+        __asm__ __volatile__("mov %%cr3, %0" : "=r"(cr3Phys));
+        cr3Phys &= PTE_PHYS_MASK;
+#endif
+        return BareMetalVadTable::get().protectVirtualMemory(cr3Phys, baseAddress, size, newProtect, outOldProtect);
     }
 
     /**
