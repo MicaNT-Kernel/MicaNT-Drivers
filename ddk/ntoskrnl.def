@@ -2,11 +2,18 @@ LIBRARY ntoskrnl.exe
 EXPORTS
     DbgPrint
     IoCreateDevice
+    IoDeleteDevice
     IoCompleteRequest
     ExAllocatePoolWithTag
+    ExAllocatePool2
     ExFreePool
     KeQuerySystemTime
     MmGetPhysicalAddress
     IoReadDiskSectors
     IoWriteDiskSectors
     IoGetDiskGeometry
+    KeGetCurrentIrql
+    KeRaiseIrql
+    KeLowerIrql
+    KeInsertQueueDpc
+    SeSinglePrivilegeCheck

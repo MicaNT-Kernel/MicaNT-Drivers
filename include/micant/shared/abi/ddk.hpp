@@ -38,6 +38,7 @@ inline constexpr uint32_t MICA_IOCTL_EXT4_MKDIR      = 0x0022002Cu;
 inline constexpr uint32_t MICA_IOCTL_EXT4_DELETE     = 0x00220030u;
 inline constexpr uint32_t MICA_IOCTL_EXT4_RMDIR      = 0x00220034u;
 inline constexpr uint32_t MICA_IOCTL_EXT4_RENAME     = 0x00220038u;
+inline constexpr uint32_t MICA_IOCTL_DIAG_WDK_AUDIT  = 0x0022003Cu;
 
 inline constexpr uint32_t MICA_SYSINFO_MODULE_CLASS = 11u; // SystemModuleInformation
 
@@ -48,6 +49,7 @@ struct MicaIrp;
 using MicaDriverDispatchFn = int32_t (*)(MicaDeviceObject* device, MicaIrp* irp) noexcept;
 using MicaDriverUnloadFn   = void (*)(MicaDriverObject* driver) noexcept;
 using MicaDriverEntryFn    = int32_t (*)(MicaDriverObject* driver, const char* registryPath) noexcept;
+using MicaWdkDpcRoutineFn  = void (*)(void* deferredContext, void* sysArg1, void* sysArg2) noexcept;
 
 struct MicaIoStatusBlock {
     int32_t  status{0};
@@ -209,6 +211,20 @@ struct MicaExt4RenameReq {
     char     dstName[64];
 };
 
+struct MicaWdkAuditReply {
+    uint64_t driverPhysAddr;
+    uint32_t magic;            // 0x57444B39 ('WDK9')
+    uint32_t pool2Ok;          // ExAllocatePool2 zero-init verified
+    uint8_t  irqlBefore;       // PASSIVE_LEVEL (0)
+    uint8_t  irqlRaised;       // DISPATCH_LEVEL (2)
+    uint8_t  irqlRestored;     // PASSIVE_LEVEL (0)
+    uint8_t  dpcIrqlObserved;  // DISPATCH_LEVEL (2) inside driver DPC!
+    uint32_t dpcExecuted;      // 1 if KeInsertQueueDpc retired on KeLowerIrql!
+    uint32_t privCheckAllowed; // SeSinglePrivilegeCheck(SE_LOAD_DRIVER_PRIVILEGE)
+    uint32_t dpcMagicArg;      // DeferredContext echo (0xD0C39001)
+    uint32_t reserved;
+};
+
 struct MicaSystemModuleSnapshot {
     uint32_t              moduleCount;
     uint32_t              smepCoresMask;
@@ -240,6 +256,7 @@ static_assert(sizeof(MicaExt4ReadRangeReq) == 32, "MicaExt4ReadRangeReq ABI mism
 static_assert(sizeof(MicaExt4WriteFileReq) == 80, "MicaExt4WriteFileReq ABI mismatch");
 static_assert(sizeof(MicaExt4ReadDirReq) == 80, "MicaExt4ReadDirReq ABI mismatch");
 static_assert(sizeof(MicaExt4RenameReq) == 128, "MicaExt4RenameReq ABI mismatch");
+static_assert(sizeof(MicaWdkAuditReply) == 36, "MicaWdkAuditReply ABI mismatch");
 static_assert(sizeof(MicaSystemModuleSnapshot) == 56 + 16 * 136, "MicaSystemModuleSnapshot ABI mismatch");
 
 } // namespace micant::abi
