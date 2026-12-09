@@ -38,7 +38,7 @@ jobs:
         include:
           - os: windows-latest
             compiler: clang
-          - os: ubuntu-latest
+          - os: ubuntu-24.04
             compiler: gcc
 
     steps:
