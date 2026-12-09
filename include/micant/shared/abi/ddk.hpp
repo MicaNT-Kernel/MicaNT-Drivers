@@ -39,6 +39,7 @@ inline constexpr uint32_t MICA_IOCTL_EXT4_DELETE     = 0x00220030u;
 inline constexpr uint32_t MICA_IOCTL_EXT4_RMDIR      = 0x00220034u;
 inline constexpr uint32_t MICA_IOCTL_EXT4_RENAME     = 0x00220038u;
 inline constexpr uint32_t MICA_IOCTL_DIAG_WDK_AUDIT  = 0x0022003Cu;
+inline constexpr uint32_t MICA_IOCTL_DIAG_HAL_AUDIT  = 0x00220040u;
 
 inline constexpr uint32_t MICA_SYSINFO_MODULE_CLASS = 11u; // SystemModuleInformation
 
@@ -50,6 +51,7 @@ using MicaDriverDispatchFn = int32_t (*)(MicaDeviceObject* device, MicaIrp* irp)
 using MicaDriverUnloadFn   = void (*)(MicaDriverObject* driver) noexcept;
 using MicaDriverEntryFn    = int32_t (*)(MicaDriverObject* driver, const char* registryPath) noexcept;
 using MicaWdkDpcRoutineFn  = void (*)(void* deferredContext, void* sysArg1, void* sysArg2) noexcept;
+using MicaDriverIsrFn      = uint8_t (*)(void* interruptObject, void* serviceContext) noexcept;
 
 struct MicaIoStatusBlock {
     int32_t  status{0};
@@ -222,6 +224,26 @@ struct MicaWdkAuditReply {
     uint32_t dpcExecuted;      // 1 if KeInsertQueueDpc retired on KeLowerIrql!
     uint32_t privCheckAllowed; // SeSinglePrivilegeCheck(SE_LOAD_DRIVER_PRIVILEGE)
     uint32_t dpcMagicArg;      // DeferredContext echo (0xD0C39001)
+    uint32_t reserved;
+};
+
+struct MicaHalAuditReply {
+    uint32_t magic;              // 0x48414C35 ('HAL5')
+    uint16_t pciVendor00;        // Host bridge vendor ID via HalGetBusDataByOffset
+    uint16_t pciDevice00;        // Host bridge device ID via HalGetBusDataByOffset
+    uint32_t pciDevicesFound;    // Count of PCI devices scanned by driver via HalGetBusDataByOffset
+    uint32_t stallMeasuredUs;    // Elapsed HPET us during KeStallExecutionProcessor(5000)
+    uint64_t qpcFrequency;       // KeQueryPerformanceCounter(&freq)
+    uint64_t qpcDelta;           // Live QPC delta across 5 ms stall
+    uint64_t dmaPhysAddr;        // HalAllocateCommonBuffer physical address (< 4 GiB)
+    uint64_t dmaVirtAddr;        // HalAllocateCommonBuffer High-Half virtual address
+    uint32_t dmaReadbackOk;      // 1 if 8 KiB common buffer pattern verified & freed cleanly
+    uint32_t mmioMapOk;          // 1 if MmMapIoSpace(HPET) + read + MmUnmapIoSpace succeeded
+    uint32_t mmioHpetGcapLow;    // Raw HPET GCAP_ID low dword read through MmMapIoSpace
+    uint32_t dynVector;          // Dynamic IDT vector allocated via IoConnectInterrupt (0x50..0x5F)
+    uint32_t dynIsrFiredCount;   // Live hardware self-IPI ISR invocation count in .sys driver
+    uint32_t dynIsrObservedIrql; // Hardware CR8 IRQL observed inside .sys ISR
+    uint32_t dynDisconnectOk;    // 1 if IoDisconnectInterrupt cleanly freed vector
     uint32_t reserved;
 };
 

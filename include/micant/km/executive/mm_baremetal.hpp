@@ -237,6 +237,57 @@ public:
         unlockIrqRestore(flags);
     }
 
+    /**
+     * @brief Allocate `pageCount` physically contiguous 4 KiB pages (< 4 GiB) for HAL DMA Common Buffers.
+     */
+    uint64_t allocateContiguousPages(size_t pageCount) noexcept {
+        if (pageCount == 0 || pageCount > 256) return 0;
+        uint64_t flags = lockIrqSave();
+        size_t runStart = 0;
+        size_t runLen = 0;
+        bool found = false;
+        for (size_t idx = 0; idx < PFN_POOL_PAGES; ++idx) {
+            size_t w = idx / 64;
+            int b = static_cast<int>(idx % 64);
+            if ((m_bitmap[w] & (1ULL << b)) == 0ULL) {
+                if (runLen == 0) runStart = idx;
+                runLen++;
+                if (runLen == pageCount) {
+                    found = true;
+                    break;
+                }
+            } else {
+                runLen = 0;
+            }
+        }
+        uint64_t physAddr = 0;
+        if (found) {
+            for (size_t k = 0; k < pageCount; ++k) {
+                size_t idx = runStart + k;
+                m_bitmap[idx / 64] |= (1ULL << (idx % 64));
+            }
+            m_allocatedPages += pageCount;
+            physAddr = PFN_POOL_PHYS_BASE + (static_cast<uint64_t>(runStart) * PAGE_SIZE_4KB);
+        }
+        unlockIrqRestore(flags);
+        if (physAddr != 0) {
+            auto* p = reinterpret_cast<uint64_t*>(physAddr);
+            for (size_t k = 0; k < (pageCount * PAGE_SIZE_4KB) / sizeof(uint64_t); ++k) {
+                p[k] = 0;
+            }
+        }
+        return physAddr;
+    }
+
+    /**
+     * @brief Free `pageCount` physically contiguous 4 KiB pages back to the PFN pool.
+     */
+    void freeContiguousPages(uint64_t physAddr, size_t pageCount) noexcept {
+        for (size_t k = 0; k < pageCount; ++k) {
+            freePage(physAddr + static_cast<uint64_t>(k) * PAGE_SIZE_4KB);
+        }
+    }
+
     [[nodiscard]] size_t getAllocatedPages() const noexcept { return m_allocatedPages; }
     [[nodiscard]] size_t getReservedUefiPages() const noexcept { return m_reservedUefiPages; }
     [[nodiscard]] size_t getTotalPages() const noexcept { return PFN_POOL_PAGES - m_reservedUefiPages; }
@@ -733,6 +784,55 @@ public:
 #else
         (void)sizeBytes;
         return physAddr;
+#endif
+    }
+
+    /**
+     * @brief Unmap a Supervisor MMIO range previously mapped by mapKernelMmio (MmUnmapIoSpace).
+     *        Clears leaf PTEs and flushes TLB without touching hardware MMIO physical addresses.
+     */
+    static void unmapKernelMmio(uint64_t vaAddr, size_t sizeBytes) noexcept {
+        if (vaAddr < 0xFFFFFA00'00000000ULL || vaAddr >= 0xFFFFFA80'00000000ULL || sizeBytes == 0) return;
+#if defined(__x86_64__) && (!defined(__STDC_HOSTED__) || __STDC_HOSTED__ == 0)
+        uint64_t cr3 = 0;
+        __asm__ __volatile__("mov %%cr3, %0" : "=r"(cr3));
+        uint64_t cr3Phys = cr3 & PTE_PHYS_MASK;
+        if (cr3Phys == 0) return;
+
+        uint64_t savedCr0 = 0;
+        __asm__ __volatile__("mov %%cr0, %0" : "=r"(savedCr0));
+        if (savedCr0 & (1ULL << 16)) {
+            uint64_t wpOff = savedCr0 & ~(1ULL << 16);
+            __asm__ __volatile__("mov %0, %%cr0" : : "r"(wpOff) : "memory");
+        }
+        struct Cr0WpRestore {
+            uint64_t orig;
+            ~Cr0WpRestore() noexcept {
+                if (orig & (1ULL << 16)) {
+                    __asm__ __volatile__("mov %0, %%cr0" : : "r"(orig) : "memory");
+                }
+            }
+        } wpRestore{savedCr0};
+
+        uint64_t startPage = vaAddr & ~PAGE_MASK_4KB;
+        uint64_t endPage   = (vaAddr + sizeBytes + PAGE_MASK_4KB) & ~PAGE_MASK_4KB;
+        auto* pml4 = reinterpret_cast<uint64_t*>(cr3Phys);
+        for (uint64_t va = startPage; va < endPage; va += PAGE_SIZE_4KB) {
+            uint64_t pml4Idx = (va >> 39) & 0x1FF;
+            uint64_t pdptIdx = (va >> 30) & 0x1FF;
+            uint64_t pdIdx   = (va >> 21) & 0x1FF;
+            uint64_t ptIdx   = (va >> 12) & 0x1FF;
+            if (!(pml4[pml4Idx] & PTE_PRESENT)) continue;
+            auto* pdpt = reinterpret_cast<uint64_t*>(pml4[pml4Idx] & PTE_PHYS_MASK);
+            if (!(pdpt[pdptIdx] & PTE_PRESENT) || (pdpt[pdptIdx] & PTE_LARGE_PAGE)) continue;
+            auto* pd = reinterpret_cast<uint64_t*>(pdpt[pdptIdx] & PTE_PHYS_MASK);
+            if (!(pd[pdIdx] & PTE_PRESENT) || (pd[pdIdx] & PTE_LARGE_PAGE)) continue;
+            auto* pt = reinterpret_cast<uint64_t*>(pd[pdIdx] & PTE_PHYS_MASK);
+            pt[ptIdx] = 0ULL;
+            __asm__ __volatile__("invlpg (%0)" : : "r"(va) : "memory");
+        }
+#else
+        (void)vaAddr; (void)sizeBytes;
 #endif
     }
 

@@ -17,3 +17,14 @@ EXPORTS
     KeLowerIrql
     KeInsertQueueDpc
     SeSinglePrivilegeCheck
+    KeStallExecutionProcessor
+    KeQueryPerformanceCounter
+    HalGetBusDataByOffset
+    HalSetBusDataByOffset
+    HalAllocateCommonBuffer
+    HalFreeCommonBuffer
+    MmMapIoSpace
+    MmUnmapIoSpace
+    IoConnectInterrupt
+    IoDisconnectInterrupt
+    HalRequestIpi
