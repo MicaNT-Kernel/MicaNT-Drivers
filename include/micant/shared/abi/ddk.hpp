@@ -38,8 +38,9 @@ inline constexpr uint32_t MICA_IOCTL_EXT4_MKDIR      = 0x0022002Cu;
 inline constexpr uint32_t MICA_IOCTL_EXT4_DELETE     = 0x00220030u;
 inline constexpr uint32_t MICA_IOCTL_EXT4_RMDIR      = 0x00220034u;
 inline constexpr uint32_t MICA_IOCTL_EXT4_RENAME     = 0x00220038u;
-inline constexpr uint32_t MICA_IOCTL_DIAG_WDK_AUDIT  = 0x0022003Cu;
-inline constexpr uint32_t MICA_IOCTL_DIAG_HAL_AUDIT  = 0x00220040u;
+inline constexpr uint32_t MICA_IOCTL_DIAG_WDK_AUDIT      = 0x0022003Cu;
+inline constexpr uint32_t MICA_IOCTL_DIAG_HAL_AUDIT      = 0x00220040u;
+inline constexpr uint32_t MICA_IOCTL_DIAG_SMP_SCHED_AUDIT = 0x00220044u;
 
 inline constexpr uint32_t MICA_SYSINFO_MODULE_CLASS = 11u; // SystemModuleInformation
 
@@ -52,6 +53,7 @@ using MicaDriverUnloadFn   = void (*)(MicaDriverObject* driver) noexcept;
 using MicaDriverEntryFn    = int32_t (*)(MicaDriverObject* driver, const char* registryPath) noexcept;
 using MicaWdkDpcRoutineFn  = void (*)(void* deferredContext, void* sysArg1, void* sysArg2) noexcept;
 using MicaDriverIsrFn      = uint8_t (*)(void* interruptObject, void* serviceContext) noexcept;
+using MicaIpiBroadcastFn   = uint64_t (*)(uint64_t context) noexcept;
 
 struct MicaIoStatusBlock {
     int32_t  status{0};
@@ -247,6 +249,24 @@ struct MicaHalAuditReply {
     uint32_t reserved;
 };
 
+struct MicaSmpSchedAuditReply {
+    uint32_t magic;                  // 0x534D5037 ('SMP7')
+    uint32_t activeProcessors;       // KeQueryActiveProcessorCount()
+    uint64_t activeAffinityMask;     // KeQueryActiveProcessors()
+    uint32_t callerCore;             // KeGetCurrentProcessorNumber()
+    uint32_t spinLockIrqlObserved;   // CR8 == DISPATCH_LEVEL (2) inside KeAcquireSpinLockRaiseToDpc!
+    uint32_t spinLockRestoredIrql;   // CR8 == PASSIVE_LEVEL (0) after KeReleaseSpinLock!
+    uint32_t ipiCoresMask;           // Bitmask of all physical cores that executed KeIpiGenericCall (0xF!)
+    uint32_t ipiIrqlObserved;        // Hardware CR8 == IPI_LEVEL (14) inside KeIpiGenericCall callback!
+    uint32_t ipiCallbackCount;       // Number of physical cores invoked (4)
+    uint32_t targetedDpcCore2Ok;     // 1 if KeSetTargetProcessorDpc(..., 2) ran on AP Core 2
+    uint32_t targetedDpcCore2Apic;   // Hardware APIC ID observed inside Core 2 DPC (2)
+    uint32_t targetedDpcCore2Irql;   // Hardware CR8 observed inside Core 2 DPC (2)
+    uint32_t targetedDpcCore3Ok;     // 1 if KeSetTargetProcessorDpc(..., 3) ran on AP Core 3
+    uint32_t targetedDpcCore3Apic;   // Hardware APIC ID observed inside Core 3 DPC (3)
+    uint32_t targetedDpcCore3Irql;   // Hardware CR8 observed inside Core 3 DPC (2)
+};
+
 struct MicaSystemModuleSnapshot {
     uint32_t              moduleCount;
     uint32_t              smepCoresMask;
@@ -279,6 +299,7 @@ static_assert(sizeof(MicaExt4WriteFileReq) == 80, "MicaExt4WriteFileReq ABI mism
 static_assert(sizeof(MicaExt4ReadDirReq) == 80, "MicaExt4ReadDirReq ABI mismatch");
 static_assert(sizeof(MicaExt4RenameReq) == 128, "MicaExt4RenameReq ABI mismatch");
 static_assert(sizeof(MicaWdkAuditReply) == 36, "MicaWdkAuditReply ABI mismatch");
+static_assert(sizeof(MicaSmpSchedAuditReply) == 64, "MicaSmpSchedAuditReply ABI mismatch");
 static_assert(sizeof(MicaSystemModuleSnapshot) == 56 + 16 * 136, "MicaSystemModuleSnapshot ABI mismatch");
 
 } // namespace micant::abi

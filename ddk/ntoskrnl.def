@@ -28,3 +28,10 @@ EXPORTS
     IoConnectInterrupt
     IoDisconnectInterrupt
     HalRequestIpi
+    KeQueryActiveProcessorCount
+    KeQueryActiveProcessors
+    KeGetCurrentProcessorNumber
+    KeAcquireSpinLockRaiseToDpc
+    KeReleaseSpinLock
+    KeSetTargetProcessorDpc
+    KeIpiGenericCall

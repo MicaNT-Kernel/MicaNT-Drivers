@@ -53,6 +53,19 @@ __declspec(dllimport) int32_t  IoConnectInterrupt(
 ) noexcept;
 __declspec(dllimport) void     IoDisconnectInterrupt(void* intObj) noexcept;
 __declspec(dllimport) void     HalRequestIpi(uint32_t vector) noexcept;
+__declspec(dllimport) uint32_t KeQueryActiveProcessorCount(uint64_t* activeMask) noexcept;
+__declspec(dllimport) uint64_t KeQueryActiveProcessors() noexcept;
+__declspec(dllimport) uint32_t KeGetCurrentProcessorNumber() noexcept;
+__declspec(dllimport) uint8_t  KeAcquireSpinLockRaiseToDpc(volatile uint64_t* spinLock) noexcept;
+__declspec(dllimport) void     KeReleaseSpinLock(volatile uint64_t* spinLock, uint8_t oldIrql) noexcept;
+__declspec(dllimport) int32_t  KeSetTargetProcessorDpc(
+    micant::abi::MicaWdkDpcRoutineFn routine,
+    void* deferredContext,
+    void* sysArg1,
+    void* sysArg2,
+    uint32_t targetProcessor
+) noexcept;
+__declspec(dllimport) uint64_t KeIpiGenericCall(micant::abi::MicaIpiBroadcastFn fn, uint64_t ctx) noexcept;
 }
 
 namespace {
@@ -89,6 +102,38 @@ uint8_t DiagHalIsrRoutine(void* /*interruptObj*/, void* serviceContext) noexcept
     c->observedIrql = static_cast<uint32_t>(KeGetCurrentIrql());
     c->fireCount    = c->fireCount + 1u;
     return 1u; // Handled
+}
+
+struct DiagIpiCtx {
+    volatile uint32_t coresMask{0};
+    volatile uint32_t callbackCount{0};
+    volatile uint32_t minIrqlObserved{0xFFu};
+};
+
+uint64_t DiagIpiBroadcastCallback(uint64_t rawCtx) noexcept {
+    auto* c = reinterpret_cast<DiagIpiCtx*>(rawCtx);
+    if (!c) return 0ULL;
+    uint32_t proc = KeGetCurrentProcessorNumber();
+    uint32_t irql = static_cast<uint32_t>(KeGetCurrentIrql());
+    __atomic_fetch_or(&c->coresMask, (1u << (proc & 31u)), __ATOMIC_ACQ_REL);
+    __atomic_fetch_add(&c->callbackCount, 1u, __ATOMIC_ACQ_REL);
+    uint32_t curMin = __atomic_load_n(&c->minIrqlObserved, __ATOMIC_ACQUIRE);
+    while (irql < curMin && !__atomic_compare_exchange_n(&c->minIrqlObserved, &curMin, irql, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {}
+    return static_cast<uint64_t>(proc);
+}
+
+struct DiagTargetedDpcCtx {
+    volatile uint32_t executed{0};
+    volatile uint32_t observedProc{0xFFFFFFFFu};
+    volatile uint32_t observedIrql{0xFFu};
+};
+
+void DiagTargetedDpcRoutine(void* deferredContext, void* /*sysArg1*/, void* /*sysArg2*/) noexcept {
+    auto* c = static_cast<DiagTargetedDpcCtx*>(deferredContext);
+    if (!c) return;
+    c->observedProc = KeGetCurrentProcessorNumber();
+    c->observedIrql = static_cast<uint32_t>(KeGetCurrentIrql());
+    __atomic_store_n(&c->executed, 1u, __ATOMIC_RELEASE);
 }
 
 int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaIrp* irp) noexcept {
@@ -227,6 +272,75 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
         return 0;
     }
 
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_SMP_SCHED_AUDIT &&
+        irp->currentStack.systemBuffer &&
+        irp->currentStack.outputLength >= sizeof(micant::abi::MicaSmpSchedAuditReply)) {
+        auto* out = static_cast<micant::abi::MicaSmpSchedAuditReply*>(irp->currentStack.systemBuffer);
+        out->magic = 0x534D5037u; // 'SMP7'
+
+        uint64_t activeMask = 0ULL;
+        out->activeProcessors   = KeQueryActiveProcessorCount(&activeMask);
+        out->activeAffinityMask = KeQueryActiveProcessors();
+        if (out->activeAffinityMask == 0ULL) out->activeAffinityMask = activeMask;
+        out->callerCore         = KeGetCurrentProcessorNumber();
+
+        // 1. KeAcquireSpinLockRaiseToDpc -> hardware CR8 == DISPATCH_LEVEL (2) -> KeReleaseSpinLock -> CR8 == 0!
+        volatile uint64_t testSpinLock = 0ULL;
+        uint8_t oldIrql = KeAcquireSpinLockRaiseToDpc(&testSpinLock);
+        out->spinLockIrqlObserved = static_cast<uint32_t>(KeGetCurrentIrql());
+        KeReleaseSpinLock(&testSpinLock, oldIrql);
+        out->spinLockRestoredIrql = static_cast<uint32_t>(KeGetCurrentIrql());
+
+        // 2. KeIpiGenericCall all-cores synchronized barrier at hardware CR8 == IPI_LEVEL (14)!
+        DiagIpiCtx ipiCtx{};
+        (void)KeIpiGenericCall(&DiagIpiBroadcastCallback, reinterpret_cast<uint64_t>(&ipiCtx));
+        out->ipiCoresMask     = __atomic_load_n(&ipiCtx.coresMask, __ATOMIC_ACQUIRE);
+        out->ipiCallbackCount = __atomic_load_n(&ipiCtx.callbackCount, __ATOMIC_ACQUIRE);
+        out->ipiIrqlObserved  = __atomic_load_n(&ipiCtx.minIrqlObserved, __ATOMIC_ACQUIRE);
+
+        // 3. Targeted cross-core KeSetTargetProcessorDpc -> AP Core 2 & AP Core 3 at hardware CR8 == DISPATCH_LEVEL (2)!
+        out->targetedDpcCore2Ok   = 0u;
+        out->targetedDpcCore2Apic = 0xFFFFFFFFu;
+        out->targetedDpcCore2Irql = 0xFFu;
+        out->targetedDpcCore3Ok   = 0u;
+        out->targetedDpcCore3Apic = 0xFFFFFFFFu;
+        out->targetedDpcCore3Irql = 0xFFu;
+
+        if (out->activeProcessors >= 3u) {
+            DiagTargetedDpcCtx dpc2{};
+            if (KeSetTargetProcessorDpc(&DiagTargetedDpcRoutine, &dpc2, nullptr, nullptr, 2u) != 0) {
+                for (uint32_t spin = 0; spin < 10000000u; ++spin) {
+                    if (__atomic_load_n(&dpc2.executed, __ATOMIC_ACQUIRE) != 0u) break;
+                    __asm__ __volatile__("pause" ::: "memory");
+                }
+                if (__atomic_load_n(&dpc2.executed, __ATOMIC_ACQUIRE) != 0u) {
+                    out->targetedDpcCore2Ok   = 1u;
+                    out->targetedDpcCore2Apic = dpc2.observedProc;
+                    out->targetedDpcCore2Irql = dpc2.observedIrql;
+                }
+            }
+        }
+        if (out->activeProcessors >= 4u) {
+            DiagTargetedDpcCtx dpc3{};
+            if (KeSetTargetProcessorDpc(&DiagTargetedDpcRoutine, &dpc3, nullptr, nullptr, 3u) != 0) {
+                for (uint32_t spin = 0; spin < 10000000u; ++spin) {
+                    if (__atomic_load_n(&dpc3.executed, __ATOMIC_ACQUIRE) != 0u) break;
+                    __asm__ __volatile__("pause" ::: "memory");
+                }
+                if (__atomic_load_n(&dpc3.executed, __ATOMIC_ACQUIRE) != 0u) {
+                    out->targetedDpcCore3Ok   = 1u;
+                    out->targetedDpcCore3Apic = dpc3.observedProc;
+                    out->targetedDpcCore3Irql = dpc3.observedIrql;
+                }
+            }
+        }
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaSmpSchedAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
     irp->ioStatus.status = static_cast<int32_t>(0xC0000010u);
     irp->ioStatus.information = 0;
     IoCompleteRequest(irp, 0);
@@ -250,6 +364,6 @@ extern "C" int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* /
 
     drv->majorFunction[micant::abi::MICA_IRP_MJ_DEVICE_CONTROL] = &DiagDeviceControl;
     drv->driverUnload = &DiagDriverUnload;
-    DbgPrint("[micadiag.sys] DriverEntry OK -> Registered \\Device\\MicaDiag (24 WDK+HAL ntoskrnl.exe IAT exports bound)!");
+    DbgPrint("[micadiag.sys] DriverEntry OK -> Registered \\Device\\MicaDiag (31 WDK+HAL+KeSMP ntoskrnl.exe IAT exports bound)!");
     return 0;
 }
