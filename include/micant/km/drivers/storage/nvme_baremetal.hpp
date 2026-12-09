@@ -271,6 +271,14 @@ private:
         return submitAndWait(1, s_nvmeIoSq, s_nvmeIoCq, m_ioSqTail, m_ioCqHead, m_ioCqPhase, cmd);
     }
 
+    static inline uint64_t dmaVirtToPhys(const void* ptr) noexcept {
+        uint64_t va = reinterpret_cast<uint64_t>(ptr);
+        if ((va & 0xFFFFFF8000000000ULL) == 0xFFFFF80000000000ULL) {
+            return va & 0x0000007FFFFFFFFFULL;
+        }
+        return va;
+    }
+
     static void setupPrps(NvmeSqe& cmd, uint64_t dmaPhys, size_t byteLen) noexcept {
         cmd.prp1 = dmaPhys;
         if (byteLen <= 4096) {
@@ -283,7 +291,7 @@ private:
                 s_nvmePrpList[p - 1] = dmaPhys + static_cast<uint64_t>(p) * 4096ULL;
             }
             __atomic_thread_fence(__ATOMIC_SEQ_CST);
-            cmd.prp2 = reinterpret_cast<uint64_t>(s_nvmePrpList);
+            cmd.prp2 = dmaVirtToPhys(s_nvmePrpList);
         }
     }
 
@@ -367,8 +375,8 @@ public:
         uint32_t aqa = ((static_cast<uint32_t>(NVME_QUEUE_DEPTH - 1u)) << 16) |
                        static_cast<uint32_t>(NVME_QUEUE_DEPTH - 1u);
         wr32(NVME_REG_AQA, aqa);
-        wr64(NVME_REG_ASQ, reinterpret_cast<uint64_t>(s_nvmeAdminSq));
-        wr64(NVME_REG_ACQ, reinterpret_cast<uint64_t>(s_nvmeAdminCq));
+        wr64(NVME_REG_ASQ, dmaVirtToPhys(s_nvmeAdminSq));
+        wr64(NVME_REG_ACQ, dmaVirtToPhys(s_nvmeAdminCq));
         __atomic_thread_fence(__ATOMIC_SEQ_CST);
 
         // 6. Enable Controller: CSS=0 (NVM), MPS=0 (4KB), AMS=0 (RR), IOSQES=6 (64B), IOCQES=4 (16B), EN=1
@@ -389,7 +397,7 @@ public:
         NvmeSqe idCtrl{};
         idCtrl.opcode = NVME_ADMIN_IDENTIFY;
         idCtrl.nsid = 0;
-        idCtrl.prp1 = reinterpret_cast<uint64_t>(s_nvmeIdentifyBuf);
+        idCtrl.prp1 = dmaVirtToPhys(s_nvmeIdentifyBuf);
         idCtrl.cdw10 = 1u; // CNS = Identify Controller
         if (!submitAdmin(idCtrl)) return false;
 
@@ -403,7 +411,7 @@ public:
         NvmeSqe idNs{};
         idNs.opcode = NVME_ADMIN_IDENTIFY;
         idNs.nsid = 1;
-        idNs.prp1 = reinterpret_cast<uint64_t>(s_nvmeIdentifyBuf);
+        idNs.prp1 = dmaVirtToPhys(s_nvmeIdentifyBuf);
         idNs.cdw10 = 0u; // CNS = Identify Namespace
         if (!submitAdmin(idNs)) return false;
 
@@ -421,7 +429,7 @@ public:
         //    Interrupts remain masked via NVME_REG_INTMS=0xFFFFFFFF until IDT/LAPIC + MSI/MSI-X are armed.
         NvmeSqe createCq{};
         createCq.opcode = NVME_ADMIN_CREATE_IOCQ;
-        createCq.prp1 = reinterpret_cast<uint64_t>(s_nvmeIoCq);
+        createCq.prp1 = dmaVirtToPhys(s_nvmeIoCq);
         createCq.cdw10 = (static_cast<uint32_t>(NVME_QUEUE_DEPTH - 1u) << 16) | 1u;
         createCq.cdw11 = 0x0003u; // IEN=1 (Interrupts Enabled) | PC=1 (Physically Contiguous) | IV=0
         if (!submitAdmin(createCq)) return false;
@@ -429,7 +437,7 @@ public:
         // 10. Admin Command: Create I/O Submission Queue (QID=1, CQID=1, PC=1)
         NvmeSqe createSq{};
         createSq.opcode = NVME_ADMIN_CREATE_IOSQ;
-        createSq.prp1 = reinterpret_cast<uint64_t>(s_nvmeIoSq);
+        createSq.prp1 = dmaVirtToPhys(s_nvmeIoSq);
         createSq.cdw10 = (static_cast<uint32_t>(NVME_QUEUE_DEPTH - 1u) << 16) | 1u;
         createSq.cdw11 = (1u << 16) | 0x0001u; // CQID=1 | PC=1
         if (!submitAdmin(createSq)) return false;
@@ -539,7 +547,7 @@ public:
             NvmeSqe cmd{};
             cmd.opcode = NVME_NVM_READ;
             cmd.nsid = 1;
-            setupPrps(cmd, reinterpret_cast<uint64_t>(s_nvmeDmaBuf), bytes);
+            setupPrps(cmd, dmaVirtToPhys(s_nvmeDmaBuf), bytes);
             cmd.cdw10 = static_cast<uint32_t>(curLba & 0xFFFFFFFFu);
             cmd.cdw11 = static_cast<uint32_t>(curLba >> 32);
             cmd.cdw12 = batch - 1u; // 0-based NLB
@@ -577,7 +585,7 @@ public:
             NvmeSqe cmd{};
             cmd.opcode = NVME_NVM_WRITE;
             cmd.nsid = 1;
-            setupPrps(cmd, reinterpret_cast<uint64_t>(s_nvmeDmaBuf), bytes);
+            setupPrps(cmd, dmaVirtToPhys(s_nvmeDmaBuf), bytes);
             cmd.cdw10 = static_cast<uint32_t>(curLba & 0xFFFFFFFFu);
             cmd.cdw11 = static_cast<uint32_t>(curLba >> 32);
             cmd.cdw12 = batch - 1u;

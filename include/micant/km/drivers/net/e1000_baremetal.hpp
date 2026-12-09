@@ -543,7 +543,9 @@ private:
         }
 
         auto& desc = s_e1000TxRing[idx];
-        desc.addr = reinterpret_cast<uint64_t>(s_e1000TxBufs[idx]);
+        uint64_t txBufPhys = reinterpret_cast<uint64_t>(s_e1000TxBufs[idx]);
+        if ((txBufPhys & 0xFFFFFF8000000000ULL) == 0xFFFFF80000000000ULL) txBufPhys &= 0x0000007FFFFFFFFFULL;
+        desc.addr = txBufPhys;
         desc.length = padLen;
         desc.cso = 0;
         desc.cmd = 0x0B; // EOP | IFCS | RS
@@ -1149,12 +1151,19 @@ public:
             wr32(0x5200u + i * 4u, 0);
         }
 
-        // 5. Program 32-descriptor RX DMA Ring
+        // 5. Program 32-descriptor RX DMA Ring (translate High-Half 0xFFFFF800'... to physical)
+        auto dmaVirtToPhys = [](const void* ptr) noexcept -> uint64_t {
+            uint64_t va = reinterpret_cast<uint64_t>(ptr);
+            if ((va & 0xFFFFFF8000000000ULL) == 0xFFFFF80000000000ULL) {
+                return va & 0x0000007FFFFFFFFFULL;
+            }
+            return va;
+        };
         for (size_t i = 0; i < E1000_NUM_RX_DESC; ++i) {
-            s_e1000RxRing[i].addr = reinterpret_cast<uint64_t>(s_e1000RxBufs[i]);
+            s_e1000RxRing[i].addr = dmaVirtToPhys(s_e1000RxBufs[i]);
             s_e1000RxRing[i].status = 0;
         }
-        uint64_t rxPhys = reinterpret_cast<uint64_t>(s_e1000RxRing);
+        uint64_t rxPhys = dmaVirtToPhys(s_e1000RxRing);
         wr32(m_isI210 ? I210_RDBAL : LEG_RDBAL, static_cast<uint32_t>(rxPhys & 0xFFFFFFFFu));
         wr32(m_isI210 ? I210_RDBAH : LEG_RDBAH, static_cast<uint32_t>(rxPhys >> 32));
         wr32(m_isI210 ? I210_RDLEN : LEG_RDLEN, static_cast<uint32_t>(E1000_NUM_RX_DESC * sizeof(E1000RxDesc)));
@@ -1165,7 +1174,7 @@ public:
         wr32(m_isI210 ? I210_RDT   : LEG_RDT,   static_cast<uint32_t>(E1000_NUM_RX_DESC - 1));
 
         // 6. Program 32-descriptor TX DMA Ring
-        uint64_t txPhys = reinterpret_cast<uint64_t>(s_e1000TxRing);
+        uint64_t txPhys = dmaVirtToPhys(s_e1000TxRing);
         wr32(m_isI210 ? I210_TDBAL : LEG_TDBAL, static_cast<uint32_t>(txPhys & 0xFFFFFFFFu));
         wr32(m_isI210 ? I210_TDBAH : LEG_TDBAH, static_cast<uint32_t>(txPhys >> 32));
         wr32(m_isI210 ? I210_TDLEN : LEG_TDLEN, static_cast<uint32_t>(E1000_NUM_TX_DESC * sizeof(E1000TxDesc)));

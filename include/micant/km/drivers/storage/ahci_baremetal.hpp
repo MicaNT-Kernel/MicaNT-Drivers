@@ -408,9 +408,16 @@ private:
         std::memset(s_ahciRecvFisMem, 0, sizeof(s_ahciRecvFisMem));
         std::memset(&s_ahciCmdTable, 0, sizeof(s_ahciCmdTable));
 
-        // Program Command List and Received FIS Base
-        uint64_t clbPhys = reinterpret_cast<uint64_t>(s_ahciCmdListMem);
-        uint64_t fbPhys  = reinterpret_cast<uint64_t>(s_ahciRecvFisMem);
+        // Program Command List and Received FIS Base (translate High-Half 0xFFFFF800'... to physical)
+        auto dmaVirtToPhys = [](const void* ptr) noexcept -> uint64_t {
+            uint64_t va = reinterpret_cast<uint64_t>(ptr);
+            if ((va & 0xFFFFFF8000000000ULL) == 0xFFFFF80000000000ULL) {
+                return va & 0x0000007FFFFFFFFFULL;
+            }
+            return va;
+        };
+        uint64_t clbPhys = dmaVirtToPhys(s_ahciCmdListMem);
+        uint64_t fbPhys  = dmaVirtToPhys(s_ahciRecvFisMem);
 
         pRegs[PORT_REG_CLB / 4]  = static_cast<uint32_t>(clbPhys & 0xFFFFFFFF);
         pRegs[PORT_REG_CLBU / 4] = static_cast<uint32_t>((clbPhys >> 32) & 0xFFFFFFFF);
@@ -419,7 +426,7 @@ private:
 
         // Setup Command Header 0 pointing to s_ahciCmdTable
         auto* cmdHeaders = reinterpret_cast<AhciCommandHeader*>(s_ahciCmdListMem);
-        uint64_t ctbaPhys = reinterpret_cast<uint64_t>(&s_ahciCmdTable);
+        uint64_t ctbaPhys = dmaVirtToPhys(&s_ahciCmdTable);
         cmdHeaders[0].ctba  = static_cast<uint32_t>(ctbaPhys & 0xFFFFFFFF);
         cmdHeaders[0].ctbau = static_cast<uint32_t>((ctbaPhys >> 32) & 0xFFFFFFFF);
         cmdHeaders[0].prdtl = 1;
@@ -456,6 +463,7 @@ private:
 
         // Setup PRDT 0
         uint64_t bufPhys = reinterpret_cast<uint64_t>(idBuf);
+        if ((bufPhys & 0xFFFFFF8000000000ULL) == 0xFFFFF80000000000ULL) bufPhys &= 0x0000007FFFFFFFFFULL;
         s_ahciCmdTable.prdt[0].dba  = static_cast<uint32_t>(bufPhys & 0xFFFFFFFF);
         s_ahciCmdTable.prdt[0].dbau = static_cast<uint32_t>((bufPhys >> 32) & 0xFFFFFFFF);
         s_ahciCmdTable.prdt[0].dbc  = 512 - 1;
@@ -537,6 +545,7 @@ public:
 
         // DMA into 4KB-aligned identity-mapped bounce buffer, then copy to caller
         uint64_t bufPhys = reinterpret_cast<uint64_t>(s_ahciDmaBuffer);
+        if ((bufPhys & 0xFFFFFF8000000000ULL) == 0xFFFFF80000000000ULL) bufPhys &= 0x0000007FFFFFFFFFULL;
         s_ahciCmdTable.prdt[0].dba  = static_cast<uint32_t>(bufPhys & 0xFFFFFFFF);
         s_ahciCmdTable.prdt[0].dbau = static_cast<uint32_t>((bufPhys >> 32) & 0xFFFFFFFF);
         s_ahciCmdTable.prdt[0].dbc  = (sectorCount * 512) - 1;
@@ -618,6 +627,7 @@ public:
         cmdHeaders[0].prdbc = 0;
 
         uint64_t bufPhys = reinterpret_cast<uint64_t>(s_ahciDmaBuffer);
+        if ((bufPhys & 0xFFFFFF8000000000ULL) == 0xFFFFF80000000000ULL) bufPhys &= 0x0000007FFFFFFFFFULL;
         s_ahciCmdTable.prdt[0].dba  = static_cast<uint32_t>(bufPhys & 0xFFFFFFFF);
         s_ahciCmdTable.prdt[0].dbau = static_cast<uint32_t>((bufPhys >> 32) & 0xFFFFFFFF);
         s_ahciCmdTable.prdt[0].dbc  = (sectorCount * 512) - 1;
