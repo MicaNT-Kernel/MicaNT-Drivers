@@ -43,10 +43,10 @@ inline constexpr uint32_t HMB_PAGE_SHIFT        = 12; // 2^12 = 4096
 inline constexpr uint32_t HMB_SECTOR_SHIFT      = 3;  // Page -> Sectors (<< 3)
 inline constexpr uint32_t HMB_HEADER_SECTORS    = 8;  // Cluster 0 (4 KiB) reserved for HmbHeader
 
-// Default Pagefile Capacity (up to 4,096 x 4 KiB = 16 MiB tracked swap slots)
+// Default Pagefile Capacity (up to 65,536 x 4 KiB = 256 MiB tracked swap slots)
 inline constexpr uint64_t HMB_DEFAULT_BASE_LBA  = 1048576ULL;
-inline constexpr size_t   HMB_MAX_PAGES         = 4096;
-inline constexpr size_t   HMB_BITMAP_WORDS      = HMB_MAX_PAGES / 64; // 64 x 64-bit words (512 B)
+inline constexpr size_t   HMB_MAX_PAGES         = 65536;
+inline constexpr size_t   HMB_BITMAP_WORDS      = HMB_MAX_PAGES / 64; // 1,024 x 64-bit words (8 KiB)
 
 // --- 4-Tier Memory Hierarchy Enumeration ---
 enum class HmbTier : uint32_t {
