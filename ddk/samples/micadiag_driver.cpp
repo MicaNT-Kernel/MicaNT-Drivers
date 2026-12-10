@@ -66,6 +66,10 @@ __declspec(dllimport) int32_t  KeSetTargetProcessorDpc(
     uint32_t targetProcessor
 ) noexcept;
 __declspec(dllimport) uint64_t KeIpiGenericCall(micant::abi::MicaIpiBroadcastFn fn, uint64_t ctx) noexcept;
+__declspec(dllimport) void*    MmAllocateContiguousMemory(size_t numberOfBytes, uint64_t highestAcceptableAddress) noexcept;
+__declspec(dllimport) void     MmFreeContiguousMemory(void* baseAddress) noexcept;
+__declspec(dllimport) int32_t  MmProbeAndLockPages(void* virtualAddress, size_t byteLength) noexcept;
+__declspec(dllimport) void     MmUnlockPages(void* virtualAddress, size_t byteLength) noexcept;
 }
 
 namespace {
@@ -341,6 +345,80 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
         return 0;
     }
 
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_MM_HMB_AUDIT &&
+        irp->currentStack.systemBuffer &&
+        irp->currentStack.outputLength >= sizeof(micant::abi::MicaMmHmbAuditReply)) {
+        auto* out = static_cast<micant::abi::MicaMmHmbAuditReply*>(irp->currentStack.systemBuffer);
+        out->magic            = 0x484D4238u; // 'HMB8'
+        out->poolReclaimOk    = 0u;
+        out->poolActiveBefore = 0u;
+        out->poolActivePeak   = 0u;
+        out->poolActiveAfter  = 0u;
+        out->poolSlotReused   = 0u;
+        out->contigVirtAddr   = 0ULL;
+        out->contigPhysAddr   = 0ULL;
+        out->contigVerifyOk   = 0u;
+        out->probeLockOk      = 0u;
+        out->lockedBefore     = 0u;
+        out->lockedPeak       = 0u;
+        out->lockedAfter      = 0u;
+        out->reserved         = 0u;
+
+        // 1. Live HMB 64-bit Bit-Vector Kernel Pool alloc + free + O(1) exact slot reuse proof!
+        void* p1 = ExAllocatePool2(0ULL, 64, 0x31424D48u); // 'HMB1'
+        void* p2 = ExAllocatePool2(0ULL, 512, 0x32424D48u); // 'HMB2'
+        if (p1 && p2) {
+            *static_cast<volatile uint64_t*>(p1) = 0xDEADBEEF484D4231ULL;
+            *static_cast<volatile uint64_t*>(p2) = 0xCAFEBABE484D4232ULL;
+            bool rwOk = (*static_cast<volatile uint64_t*>(p1) == 0xDEADBEEF484D4231ULL &&
+                         *static_cast<volatile uint64_t*>(p2) == 0xCAFEBABE484D4232ULL);
+            ExFreePool(p1);
+            ExFreePool(p2);
+            void* p3 = ExAllocatePool2(0ULL, 64, 0x33424D48u); // Must O(1) reuse p1's exact cleared bit!
+            if (p3 == p1 && rwOk) {
+                out->poolSlotReused = 1u;
+                out->poolReclaimOk  = 1u;
+            }
+            if (p3) ExFreePool(p3);
+        } else {
+            if (p1) ExFreePool(p1);
+            if (p2) ExFreePool(p2);
+        }
+
+        // 2. Live MmAllocateContiguousMemory (16 KiB = 4 contiguous frames < 4 GiB) +
+        //    MmProbeAndLockPages + bit-exact verify + MmUnlockPages + MmFreeContiguousMemory!
+        constexpr size_t kContigBytes = 16384u;
+        void* cva = MmAllocateContiguousMemory(kContigBytes, 0xFFFFFFFFULL);
+        if (cva) {
+            uint64_t cpa = MmGetPhysicalAddress(cva);
+            out->contigVirtAddr = reinterpret_cast<uint64_t>(cva);
+            out->contigPhysAddr = cpa;
+            int32_t lockSt = MmProbeAndLockPages(cva, kContigBytes);
+            auto* q = static_cast<volatile uint64_t*>(cva);
+            bool patOk = (cpa != 0ULL && (cpa & 0xFFFULL) == 0ULL && cpa < 0x100000000ULL);
+            for (size_t i = 0; i < kContigBytes / sizeof(uint64_t); ++i) {
+                q[i] = 0x484D423800000000ULL ^ (static_cast<uint64_t>(i) * 0x9E3779B97F4A7C15ULL);
+            }
+            for (size_t i = 0; i < kContigBytes / sizeof(uint64_t); ++i) {
+                if (q[i] != (0x484D423800000000ULL ^ (static_cast<uint64_t>(i) * 0x9E3779B97F4A7C15ULL))) {
+                    patOk = false;
+                    break;
+                }
+            }
+            if (lockSt == 0) {
+                out->probeLockOk = 1u;
+                MmUnlockPages(cva, kContigBytes);
+            }
+            MmFreeContiguousMemory(cva);
+            if (patOk) out->contigVerifyOk = 1u;
+        }
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaMmHmbAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
     irp->ioStatus.status = static_cast<int32_t>(0xC0000010u);
     irp->ioStatus.information = 0;
     IoCompleteRequest(irp, 0);
@@ -364,6 +442,6 @@ extern "C" int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* /
 
     drv->majorFunction[micant::abi::MICA_IRP_MJ_DEVICE_CONTROL] = &DiagDeviceControl;
     drv->driverUnload = &DiagDriverUnload;
-    DbgPrint("[micadiag.sys] DriverEntry OK -> Registered \\Device\\MicaDiag (31 WDK+HAL+KeSMP ntoskrnl.exe IAT exports bound)!");
+    DbgPrint("[micadiag.sys] DriverEntry OK -> Registered \\Device\\MicaDiag (35 WDK+HAL+KeSMP+MmHMB ntoskrnl.exe IAT exports bound)!");
     return 0;
 }

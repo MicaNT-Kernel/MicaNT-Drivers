@@ -30,6 +30,10 @@ namespace micant::km::mm_baremetal {
 inline constexpr size_t PAGE_SIZE_4KB     = 4096;
 inline constexpr size_t PAGE_SHIFT_4KB    = 12;
 inline constexpr size_t PAGE_MASK_4KB     = PAGE_SIZE_4KB - 1;
+inline constexpr size_t PAGE_SIZE_2MB     = 2ULL * 1024ULL * 1024ULL;
+inline constexpr size_t PAGE_SHIFT_2MB    = 21;
+inline constexpr size_t PAGE_MASK_2MB     = PAGE_SIZE_2MB - 1;
+inline constexpr size_t PAGES_PER_2MB     = PAGE_SIZE_2MB / PAGE_SIZE_4KB; // 512
 
 // Virtual Memory Allocation Types (MEM_*)
 inline constexpr uint32_t MEM_COMMIT      = 0x00001000;
@@ -37,6 +41,7 @@ inline constexpr uint32_t MEM_RESERVE     = 0x00002000;
 inline constexpr uint32_t MEM_DECOMMIT    = 0x00004000;
 inline constexpr uint32_t MEM_RELEASE     = 0x00008000;
 inline constexpr uint32_t MEM_RESET       = 0x00080000;
+inline constexpr uint32_t MEM_LARGE_PAGES = 0x20000000;
 
 // Memory Protection Flags (PAGE_*)
 inline constexpr uint32_t PAGE_NOACCESS          = 0x01;
@@ -64,6 +69,7 @@ inline constexpr uint64_t PTE_COW            = 1ULL << 10; // OS-available bit: 
 inline constexpr uint64_t PTE_TRANSITION     = 1ULL << 11; // Software transition bit for HMB 2.0 swap
 inline constexpr uint64_t PTE_GUARD          = 1ULL << 52; // OS-available high bit: One-shot PAGE_GUARD (P=0, backing PFN or DEMAND_ZERO preserved)
 inline constexpr uint64_t PTE_DEMAND_ZERO    = 1ULL << 53; // OS-available high bit: Lazy MEM_COMMIT demand-zero page (P=0, 0 PFNs allocated until first touch)
+inline constexpr uint64_t PTE_PINNED         = 1ULL << 54; // OS-available high bit: VirtualLock / MmProbeAndLockPages pinned page (immune to HMB WS trim)
 inline constexpr uint64_t PTE_NO_EXECUTE  = 1ULL << 63;
 inline constexpr uint64_t PTE_PHYS_MASK   = 0x000FFFFFFFFFF000ULL;
 inline constexpr uint64_t PTE_SLOT_MASK   = 0x00000000FFFFF000ULL;
@@ -86,8 +92,11 @@ inline constexpr size_t   PFN_BITMAP_WORDS   = PFN_POOL_PAGES / 64; // 1,024 x 6
 class BareMetalPfnAllocator {
 private:
     uint64_t m_bitmap[PFN_BITMAP_WORDS]{0};
+    uint8_t  m_pfnLockCount[PFN_POOL_PAGES]{0}; // Per-PFN VirtualLock / MmProbeAndLockPages refcount
     size_t   m_allocatedPages{0};
     size_t   m_reservedUefiPages{0};
+    size_t   m_lockedPages{0};
+    size_t   m_largePages2Mb{0};
     uint64_t m_lastSearchWord{0};
     volatile uint32_t m_lock{0};
 
@@ -124,8 +133,11 @@ public:
         for (size_t i = 0; i < PFN_BITMAP_WORDS; ++i) {
             m_bitmap[i] = 0;
         }
+        std::memset(m_pfnLockCount, 0, sizeof(m_pfnLockCount));
         m_allocatedPages = 0;
         m_reservedUefiPages = 0;
+        m_lockedPages = 0;
+        m_largePages2Mb = 0;
         m_lastSearchWord = 0;
         unlockIrqRestore(flags);
     }
@@ -175,15 +187,18 @@ public:
             unlockIrqRestore(flags);
             return PFN_POOL_PAGES;
         }
+        std::memset(m_pfnLockCount, 0, sizeof(m_pfnLockCount));
         m_reservedUefiPages = PFN_POOL_PAGES - freeFound;
         m_allocatedPages = 0;
+        m_lockedPages = 0;
+        m_largePages2Mb = 0;
         m_lastSearchWord = 0;
         unlockIrqRestore(flags);
         return freeFound;
     }
 
     /**
-     * @brief Allocate a single 4KB physical page from the pool and zero it (SMP IRQ-safe).
+     * @brief Allocate a single 4KB physical page using HMB 2.0 O(1) 64-bit bit-vector tzcnt scan (SMP IRQ-safe).
      * @return Physical address of the allocated page, or 0 if out of memory.
      */
     uint64_t allocatePage() noexcept {
@@ -193,17 +208,20 @@ public:
             size_t wordIdx = (m_lastSearchWord + w) % PFN_BITMAP_WORDS;
             uint64_t val = m_bitmap[wordIdx];
             if (val != 0xFFFFFFFFFFFFFFFFULL) {
-                for (int b = 0; b < 64; ++b) {
-                    if (!(val & (1ULL << b))) {
-                        m_bitmap[wordIdx] |= (1ULL << b);
-                        m_allocatedPages++;
-                        m_lastSearchWord = wordIdx;
-                        uint64_t pageIdx = (wordIdx * 64) + b;
-                        physAddr = PFN_POOL_PHYS_BASE + (pageIdx * PAGE_SIZE_4KB);
-                        break;
-                    }
-                }
-                if (physAddr != 0) break;
+                uint64_t inverted = ~val;
+#if defined(__GNUC__) || defined(__clang__)
+                int b = __builtin_ctzll(inverted);
+#else
+                int b = 0;
+                while ((inverted & (1ULL << b)) == 0 && b < 64) ++b;
+#endif
+                m_bitmap[wordIdx] |= (1ULL << b);
+                m_allocatedPages++;
+                m_lastSearchWord = wordIdx;
+                uint64_t pageIdx = (static_cast<uint64_t>(wordIdx) << 6) + static_cast<uint64_t>(b);
+                m_pfnLockCount[pageIdx] = 0;
+                physAddr = PFN_POOL_PHYS_BASE + (pageIdx << PAGE_SHIFT_4KB);
+                break;
             }
         }
         unlockIrqRestore(flags);
@@ -218,18 +236,22 @@ public:
     }
 
     /**
-     * @brief Free an allocated 4KB physical page (SMP IRQ-safe).
+     * @brief Free an allocated 4KB physical page (SMP IRQ-safe; also releases any residual PFN lock count).
      */
     void freePage(uint64_t physAddr) noexcept {
         if (physAddr < PFN_POOL_PHYS_BASE) return;
         uint64_t offset = physAddr - PFN_POOL_PHYS_BASE;
-        uint64_t pageIdx = offset / PAGE_SIZE_4KB;
+        uint64_t pageIdx = offset >> PAGE_SHIFT_4KB;
         if (pageIdx >= PFN_POOL_PAGES) return;
 
-        size_t wordIdx = pageIdx / 64;
-        int bitIdx = static_cast<int>(pageIdx % 64);
+        size_t wordIdx = static_cast<size_t>(pageIdx >> 6);
+        int bitIdx = static_cast<int>(pageIdx & 63u);
 
         uint64_t flags = lockIrqSave();
+        if (m_pfnLockCount[pageIdx] > 0) {
+            m_pfnLockCount[pageIdx] = 0;
+            if (m_lockedPages > 0) m_lockedPages--;
+        }
         if (m_bitmap[wordIdx] & (1ULL << bitIdx)) {
             m_bitmap[wordIdx] &= ~(1ULL << bitIdx);
             if (m_allocatedPages > 0) m_allocatedPages--;
@@ -238,10 +260,103 @@ public:
     }
 
     /**
-     * @brief Allocate `pageCount` physically contiguous 4 KiB pages (< 4 GiB) for HAL DMA Common Buffers.
+     * @brief Pin a physical 4 KiB PFN frame (VirtualLock / MmProbeAndLockPages).
+     */
+    bool lockPage(uint64_t physAddr) noexcept {
+        if (physAddr < PFN_POOL_PHYS_BASE) return false;
+        uint64_t pageIdx = (physAddr - PFN_POOL_PHYS_BASE) >> PAGE_SHIFT_4KB;
+        if (pageIdx >= PFN_POOL_PAGES) return false;
+        uint64_t flags = lockIrqSave();
+        if (m_pfnLockCount[pageIdx] < 255u) {
+            if (m_pfnLockCount[pageIdx] == 0u) m_lockedPages++;
+            m_pfnLockCount[pageIdx]++;
+        }
+        unlockIrqRestore(flags);
+        return true;
+    }
+
+    /**
+     * @brief Unpin a physical 4 KiB PFN frame (VirtualUnlock / MmUnlockPages).
+     */
+    bool unlockPage(uint64_t physAddr) noexcept {
+        if (physAddr < PFN_POOL_PHYS_BASE) return false;
+        uint64_t pageIdx = (physAddr - PFN_POOL_PHYS_BASE) >> PAGE_SHIFT_4KB;
+        if (pageIdx >= PFN_POOL_PAGES) return false;
+        uint64_t flags = lockIrqSave();
+        if (m_pfnLockCount[pageIdx] > 0u) {
+            m_pfnLockCount[pageIdx]--;
+            if (m_pfnLockCount[pageIdx] == 0u && m_lockedPages > 0) m_lockedPages--;
+        }
+        unlockIrqRestore(flags);
+        return true;
+    }
+
+    [[nodiscard]] bool isPageLocked(uint64_t physAddr) const noexcept {
+        if (physAddr < PFN_POOL_PHYS_BASE) return false;
+        uint64_t pageIdx = (physAddr - PFN_POOL_PHYS_BASE) >> PAGE_SHIFT_4KB;
+        if (pageIdx >= PFN_POOL_PAGES) return false;
+        return m_pfnLockCount[pageIdx] > 0u;
+    }
+
+    /**
+     * @brief HMB 2.0 O(1) 2 MiB-Aligned Large Page Allocator (8 consecutive 64-bit bitmap words = 512 frames).
+     */
+    uint64_t allocateLargePage2Mb() noexcept {
+        static_assert((PFN_POOL_PHYS_BASE & PAGE_MASK_2MB) == 0ULL, "PFN_POOL_PHYS_BASE must be 2 MiB aligned");
+        uint64_t flags = lockIrqSave();
+        uint64_t physAddr = 0;
+        for (size_t w = 0; w + 8 <= PFN_BITMAP_WORDS; w += 8) {
+            uint64_t combined = m_bitmap[w]     | m_bitmap[w + 1] | m_bitmap[w + 2] | m_bitmap[w + 3] |
+                                m_bitmap[w + 4] | m_bitmap[w + 5] | m_bitmap[w + 6] | m_bitmap[w + 7];
+            if (combined == 0ULL) {
+                for (size_t k = 0; k < 8; ++k) m_bitmap[w + k] = 0xFFFFFFFFFFFFFFFFULL;
+                m_allocatedPages += PAGES_PER_2MB;
+                m_largePages2Mb++;
+                uint64_t baseIdx = static_cast<uint64_t>(w) << 6;
+                std::memset(m_pfnLockCount + baseIdx, 0, PAGES_PER_2MB);
+                physAddr = PFN_POOL_PHYS_BASE + (baseIdx << PAGE_SHIFT_4KB);
+                break;
+            }
+        }
+        unlockIrqRestore(flags);
+        if (physAddr != 0) {
+            auto* p = reinterpret_cast<uint64_t*>(physAddr);
+            for (size_t k = 0; k < PAGE_SIZE_2MB / sizeof(uint64_t); ++k) {
+                p[k] = 0ULL;
+            }
+        }
+        return physAddr;
+    }
+
+    /**
+     * @brief Reclaim a 2 MiB-aligned hardware Large Page (512 contiguous 4 KiB frames).
+     */
+    void freeLargePage2Mb(uint64_t physAddr) noexcept {
+        if (physAddr < PFN_POOL_PHYS_BASE || (physAddr & PAGE_MASK_2MB) != 0ULL) return;
+        uint64_t pageIdx = (physAddr - PFN_POOL_PHYS_BASE) >> PAGE_SHIFT_4KB;
+        if (pageIdx + PAGES_PER_2MB > PFN_POOL_PAGES) return;
+        size_t w = static_cast<size_t>(pageIdx >> 6);
+        uint64_t flags = lockIrqSave();
+        bool wasAllocated = (m_bitmap[w] == 0xFFFFFFFFFFFFFFFFULL);
+        for (size_t k = 0; k < 8; ++k) m_bitmap[w + k] = 0ULL;
+        for (size_t i = 0; i < PAGES_PER_2MB; ++i) {
+            if (m_pfnLockCount[pageIdx + i] > 0u) {
+                m_pfnLockCount[pageIdx + i] = 0u;
+                if (m_lockedPages > 0) m_lockedPages--;
+            }
+        }
+        if (wasAllocated) {
+            if (m_allocatedPages >= PAGES_PER_2MB) m_allocatedPages -= PAGES_PER_2MB;
+            if (m_largePages2Mb > 0) m_largePages2Mb--;
+        }
+        unlockIrqRestore(flags);
+    }
+
+    /**
+     * @brief Allocate `pageCount` physically contiguous 4 KiB pages (< 4 GiB) for HAL DMA Common Buffers / MmAllocateContiguousMemory.
      */
     uint64_t allocateContiguousPages(size_t pageCount) noexcept {
-        if (pageCount == 0 || pageCount > 256) return 0;
+        if (pageCount == 0 || pageCount > 512) return 0;
         uint64_t flags = lockIrqSave();
         size_t runStart = 0;
         size_t runLen = 0;
@@ -290,6 +405,8 @@ public:
 
     [[nodiscard]] size_t getAllocatedPages() const noexcept { return m_allocatedPages; }
     [[nodiscard]] size_t getReservedUefiPages() const noexcept { return m_reservedUefiPages; }
+    [[nodiscard]] size_t getLockedPages() const noexcept { return m_lockedPages; }
+    [[nodiscard]] size_t getLargePages2Mb() const noexcept { return m_largePages2Mb; }
     [[nodiscard]] size_t getTotalPages() const noexcept { return PFN_POOL_PAGES - m_reservedUefiPages; }
     [[nodiscard]] size_t getFreePages() const noexcept {
         size_t avail = getTotalPages();
@@ -464,15 +581,137 @@ public:
         if (entry == 0) return false;
 
         uint64_t physAddr = entry & PTE_PHYS_MASK;
+        bool isTransition = ((entry & PTE_PRESENT) == 0 && (entry & PTE_TRANSITION) != 0);
         bool hasBackingPfn = ((entry & PTE_PRESENT) != 0 || ((entry & PTE_GUARD) != 0 && (entry & PTE_DEMAND_ZERO) == 0));
         pt[ptIdx] = 0;
 
-        if (freePhysical && hasBackingPfn && !(entry & PTE_SHARED_SECTION) && physAddr >= PFN_POOL_PHYS_BASE) {
+        if (isTransition) {
+            uint32_t slotId = static_cast<uint32_t>((entry & PTE_SLOT_MASK) >> PTE_SLOT_SHIFT);
+            hmb_pagefile::HmbPagefileManager::get().freeSlot(slotId);
+        } else if (freePhysical && hasBackingPfn && !(entry & PTE_SHARED_SECTION) && physAddr >= PFN_POOL_PHYS_BASE) {
             BareMetalPfnAllocator::get().freePage(physAddr);
         }
 
 #if defined(__x86_64__) && (!defined(__STDC_HOSTED__) || __STDC_HOSTED__ == 0)
         __asm__ __volatile__("invlpg (%0)" : : "r"(va) : "memory");
+#endif
+        return true;
+    }
+
+    /**
+     * @brief Map a genuine hardware x86-64 2 MiB Large Page (PDE.PS = bit 7) into cr3Phys.
+     */
+    static bool mapLargePage2Mb(uint64_t cr3Phys, uint64_t va2Mb, uint64_t phys2Mb, uint64_t flags) noexcept {
+        if (cr3Phys == 0 || (va2Mb & PAGE_MASK_2MB) != 0 || (phys2Mb & PAGE_MASK_2MB) != 0) return false;
+
+        uint64_t savedCr0 = 0;
+#if defined(__x86_64__) && (!defined(__STDC_HOSTED__) || __STDC_HOSTED__ == 0)
+        __asm__ __volatile__("mov %%cr0, %0" : "=r"(savedCr0));
+        if (savedCr0 & (1ULL << 16)) {
+            uint64_t wpOff = savedCr0 & ~(1ULL << 16);
+            __asm__ __volatile__("mov %0, %%cr0" : : "r"(wpOff) : "memory");
+        }
+#endif
+        struct Cr0WpRestore {
+            uint64_t orig;
+            ~Cr0WpRestore() noexcept {
+#if defined(__x86_64__) && (!defined(__STDC_HOSTED__) || __STDC_HOSTED__ == 0)
+                if (orig & (1ULL << 16)) {
+                    __asm__ __volatile__("mov %0, %%cr0" : : "r"(orig) : "memory");
+                }
+#else
+                (void)orig;
+#endif
+            }
+        } wpRestore{savedCr0};
+
+        uint64_t pml4Idx = (va2Mb >> 39) & 0x1FF;
+        uint64_t pdptIdx = (va2Mb >> 30) & 0x1FF;
+        uint64_t pdIdx   = (va2Mb >> 21) & 0x1FF;
+
+        auto* pml4 = reinterpret_cast<uint64_t*>(cr3Phys & PTE_PHYS_MASK);
+        if (!(pml4[pml4Idx] & PTE_PRESENT)) {
+            uint64_t newPdpt = BareMetalPfnAllocator::get().allocatePage();
+            if (!newPdpt) return false;
+            pml4[pml4Idx] = newPdpt | PTE_PRESENT | PTE_WRITABLE | PTE_USER;
+        } else {
+            pml4[pml4Idx] |= (PTE_WRITABLE | PTE_USER);
+        }
+
+        auto* pdpt = reinterpret_cast<uint64_t*>(pml4[pml4Idx] & PTE_PHYS_MASK);
+        if (!(pdpt[pdptIdx] & PTE_PRESENT)) {
+            uint64_t newPd = BareMetalPfnAllocator::get().allocatePage();
+            if (!newPd) return false;
+            pdpt[pdptIdx] = newPd | PTE_PRESENT | PTE_WRITABLE | PTE_USER;
+        } else if (pdpt[pdptIdx] & PTE_LARGE_PAGE) {
+            return false;
+        } else {
+            pdpt[pdptIdx] |= (PTE_WRITABLE | PTE_USER);
+        }
+
+        auto* pd = reinterpret_cast<uint64_t*>(pdpt[pdptIdx] & PTE_PHYS_MASK);
+        if (pd[pdIdx] & PTE_PRESENT) return false; // Slot already occupied
+
+        pd[pdIdx] = (phys2Mb & 0x000FFFFFFFE00000ULL) | (flags & ~PTE_PHYS_MASK) | PTE_LARGE_PAGE | PTE_PRESENT;
+
+#if defined(__x86_64__) && (!defined(__STDC_HOSTED__) || __STDC_HOSTED__ == 0)
+        __asm__ __volatile__("invlpg (%0)" : : "r"(va2Mb) : "memory");
+        uint64_t currentCr3 = 0;
+        __asm__ __volatile__("mov %%cr3, %0" : "=r"(currentCr3));
+        if ((currentCr3 & PTE_PHYS_MASK) == cr3Phys) {
+            __asm__ __volatile__("mov %0, %%cr3" : : "r"(currentCr3) : "memory");
+        }
+#endif
+        return true;
+    }
+
+    /**
+     * @brief Unmap a hardware 2 MiB Large Page (PDE.PS == 1) and optionally reclaim all 512 frames.
+     */
+    static bool unmapLargePage2Mb(uint64_t cr3Phys, uint64_t va2Mb, bool freePhysical = true) noexcept {
+        if (cr3Phys == 0 || (va2Mb & PAGE_MASK_2MB) != 0) return false;
+
+        uint64_t savedCr0 = 0;
+#if defined(__x86_64__) && (!defined(__STDC_HOSTED__) || __STDC_HOSTED__ == 0)
+        __asm__ __volatile__("mov %%cr0, %0" : "=r"(savedCr0));
+        if (savedCr0 & (1ULL << 16)) {
+            uint64_t wpOff = savedCr0 & ~(1ULL << 16);
+            __asm__ __volatile__("mov %0, %%cr0" : : "r"(wpOff) : "memory");
+        }
+#endif
+        struct Cr0WpRestore {
+            uint64_t orig;
+            ~Cr0WpRestore() noexcept {
+#if defined(__x86_64__) && (!defined(__STDC_HOSTED__) || __STDC_HOSTED__ == 0)
+                if (orig & (1ULL << 16)) {
+                    __asm__ __volatile__("mov %0, %%cr0" : : "r"(orig) : "memory");
+                }
+#else
+                (void)orig;
+#endif
+            }
+        } wpRestore{savedCr0};
+
+        uint64_t pml4Idx = (va2Mb >> 39) & 0x1FF;
+        uint64_t pdptIdx = (va2Mb >> 30) & 0x1FF;
+        uint64_t pdIdx   = (va2Mb >> 21) & 0x1FF;
+
+        auto* pml4 = reinterpret_cast<uint64_t*>(cr3Phys & PTE_PHYS_MASK);
+        if (!(pml4[pml4Idx] & PTE_PRESENT)) return false;
+        auto* pdpt = reinterpret_cast<uint64_t*>(pml4[pml4Idx] & PTE_PHYS_MASK);
+        if (!(pdpt[pdptIdx] & PTE_PRESENT) || (pdpt[pdptIdx] & PTE_LARGE_PAGE)) return false;
+        auto* pd = reinterpret_cast<uint64_t*>(pdpt[pdptIdx] & PTE_PHYS_MASK);
+        uint64_t entry = pd[pdIdx];
+        if (!(entry & PTE_PRESENT) || !(entry & PTE_LARGE_PAGE)) return false;
+
+        uint64_t phys2Mb = entry & 0x000FFFFFFFE00000ULL;
+        pd[pdIdx] = 0ULL;
+        if (freePhysical && phys2Mb >= PFN_POOL_PHYS_BASE) {
+            BareMetalPfnAllocator::get().freeLargePage2Mb(phys2Mb);
+        }
+
+#if defined(__x86_64__) && (!defined(__STDC_HOSTED__) || __STDC_HOSTED__ == 0)
+        __asm__ __volatile__("invlpg (%0)" : : "r"(va2Mb) : "memory");
 #endif
         return true;
     }
@@ -598,7 +837,8 @@ public:
     }
 
     /**
-     * @brief Encode an HMB 2.0 Transition PTE (P=0, Transition=1, SlotId embedded).
+     * @brief Encode an HMB 2.0 Transition PTE (P=0, PTE_TRANSITION=1, SlotId embedded),
+     *        preserving exact per-page protection bits (WRITABLE, USER, NO_EXECUTE, COW).
      */
     static bool setTransitionPte(uint64_t cr3Phys, uint64_t va, uint32_t slotId) noexcept {
         if (cr3Phys == 0) return false;
@@ -607,17 +847,43 @@ public:
         uint64_t pdIdx   = (va >> 21) & 0x1FF;
         uint64_t ptIdx   = (va >> 12) & 0x1FF;
 
-        auto* pml4 = reinterpret_cast<uint64_t*>(cr3Phys);
+        uint64_t savedCr0 = 0;
+#if defined(__x86_64__) && (!defined(__STDC_HOSTED__) || __STDC_HOSTED__ == 0)
+        __asm__ __volatile__("mov %%cr0, %0" : "=r"(savedCr0));
+        if (savedCr0 & (1ULL << 16)) {
+            uint64_t wpOff = savedCr0 & ~(1ULL << 16);
+            __asm__ __volatile__("mov %0, %%cr0" : : "r"(wpOff) : "memory");
+        }
+#endif
+        struct Cr0WpRestore {
+            uint64_t orig;
+            ~Cr0WpRestore() noexcept {
+#if defined(__x86_64__) && (!defined(__STDC_HOSTED__) || __STDC_HOSTED__ == 0)
+                if (orig & (1ULL << 16)) {
+                    __asm__ __volatile__("mov %0, %%cr0" : : "r"(orig) : "memory");
+                }
+#else
+                (void)orig;
+#endif
+            }
+        } wpRestore{savedCr0};
+
+        auto* pml4 = reinterpret_cast<uint64_t*>(cr3Phys & PTE_PHYS_MASK);
         if (!(pml4[pml4Idx] & PTE_PRESENT)) return false;
 
         auto* pdpt = reinterpret_cast<uint64_t*>(pml4[pml4Idx] & PTE_PHYS_MASK);
-        if (!(pdpt[pdptIdx] & PTE_PRESENT)) return false;
+        if (!(pdpt[pdptIdx] & PTE_PRESENT) || (pdpt[pdptIdx] & PTE_LARGE_PAGE)) return false;
 
         auto* pd = reinterpret_cast<uint64_t*>(pdpt[pdptIdx] & PTE_PHYS_MASK);
-        if (!(pd[pdIdx] & PTE_PRESENT)) return false;
+        if (!(pd[pdIdx] & PTE_PRESENT) || (pd[pdIdx] & PTE_LARGE_PAGE)) return false;
 
         auto* pt = reinterpret_cast<uint64_t*>(pd[pdIdx] & PTE_PHYS_MASK);
-        pt[ptIdx] = (static_cast<uint64_t>(slotId) << PTE_SLOT_SHIFT) | PTE_TRANSITION | PTE_USER;
+        uint64_t cur = pt[ptIdx];
+        uint64_t preservedProt = cur & (PTE_WRITABLE | PTE_USER | PTE_NO_EXECUTE | PTE_COW);
+        if (preservedProt == 0) preservedProt = PTE_USER | PTE_WRITABLE | PTE_NO_EXECUTE;
+        pt[ptIdx] = ((static_cast<uint64_t>(slotId) << PTE_SLOT_SHIFT) & PTE_SLOT_MASK)
+                  | PTE_TRANSITION
+                  | preservedProt;
 
 #if defined(__x86_64__) && (!defined(__STDC_HOSTED__) || __STDC_HOSTED__ == 0)
         __asm__ __volatile__("invlpg (%0)" : : "r"(va) : "memory");
@@ -662,18 +928,33 @@ public:
                 uint64_t pdPhys = pdpt[i] & PTE_PHYS_MASK;
                 auto* pd = reinterpret_cast<uint64_t*>(pdPhys);
                 for (size_t j = 0; j < 512; ++j) {
-                    if (!(pd[j] & PTE_PRESENT) || (pd[j] & PTE_LARGE_PAGE)) continue;
+                    if (!(pd[j] & PTE_PRESENT)) continue;
+                    if (pd[j] & PTE_LARGE_PAGE) {
+                        uint64_t largePhys = pd[j] & 0x000FFFFFFFE00000ULL;
+                        pd[j] = 0;
+                        if (largePhys >= PFN_POOL_PHYS_BASE) {
+                            pfn.freeLargePage2Mb(largePhys);
+                            reclaimed += PAGES_PER_2MB;
+                        }
+                        continue;
+                    }
                     uint64_t ptPhys = pd[j] & PTE_PHYS_MASK;
                     auto* pt = reinterpret_cast<uint64_t*>(ptPhys);
                     for (size_t k = 0; k < 512; ++k) {
                         uint64_t entry = pt[k];
                         if (entry != 0) {
-                            uint64_t leafPhys = entry & PTE_PHYS_MASK;
-                            bool hasBackingPfn = ((entry & PTE_PRESENT) != 0 || ((entry & PTE_GUARD) != 0 && (entry & PTE_DEMAND_ZERO) == 0));
                             pt[k] = 0;
-                            if (hasBackingPfn && !(entry & PTE_SHARED_SECTION) && leafPhys >= PFN_POOL_PHYS_BASE) {
-                                pfn.freePage(leafPhys);
-                                reclaimed++;
+                            if ((entry & PTE_PRESENT) == 0 && (entry & PTE_TRANSITION) != 0) {
+                                // Zero-Leak HMB Teardown: reclaim swapped-out HMB slot & Z-Swap frame!
+                                uint32_t slotId = static_cast<uint32_t>((entry & PTE_SLOT_MASK) >> PTE_SLOT_SHIFT);
+                                hmb_pagefile::HmbPagefileManager::get().freeSlot(slotId);
+                            } else {
+                                uint64_t leafPhys = entry & PTE_PHYS_MASK;
+                                bool hasBackingPfn = ((entry & PTE_PRESENT) != 0 || ((entry & PTE_GUARD) != 0 && (entry & PTE_DEMAND_ZERO) == 0));
+                                if (hasBackingPfn && !(entry & PTE_SHARED_SECTION) && leafPhys >= PFN_POOL_PHYS_BASE) {
+                                    pfn.freePage(leafPhys);
+                                    reclaimed++;
+                                }
                             }
                         }
                     }
@@ -1032,12 +1313,17 @@ public:
             if (curEntry == 0) continue;
 
             uint64_t phys = curEntry & PTE_PHYS_MASK;
-            uint64_t preserved = curEntry & PTE_SHARED_SECTION;
+            uint64_t preserved = curEntry & (PTE_SHARED_SECTION | PTE_PINNED);
             bool isDemandZero = ((curEntry & PTE_DEMAND_ZERO) != 0 && (curEntry & PTE_PRESENT) == 0);
+            bool isTransition = ((curEntry & PTE_TRANSITION) != 0 && (curEntry & PTE_PRESENT) == 0);
             if (isDemandZero) {
                 // Keep lazy demand-zero page uncommitted while updating its target protection & guard bits
-                uint64_t newEntry = (leafFlags & ~PTE_PRESENT) | PTE_DEMAND_ZERO | preserved;
+                uint64_t newEntry = (leafFlags & ~PTE_PRESENT) | PTE_DEMAND_ZERO | (preserved & PTE_SHARED_SECTION);
                 pt[ptIdx] = newEntry;
+            } else if (isTransition) {
+                // Keep HMB 2.0 Transition slot intact while updating preserved per-page protection bits
+                uint64_t protMask = leafFlags & (PTE_WRITABLE | PTE_USER | PTE_NO_EXECUTE | PTE_COW);
+                pt[ptIdx] = (curEntry & PTE_SLOT_MASK) | PTE_TRANSITION | protMask;
             } else if ((curEntry & PTE_PRESENT) != 0 || (curEntry & PTE_GUARD) != 0) {
                 // Apply leafFlags cleanly: if PTE_GUARD requested, leafFlags has PTE_PRESENT=0 & PTE_GUARD=1
                 uint64_t effectiveFlags = (leafFlags & PTE_GUARD) ? (leafFlags & ~PTE_PRESENT) : (leafFlags | PTE_PRESENT);
@@ -1096,7 +1382,8 @@ public:
         if (pte == 0) return 0; // Uncommitted MEM_RESERVE page
         bool isGuard      = (pte & PTE_GUARD) != 0;
         bool isDemandZero = (pte & PTE_DEMAND_ZERO) != 0;
-        if ((pte & PTE_PRESENT) == 0 && !isGuard && !isDemandZero) return PAGE_NOACCESS;
+        bool isTransition = (pte & PTE_TRANSITION) != 0;
+        if ((pte & PTE_PRESENT) == 0 && !isGuard && !isDemandZero && !isTransition) return PAGE_NOACCESS;
         if ((pte & PTE_USER) == 0) return PAGE_NOACCESS;
         bool isCow    = (pte & PTE_COW) != 0;
         bool writable = (pte & PTE_WRITABLE) != 0;
@@ -1112,6 +1399,90 @@ public:
         }
         return isGuard ? (baseProt | PAGE_GUARD) : baseProt;
     }
+
+    /**
+     * @brief Pin or unpin committed pages in cr3Phys (VirtualLock / VirtualUnlock / MmProbeAndLockPages).
+     *        If a target page is currently swapped out in HMB (PTE_TRANSITION), faults it back in first!
+     */
+    static uint32_t lockPageRange(uint64_t cr3Phys, uint64_t vaStart, size_t sizeBytes, bool doLock) noexcept {
+        if (cr3Phys == 0 || sizeBytes == 0) return 0;
+        uint64_t alignedStart = vaStart & ~PAGE_MASK_4KB;
+        uint64_t alignedEnd   = (vaStart + sizeBytes + PAGE_MASK_4KB) & ~PAGE_MASK_4KB;
+        uint32_t affected = 0;
+
+        uint64_t savedCr0 = 0;
+#if defined(__x86_64__) && (!defined(__STDC_HOSTED__) || __STDC_HOSTED__ == 0)
+        __asm__ __volatile__("mov %%cr0, %0" : "=r"(savedCr0));
+        if (savedCr0 & (1ULL << 16)) {
+            uint64_t wpOff = savedCr0 & ~(1ULL << 16);
+            __asm__ __volatile__("mov %0, %%cr0" : : "r"(wpOff) : "memory");
+        }
+#endif
+        struct Cr0WpRestore {
+            uint64_t orig;
+            ~Cr0WpRestore() noexcept {
+#if defined(__x86_64__) && (!defined(__STDC_HOSTED__) || __STDC_HOSTED__ == 0)
+                if (orig & (1ULL << 16)) {
+                    __asm__ __volatile__("mov %0, %%cr0" : : "r"(orig) : "memory");
+                }
+#else
+                (void)orig;
+#endif
+            }
+        } wpRestore{savedCr0};
+
+        auto& pfn = BareMetalPfnAllocator::get();
+        auto* pml4 = reinterpret_cast<uint64_t*>(cr3Phys & PTE_PHYS_MASK);
+        for (uint64_t va = alignedStart; va < alignedEnd; va += PAGE_SIZE_4KB) {
+            uint64_t pml4Idx = (va >> 39) & 0x1FF;
+            uint64_t pdptIdx = (va >> 30) & 0x1FF;
+            uint64_t pdIdx   = (va >> 21) & 0x1FF;
+            uint64_t ptIdx   = (va >> 12) & 0x1FF;
+
+            if (!(pml4[pml4Idx] & PTE_PRESENT)) continue;
+            auto* pdpt = reinterpret_cast<uint64_t*>(pml4[pml4Idx] & PTE_PHYS_MASK);
+            if (!(pdpt[pdptIdx] & PTE_PRESENT) || (pdpt[pdptIdx] & PTE_LARGE_PAGE)) continue;
+            auto* pd = reinterpret_cast<uint64_t*>(pdpt[pdptIdx] & PTE_PHYS_MASK);
+            if (!(pd[pdIdx] & PTE_PRESENT) || (pd[pdIdx] & PTE_LARGE_PAGE)) continue;
+            auto* pt = reinterpret_cast<uint64_t*>(pd[pdIdx] & PTE_PHYS_MASK);
+            uint64_t cur = pt[ptIdx];
+
+            // If locking a page currently swapped in HMB, fault it back into RAM first!
+            if (doLock && (cur & PTE_PRESENT) == 0 && (cur & PTE_TRANSITION) != 0) {
+                uint32_t slotId = static_cast<uint32_t>((cur & PTE_SLOT_MASK) >> PTE_SLOT_SHIFT);
+                uint64_t phys = pfn.allocatePage();
+                if (!phys) break;
+                if (!hmb_pagefile::HmbPagefileManager::get().readPage(slotId, reinterpret_cast<void*>(phys))) {
+                    std::memset(reinterpret_cast<void*>(phys), 0, PAGE_SIZE_4KB);
+                }
+                hmb_pagefile::HmbPagefileManager::get().freeSlot(slotId);
+                uint64_t prot = cur & (PTE_WRITABLE | PTE_USER | PTE_NO_EXECUTE | PTE_COW);
+                if (prot == 0) prot = PTE_USER | PTE_WRITABLE | PTE_NO_EXECUTE;
+                cur = (phys & PTE_PHYS_MASK) | prot | PTE_PRESENT;
+                pt[ptIdx] = cur;
+            }
+            if ((cur & PTE_PRESENT) == 0) continue;
+
+            uint64_t phys = cur & PTE_PHYS_MASK;
+            if (doLock) {
+                if ((cur & PTE_PINNED) == 0) {
+                    pt[ptIdx] = cur | PTE_PINNED;
+                    pfn.lockPage(phys);
+                    affected++;
+                }
+            } else {
+                if ((cur & PTE_PINNED) != 0) {
+                    pt[ptIdx] = cur & ~PTE_PINNED;
+                    pfn.unlockPage(phys);
+                    affected++;
+                }
+            }
+#if defined(__x86_64__) && (!defined(__STDC_HOSTED__) || __STDC_HOSTED__ == 0)
+            __asm__ __volatile__("invlpg (%0)" : : "r"(va) : "memory");
+#endif
+        }
+        return affected;
+    }
 };
 
 // ============================================================================
@@ -1126,6 +1497,8 @@ struct BareMetalVad {
     uint32_t initialProtect{0}; // Initial AllocationProtect for MEMORY_BASIC_INFORMATION
     bool     isStack{false};
     bool     isSectionView{false};
+    bool     isDynamicPrivate{false}; // True ONLY for VirtualAlloc private heap VADs (eligible for HMB WS trim!)
+    bool     isLargePage{false};      // True for hardware 2 MiB Large Page VADs (PDE.PS == 1)
     bool     inUse{false};
 };
 
@@ -1193,6 +1566,8 @@ public:
                 m_vads[i].initialProtect = protect;
                 m_vads[i].isStack = isStack;
                 m_vads[i].isSectionView = false;
+                m_vads[i].isDynamicPrivate = false;
+                m_vads[i].isLargePage = false;
                 m_vads[i].inUse = true;
                 return true;
             }
@@ -1211,6 +1586,87 @@ public:
         uint32_t protect
     ) noexcept {
         if (size == 0 || size > (SIZE_MAX - PAGE_MASK_4KB)) return NtStatus::InvalidParameter;
+
+        // Fast-path 1: Authentic Windows NT MEM_RESET (discard dirty private pages -> instant PFN reclaim!)
+        if ((allocationType & MEM_RESET) != 0u && baseAddress != 0u) {
+            uint64_t resetStart = baseAddress & ~PAGE_MASK_4KB;
+            size_t resetLen = (size + PAGE_MASK_4KB) & ~PAGE_MASK_4KB;
+            if (resetStart < USER_SPACE_MIN || resetStart + resetLen > USER_SPACE_MAX) {
+                return NtStatus::InvalidParameter;
+            }
+            for (size_t i = 0; i < MAX_VADS; ++i) {
+                if (m_vads[i].inUse && m_vads[i].isDynamicPrivate && !m_vads[i].isLargePage &&
+                    resetStart >= m_vads[i].startVa && (resetStart + resetLen) <= m_vads[i].endVa) {
+                    for (uint64_t va = resetStart; va < resetStart + resetLen; va += PAGE_SIZE_4KB) {
+                        uint64_t raw = BareMetalPaging::getRawPte(cr3Phys, va);
+                        if ((raw & PTE_PINNED) != 0 || (raw & PTE_SHARED_SECTION) != 0) continue;
+                        if ((raw & PTE_PRESENT) != 0 || (raw & PTE_TRANSITION) != 0) {
+                            uint64_t prot = raw & (PTE_WRITABLE | PTE_USER | PTE_NO_EXECUTE | PTE_COW);
+                            if (prot == 0) prot = BareMetalPaging::win32ProtectToUserPteFlags(m_vads[i].protection) & ~PTE_PRESENT;
+                            BareMetalPaging::unmapVirtualPage(cr3Phys, va, true);
+                            BareMetalPaging::setRawLeafPte(cr3Phys, va, prot | PTE_DEMAND_ZERO);
+                        }
+                    }
+                    baseAddress = resetStart;
+                    return NtStatus::Success;
+                }
+            }
+            return NtStatus::InvalidParameter;
+        }
+
+        // Fast-path 2: Authentic Windows NT Hardware 2 MiB Large Pages (MEM_LARGE_PAGES -> PDE.PS = bit 7!)
+        if ((allocationType & MEM_LARGE_PAGES) != 0u) {
+            if ((allocationType & (MEM_COMMIT | MEM_RESERVE)) != (MEM_COMMIT | MEM_RESERVE)) {
+                return NtStatus::InvalidParameter;
+            }
+            size_t aligned2Mb = (size + PAGE_MASK_2MB) & ~PAGE_MASK_2MB;
+            if (aligned2Mb == 0 || aligned2Mb > (16ULL * PAGE_SIZE_2MB)) {
+                return NtStatus::InvalidParameter;
+            }
+            uint64_t targetVa = baseAddress;
+            if (targetVa == 0) {
+                uint64_t alignedNext = (m_nextDynamicVa + PAGE_MASK_2MB) & ~PAGE_MASK_2MB;
+                targetVa = alignedNext;
+                m_nextDynamicVa = targetVa + aligned2Mb + PAGE_SIZE_2MB;
+            } else {
+                if ((targetVa & PAGE_MASK_2MB) != 0) return NtStatus::InvalidParameter;
+                if (targetVa < USER_SPACE_MIN || targetVa + aligned2Mb > USER_SPACE_MAX) {
+                    return NtStatus::InvalidParameter;
+                }
+            }
+            BareMetalVad* vad = nullptr;
+            for (size_t i = 0; i < MAX_VADS; ++i) {
+                if (!m_vads[i].inUse) { vad = &m_vads[i]; break; }
+            }
+            if (!vad) return NtStatus::InsufficientResources;
+
+            uint64_t pteFlags = BareMetalPaging::win32ProtectToUserPteFlags(protect) & ~PTE_GUARD;
+            size_t mappedChunks = 0;
+            for (uint64_t off = 0; off < aligned2Mb; off += PAGE_SIZE_2MB) {
+                uint64_t phys2Mb = BareMetalPfnAllocator::get().allocateLargePage2Mb();
+                if (!phys2Mb || !BareMetalPaging::mapLargePage2Mb(cr3Phys, targetVa + off, phys2Mb, pteFlags)) {
+                    if (phys2Mb) BareMetalPfnAllocator::get().freeLargePage2Mb(phys2Mb);
+                    for (size_t r = 0; r < mappedChunks; ++r) {
+                        BareMetalPaging::unmapLargePage2Mb(cr3Phys, targetVa + r * PAGE_SIZE_2MB, true);
+                    }
+                    return NtStatus::InsufficientResources;
+                }
+                mappedChunks++;
+            }
+            vad->startVa          = targetVa;
+            vad->endVa            = targetVa + aligned2Mb;
+            vad->allocationType   = allocationType;
+            vad->protection       = protect;
+            vad->initialProtect   = protect;
+            vad->isStack          = false;
+            vad->isSectionView    = false;
+            vad->isDynamicPrivate = true;
+            vad->isLargePage      = true;
+            vad->inUse            = true;
+            baseAddress           = targetVa;
+            return NtStatus::Success;
+        }
+
         size_t alignedSize = (size + PAGE_MASK_4KB) & ~PAGE_MASK_4KB;
         if (alignedSize == 0) return NtStatus::InvalidParameter;
 
@@ -1259,6 +1715,8 @@ public:
                     vad->initialProtect = protect;
                     vad->isStack = false;
                     vad->isSectionView = false;
+                    vad->isDynamicPrivate = !fromHeapPool;
+                    vad->isLargePage = false;
                     vad->inUse = true;
                     break;
                 }
@@ -1335,7 +1793,13 @@ public:
                 }
 
                 if (freeType & MEM_RELEASE) {
-                    if (!inHeapPool) {
+                    if (m_vads[i].isLargePage) {
+                        for (uint64_t va = m_vads[i].startVa; va < m_vads[i].endVa; va += PAGE_SIZE_2MB) {
+                            BareMetalPaging::unmapLargePage2Mb(cr3Phys, va, true);
+                        }
+                        m_vads[i].inUse = false;
+                        m_vads[i].isLargePage = false;
+                    } else if (!inHeapPool) {
                         for (uint64_t va = m_vads[i].startVa; va < m_vads[i].endVa; va += PAGE_SIZE_4KB) {
                             BareMetalPaging::unmapVirtualPage(cr3Phys, va, true);
                         }
@@ -1378,6 +1842,8 @@ public:
                 m_vads[i].initialProtect = protect;
                 m_vads[i].isStack        = false;
                 m_vads[i].isSectionView  = true;
+                m_vads[i].isDynamicPrivate = false;
+                m_vads[i].isLargePage    = false;
                 m_vads[i].inUse          = true;
                 return targetVa;
             }
@@ -1514,6 +1980,12 @@ struct MmTelemetry {
     uint64_t totalBytesAllocated{0};
     uint64_t lastFaultVa{0};
     uint64_t lastFaultRip{0};
+    uint64_t transitionFaults{0};      // Total transparent HMB 2.0 PTE_TRANSITION fault-ins (all cores)
+    uint64_t apTransitionFaults{0};    // Physical AP Core 1..3 transparent HMB 2.0 fault-ins
+    uint64_t workingSetTrims{0};       // EmptyWorkingSet / SetProcessWorkingSetSize trim passes
+    uint64_t pagesTrimmed{0};          // Total pages evicted to HMB 2.0 via working-set trim
+    uint64_t resetPagesDiscarded{0};   // Total pages reclaimed via VirtualAlloc(MEM_RESET)
+    uint64_t flushedSectionPages{0};   // Total dirty mapped section pages flushed via NtFlushVirtualMemory
 };
 
 enum class PageFaultResult : uint8_t {
@@ -1543,11 +2015,15 @@ public:
     }
 
     /**
-     * @brief Page out an active virtual page to the Haven Memory Bus (HMB 2.0) pagefile.
+     * @brief Page out an active virtual page to the Haven Memory Bus (HMB 2.0) 4-tier store.
      */
     bool pageOutVirtualAddress(uint64_t cr3Phys, uint64_t va) noexcept {
-        uint64_t phys = BareMetalPaging::getPhysicalAddress(cr3Phys, va);
-        if (phys == 0) return false;
+        uint64_t raw = BareMetalPaging::getRawPte(cr3Phys, va);
+        if ((raw & PTE_PRESENT) == 0) return false;
+        if ((raw & (PTE_PINNED | PTE_SHARED_SECTION | PTE_LARGE_PAGE | PTE_GUARD)) != 0) return false;
+        uint64_t phys = raw & PTE_PHYS_MASK;
+        if (phys < PFN_POOL_PHYS_BASE) return false;
+        if (BareMetalPfnAllocator::get().isPageLocked(phys)) return false;
 
         auto& hmb = hmb_pagefile::HmbPagefileManager::get();
         uint64_t slot = hmb.allocateSlot(hmb_pagefile::HmbTier::DirtyHeap);
@@ -1559,9 +2035,99 @@ public:
             return false;
         }
 
-        BareMetalPaging::setTransitionPte(cr3Phys, va, static_cast<uint32_t>(slot));
+        if (!BareMetalPaging::setTransitionPte(cr3Phys, va, static_cast<uint32_t>(slot))) {
+            hmb.freeSlot(slot);
+            return false;
+        }
         BareMetalPfnAllocator::get().freePage(phys);
         return true;
+    }
+
+    /**
+     * @brief Authentic Windows NT Working-Set Trimmer powered by HMB 2.0:
+     *        Walks all unlocked private dynamic VAD pages in `cr3Phys`, pages them out through
+     *        HMB (Tier 1a Zero -> Tier 1b Pattern64 -> Tier 2 Z-Swap -> Tier 3 NVMe pagefile.hmb),
+     *        installs Transition PTEs preserving per-page protection, and releases physical PFNs!
+     */
+    uint32_t trimProcessWorkingSet(
+        uint64_t cr3Phys,
+        const BareMetalVadTable& vadTable,
+        size_t maxPages = 256
+    ) noexcept {
+        if (cr3Phys == 0 || maxPages == 0) return 0;
+        uint32_t trimmed = 0;
+        for (size_t i = 0; i < BareMetalVadTable::MAX_VADS && trimmed < maxPages; ++i) {
+            const auto* vad = vadTable.getVad(i);
+            if (!vad || !vad->inUse) continue;
+            if (!vad->isDynamicPrivate || vad->isStack || vad->isSectionView || vad->isLargePage) continue;
+            for (uint64_t va = vad->startVa; va < vad->endVa && trimmed < maxPages; va += PAGE_SIZE_4KB) {
+                if (pageOutVirtualAddress(cr3Phys, va)) {
+                    trimmed++;
+                }
+            }
+        }
+        __atomic_fetch_add(&m_telemetry.workingSetTrims, 1ULL, __ATOMIC_RELAXED);
+        __atomic_fetch_add(&m_telemetry.pagesTrimmed, static_cast<uint64_t>(trimmed), __ATOMIC_RELAXED);
+        return trimmed;
+    }
+
+    /**
+     * @brief SMP-safe HMB 2.0 Transition PTE (#PF) Fault-In Resolver (invoked by BOTH BSP & AP Cores 1..3!).
+     *        Validates preserved per-page protection bits, allocates a fresh PFN, restores bit-exact data
+     *        from HMB Tier 1a/1b/2/3, releases the HMB swap slot, and restores the live hardware PTE.
+     */
+    PageFaultResult resolveTransitionPte(
+        uint64_t cr3Phys,
+        uint64_t faultPage,
+        uint64_t rawPte,
+        const BareMetalVad* vad,
+        bool isWrite,
+        bool isExec,
+        bool fromAp
+    ) noexcept {
+        if ((rawPte & PTE_USER) == 0 ||
+            (isWrite && (rawPte & PTE_WRITABLE) == 0 && (rawPte & PTE_COW) == 0) ||
+            (isExec  && (rawPte & PTE_NO_EXECUTE) != 0)) {
+            __atomic_fetch_add(&m_telemetry.accessViolations, 1ULL, __ATOMIC_RELAXED);
+            return PageFaultResult::AccessViolation;
+        }
+        uint32_t slotId = static_cast<uint32_t>((rawPte & PTE_SLOT_MASK) >> PTE_SLOT_SHIFT);
+        uint64_t phys = BareMetalPfnAllocator::get().allocatePage();
+        if (phys == 0) {
+            __atomic_fetch_add(&m_telemetry.accessViolations, 1ULL, __ATOMIC_RELAXED);
+            return PageFaultResult::AccessViolation;
+        }
+        auto& hmb = hmb_pagefile::HmbPagefileManager::get();
+        if (!hmb.readPage(slotId, reinterpret_cast<void*>(phys))) {
+            BareMetalPfnAllocator::get().freePage(phys);
+            __atomic_fetch_add(&m_telemetry.accessViolations, 1ULL, __ATOMIC_RELAXED);
+            return PageFaultResult::AccessViolation;
+        }
+        hmb.freeSlot(slotId);
+
+        uint64_t pteFlags = rawPte & (PTE_WRITABLE | PTE_USER | PTE_NO_EXECUTE | PTE_COW);
+        if (pteFlags == 0) {
+            pteFlags = BareMetalPaging::win32ProtectToUserPteFlags(vad ? vad->protection : PAGE_READWRITE);
+        }
+        if (BareMetalPaging::mapVirtualPage(cr3Phys, faultPage, phys, pteFlags)) {
+            __atomic_fetch_add(&m_telemetry.demandPagesResolved, 1ULL, __ATOMIC_RELAXED);
+            __atomic_fetch_add(&m_telemetry.transitionFaults, 1ULL, __ATOMIC_RELAXED);
+            if (fromAp) {
+                __atomic_fetch_add(&m_telemetry.apTransitionFaults, 1ULL, __ATOMIC_RELAXED);
+            }
+            return PageFaultResult::ResolvedSilent;
+        }
+        BareMetalPfnAllocator::get().freePage(phys);
+        __atomic_fetch_add(&m_telemetry.accessViolations, 1ULL, __ATOMIC_RELAXED);
+        return PageFaultResult::AccessViolation;
+    }
+
+    void recordResetPages(uint64_t pages) noexcept {
+        __atomic_fetch_add(&m_telemetry.resetPagesDiscarded, pages, __ATOMIC_RELAXED);
+    }
+
+    void recordFlushedSectionPages(uint64_t pages) noexcept {
+        __atomic_fetch_add(&m_telemetry.flushedSectionPages, pages, __ATOMIC_RELAXED);
     }
 
     [[nodiscard]] hmb_pagefile::HmbPagefileManager& getPagefile() noexcept {
@@ -1722,24 +2288,7 @@ public:
 
         // CASE E: HMB 2.0 Transition PTE (P=0, PTE_TRANSITION=1)
         if (!isPresent && (rawPte & PTE_TRANSITION) != 0) {
-            uint32_t slotId = static_cast<uint32_t>((rawPte & PTE_SLOT_MASK) >> PTE_SLOT_SHIFT);
-            uint64_t phys = BareMetalPfnAllocator::get().allocatePage();
-            if (phys == 0) {
-                m_telemetry.accessViolations++;
-                return PageFaultResult::AccessViolation;
-            }
-            if (!micant::km::hmb_pagefile::HmbPagefileManager::get().readPage(slotId, reinterpret_cast<void*>(phys))) {
-                std::memset(reinterpret_cast<void*>(phys), 0, PAGE_SIZE_4KB);
-            }
-            micant::km::hmb_pagefile::HmbPagefileManager::get().freeSlot(slotId);
-            uint64_t pteFlags = BareMetalPaging::win32ProtectToUserPteFlags(vad ? vad->protection : PAGE_READWRITE);
-            if (BareMetalPaging::mapVirtualPage(cr3Phys, faultPage, phys, pteFlags)) {
-                m_telemetry.demandPagesResolved++;
-                return PageFaultResult::ResolvedSilent;
-            }
-            BareMetalPfnAllocator::get().freePage(phys);
-            m_telemetry.accessViolations++;
-            return PageFaultResult::AccessViolation;
+            return resolveTransitionPte(cr3Phys, faultPage, rawPte, vad, isWrite, isExec, false);
         }
 
         // CASE F: Uncommitted MEM_RESERVE, RO write, NX fetch, PAGE_NOACCESS, or unmapped address -> Access Violation!
@@ -1912,8 +2461,13 @@ public:
         uint64_t cr3Phys = cr3 & PTE_PHYS_MASK;
         NtStatus status = BareMetalVadTable::get().allocateVirtualMemory(cr3Phys, baseAddress, size, allocType, protect);
         if (NT_SUCCESS(status)) {
-            m_telemetry.syscallAllocCount++;
-            m_telemetry.totalBytesAllocated += size;
+            if ((allocType & MEM_RESET) != 0u) {
+                uint64_t pages = (size + PAGE_MASK_4KB) >> PAGE_SHIFT_4KB;
+                recordResetPages(pages);
+            } else {
+                m_telemetry.syscallAllocCount++;
+                m_telemetry.totalBytesAllocated += size;
+            }
         }
         return status;
     }
@@ -2015,6 +2569,210 @@ public:
         concatDec(buf, m_telemetry.totalBytesAllocated, maxLen);
         concat(buf, " bytes)\r\n", maxLen);
     }
+};
+
+// ============================================================================
+// 5. HMB 2.0 64-Bit Bit-Vector Ring-0 Kernel Pool Allocator
+//    (ExAllocatePoolWithTag / ExAllocatePool2 / ExFreePool True O(1) Reclaim!)
+//    3 Fixed-Stride HMB Slabs:
+//      Slab 0 (Small):  512 x   64 B =  32 KiB (strideShift =  6, 8 x u64 bitmap)
+//      Slab 1 (Medium): 128 x  512 B =  64 KiB (strideShift =  9, 2 x u64 bitmap)
+//      Slab 2 (Large):   32 x 4096 B = 128 KiB (strideShift = 12, 1 x u64 bitmap)
+// ============================================================================
+
+class BareMetalHmbKernelPool {
+public:
+    static constexpr size_t SMALL_SLOTS   = 512;
+    static constexpr size_t SMALL_STRIDE  = 64;
+    static constexpr size_t MEDIUM_SLOTS  = 128;
+    static constexpr size_t MEDIUM_STRIDE = 512;
+    static constexpr size_t LARGE_SLOTS   = 32;
+    static constexpr size_t LARGE_STRIDE  = 4096;
+    static constexpr size_t TOTAL_SLOTS   = SMALL_SLOTS + MEDIUM_SLOTS + LARGE_SLOTS; // 672
+
+private:
+    alignas(4096) uint8_t m_smallArena[SMALL_SLOTS * SMALL_STRIDE]{};
+    alignas(4096) uint8_t m_mediumArena[MEDIUM_SLOTS * MEDIUM_STRIDE]{};
+    alignas(4096) uint8_t m_largeArena[LARGE_SLOTS * LARGE_STRIDE]{};
+
+    uint64_t m_smallBitmap[SMALL_SLOTS / 64]{};
+    uint64_t m_mediumBitmap[MEDIUM_SLOTS / 64]{};
+    uint64_t m_largeBitmap{0};
+
+    uint32_t m_smallTags[SMALL_SLOTS]{};
+    uint32_t m_mediumTags[MEDIUM_SLOTS]{};
+    uint32_t m_largeTags[LARGE_SLOTS]{};
+
+    uint64_t m_activeSlots{0};
+    uint64_t m_totalAllocs{0};
+    uint64_t m_totalFrees{0};
+    uint64_t m_bytesInUse{0};
+    volatile uint32_t m_lock{0};
+
+    uint64_t lockIrqSave() noexcept {
+        uint64_t flags = 0;
+#if defined(__x86_64__) && (!defined(__STDC_HOSTED__) || __STDC_HOSTED__ == 0)
+        __asm__ __volatile__("pushfq; popq %0; cli" : "=r"(flags) :: "memory");
+#endif
+        while (__atomic_exchange_n(&m_lock, 1u, __ATOMIC_ACQUIRE) != 0u) {
+#if defined(__x86_64__)
+            __asm__ __volatile__("pause" ::: "memory");
+#endif
+        }
+        return flags;
+    }
+
+    void unlockIrqRestore(uint64_t flags) noexcept {
+        __atomic_store_n(&m_lock, 0u, __ATOMIC_RELEASE);
+#if defined(__x86_64__) && (!defined(__STDC_HOSTED__) || __STDC_HOSTED__ == 0)
+        if (flags & 0x200ULL) __asm__ __volatile__("sti" ::: "memory");
+#else
+        (void)flags;
+#endif
+    }
+
+    static int findFreeBit(uint64_t word) noexcept {
+        uint64_t inv = ~word;
+#if defined(__GNUC__) || defined(__clang__)
+        return __builtin_ctzll(inv);
+#else
+        int b = 0;
+        while ((inv & (1ULL << b)) == 0 && b < 64) ++b;
+        return b;
+#endif
+    }
+
+public:
+    static BareMetalHmbKernelPool& get() noexcept {
+        static BareMetalHmbKernelPool instance;
+        return instance;
+    }
+
+    void reset() noexcept {
+        uint64_t flags = lockIrqSave();
+        std::memset(m_smallBitmap, 0, sizeof(m_smallBitmap));
+        std::memset(m_mediumBitmap, 0, sizeof(m_mediumBitmap));
+        m_largeBitmap = 0;
+        std::memset(m_smallTags, 0, sizeof(m_smallTags));
+        std::memset(m_mediumTags, 0, sizeof(m_mediumTags));
+        std::memset(m_largeTags, 0, sizeof(m_largeTags));
+        m_activeSlots = 0;
+        m_totalAllocs = 0;
+        m_totalFrees  = 0;
+        m_bytesInUse  = 0;
+        unlockIrqRestore(flags);
+    }
+
+    [[nodiscard]] void* allocate(size_t bytes, uint32_t tag) noexcept {
+        if (bytes == 0 || bytes > LARGE_STRIDE) return nullptr;
+        uint64_t flags = lockIrqSave();
+        void* ptr = nullptr;
+        size_t stride = 0;
+
+        if (bytes <= SMALL_STRIDE) {
+            for (size_t w = 0; w < (SMALL_SLOTS / 64); ++w) {
+                if (m_smallBitmap[w] != 0xFFFFFFFFFFFFFFFFULL) {
+                    int b = findFreeBit(m_smallBitmap[w]);
+                    size_t idx = (w << 6) + static_cast<size_t>(b);
+                    m_smallBitmap[w] |= (1ULL << b);
+                    m_smallTags[idx] = tag;
+                    ptr = m_smallArena + (idx << 6);
+                    stride = SMALL_STRIDE;
+                    break;
+                }
+            }
+        }
+        if (!ptr && bytes <= MEDIUM_STRIDE) {
+            for (size_t w = 0; w < (MEDIUM_SLOTS / 64); ++w) {
+                if (m_mediumBitmap[w] != 0xFFFFFFFFFFFFFFFFULL) {
+                    int b = findFreeBit(m_mediumBitmap[w]);
+                    size_t idx = (w << 6) + static_cast<size_t>(b);
+                    m_mediumBitmap[w] |= (1ULL << b);
+                    m_mediumTags[idx] = tag;
+                    ptr = m_mediumArena + (idx << 9);
+                    stride = MEDIUM_STRIDE;
+                    break;
+                }
+            }
+        }
+        if (!ptr && bytes <= LARGE_STRIDE) {
+            uint64_t mask = (1ULL << LARGE_SLOTS) - 1ULL;
+            if ((m_largeBitmap & mask) != mask) {
+                int b = findFreeBit(m_largeBitmap | ~mask);
+                if (b < static_cast<int>(LARGE_SLOTS)) {
+                    size_t idx = static_cast<size_t>(b);
+                    m_largeBitmap |= (1ULL << b);
+                    m_largeTags[idx] = tag;
+                    ptr = m_largeArena + (idx << 12);
+                    stride = LARGE_STRIDE;
+                }
+            }
+        }
+
+        if (ptr) {
+            m_activeSlots++;
+            m_totalAllocs++;
+            m_bytesInUse += stride;
+        }
+        unlockIrqRestore(flags);
+        if (ptr) std::memset(ptr, 0, stride);
+        return ptr;
+    }
+
+    bool free(void* ptr) noexcept {
+        if (!ptr) return false;
+        uintptr_t addr = reinterpret_cast<uintptr_t>(ptr);
+        uint64_t flags = lockIrqSave();
+        bool freed = false;
+
+        uintptr_t sBase = reinterpret_cast<uintptr_t>(m_smallArena);
+        uintptr_t mBase = reinterpret_cast<uintptr_t>(m_mediumArena);
+        uintptr_t lBase = reinterpret_cast<uintptr_t>(m_largeArena);
+
+        if (addr >= sBase && addr < sBase + sizeof(m_smallArena) && ((addr - sBase) & (SMALL_STRIDE - 1)) == 0) {
+            size_t idx = (addr - sBase) >> 6;
+            size_t w = idx >> 6;
+            int b = static_cast<int>(idx & 63u);
+            if (m_smallBitmap[w] & (1ULL << b)) {
+                m_smallBitmap[w] &= ~(1ULL << b);
+                m_smallTags[idx] = 0;
+                if (m_activeSlots > 0) m_activeSlots--;
+                if (m_bytesInUse >= SMALL_STRIDE) m_bytesInUse -= SMALL_STRIDE;
+                m_totalFrees++;
+                freed = true;
+            }
+        } else if (addr >= mBase && addr < mBase + sizeof(m_mediumArena) && ((addr - mBase) & (MEDIUM_STRIDE - 1)) == 0) {
+            size_t idx = (addr - mBase) >> 9;
+            size_t w = idx >> 6;
+            int b = static_cast<int>(idx & 63u);
+            if (m_mediumBitmap[w] & (1ULL << b)) {
+                m_mediumBitmap[w] &= ~(1ULL << b);
+                m_mediumTags[idx] = 0;
+                if (m_activeSlots > 0) m_activeSlots--;
+                if (m_bytesInUse >= MEDIUM_STRIDE) m_bytesInUse -= MEDIUM_STRIDE;
+                m_totalFrees++;
+                freed = true;
+            }
+        } else if (addr >= lBase && addr < lBase + sizeof(m_largeArena) && ((addr - lBase) & (LARGE_STRIDE - 1)) == 0) {
+            size_t idx = (addr - lBase) >> 12;
+            if (idx < LARGE_SLOTS && (m_largeBitmap & (1ULL << idx))) {
+                m_largeBitmap &= ~(1ULL << idx);
+                m_largeTags[idx] = 0;
+                if (m_activeSlots > 0) m_activeSlots--;
+                if (m_bytesInUse >= LARGE_STRIDE) m_bytesInUse -= LARGE_STRIDE;
+                m_totalFrees++;
+                freed = true;
+            }
+        }
+        unlockIrqRestore(flags);
+        return freed;
+    }
+
+    [[nodiscard]] uint64_t getTotalSlots() const noexcept { return TOTAL_SLOTS; }
+    [[nodiscard]] uint64_t getActiveSlots() const noexcept { return m_activeSlots; }
+    [[nodiscard]] uint64_t getTotalAllocs() const noexcept { return m_totalAllocs; }
+    [[nodiscard]] uint64_t getTotalFrees() const noexcept { return m_totalFrees; }
+    [[nodiscard]] uint64_t getBytesInUse() const noexcept { return m_bytesInUse; }
 };
 
 } // namespace micant::km::mm_baremetal

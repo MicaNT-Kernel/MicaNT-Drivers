@@ -1727,6 +1727,45 @@ public:
     }
 
     /**
+     * @brief Resolve the physical disk LBA and byte size of a contiguous Non-Resident file
+     *        (used to mount C:\pagefile.hmb directly onto O(1) NVMe/AHCI Bus-Master DMA!).
+     */
+    bool getContiguousFileDiskLba(const char* path, uint64_t& outAbsoluteLba, uint64_t& outByteSize) noexcept {
+        outAbsoluteLba = 0;
+        outByteSize    = 0;
+        if (!m_mounted || !path) return false;
+        NtfsDirEntry entry{};
+        if (!findPath(path, entry) || entry.isDirectory) return false;
+        if (!readMftRecord(entry.mftRecordNumber, s_ntfsMftBuf, sizeof(s_ntfsMftBuf))) return false;
+
+        const auto* hdr = reinterpret_cast<const MftRecordHeader*>(s_ntfsMftBuf);
+        size_t off = hdr->firstAttributeOffset;
+        while (off + sizeof(NtfsAttrHeader) <= m_mftRecordSize) {
+            const auto* attr = reinterpret_cast<const NtfsAttrHeader*>(s_ntfsMftBuf + off);
+            if (attr->type == NTFS_ATTR_END || attr->length == 0 || off + attr->length > m_mftRecordSize) break;
+            if (attr->type == NTFS_ATTR_DATA && attr->nameLength == 0 && attr->nonResident != 0) {
+                const auto* nr = reinterpret_cast<const NtfsNonResidentAttr*>(s_ntfsMftBuf + off);
+                if (nr->mappingPairsOffset >= attr->length) return false;
+                NtfsDataRun runs[8]{};
+                size_t runCnt = decodeRunlist(
+                    s_ntfsMftBuf + off + nr->mappingPairsOffset,
+                    attr->length - nr->mappingPairsOffset,
+                    runs,
+                    8
+                );
+                if (runCnt == 1 && runs[0].lcn >= 0 && runs[0].clusterCount > 0) {
+                    outAbsoluteLba = m_partitionLba + static_cast<uint64_t>(runs[0].lcn) * m_sectorsPerCluster;
+                    outByteSize    = nr->realSize;
+                    return true;
+                }
+                return false;
+            }
+            off += attr->length;
+        }
+        return false;
+    }
+
+    /**
      * @brief Create or overwrite a real file on the mounted NTFS 3.1 partition via AHCI Bus-Master DMA.
      *        Handles Resident (<= 512 B) AND Non-Resident (> 512 B, $Bitmap cluster allocation + mapping-pair
      *        runlists), seals USA fixups, and inserts new files into parent directory $INDEX_ROOT / INDX blocks.

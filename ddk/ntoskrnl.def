@@ -35,3 +35,7 @@ EXPORTS
     KeReleaseSpinLock
     KeSetTargetProcessorDpc
     KeIpiGenericCall
+    MmAllocateContiguousMemory
+    MmFreeContiguousMemory
+    MmProbeAndLockPages
+    MmUnlockPages

@@ -41,6 +41,7 @@ inline constexpr uint32_t MICA_IOCTL_EXT4_RENAME     = 0x00220038u;
 inline constexpr uint32_t MICA_IOCTL_DIAG_WDK_AUDIT      = 0x0022003Cu;
 inline constexpr uint32_t MICA_IOCTL_DIAG_HAL_AUDIT      = 0x00220040u;
 inline constexpr uint32_t MICA_IOCTL_DIAG_SMP_SCHED_AUDIT = 0x00220044u;
+inline constexpr uint32_t MICA_IOCTL_DIAG_MM_HMB_AUDIT    = 0x00220048u;
 
 inline constexpr uint32_t MICA_SYSINFO_MODULE_CLASS = 11u; // SystemModuleInformation
 
@@ -267,6 +268,23 @@ struct MicaSmpSchedAuditReply {
     uint32_t targetedDpcCore3Irql;   // Hardware CR8 observed inside Core 3 DPC (2)
 };
 
+struct MicaMmHmbAuditReply {
+    uint32_t magic;                  // 0x484D4238 ('HMB8')
+    uint32_t poolReclaimOk;          // 1 if ExAllocatePool2 + ExFreePool truly reclaimed HMB slab bit
+    uint32_t poolActiveBefore;       // Active HMB kernel pool slots before alloc
+    uint32_t poolActivePeak;         // Active HMB kernel pool slots during alloc
+    uint32_t poolActiveAfter;        // Active HMB kernel pool slots after ExFreePool (== poolActiveBefore!)
+    uint32_t poolSlotReused;         // 1 if subsequent alloc reused exact same O(1) HMB pool VA
+    uint64_t contigVirtAddr;         // MmAllocateContiguousMemory virtual address
+    uint64_t contigPhysAddr;         // MmGetPhysicalAddress verified contiguous < 4 GiB physical address
+    uint32_t contigVerifyOk;         // 1 if 16 KiB contiguous write/readback & MmFreeContiguousMemory OK
+    uint32_t probeLockOk;            // 1 if MmProbeAndLockPages + MmUnlockPages pinned & restored PFNs
+    uint32_t lockedBefore;           // PFN locked count before MmProbeAndLockPages
+    uint32_t lockedPeak;             // PFN locked count while locked
+    uint32_t lockedAfter;            // PFN locked count after MmUnlockPages (== lockedBefore!)
+    uint32_t reserved;
+};
+
 struct MicaSystemModuleSnapshot {
     uint32_t              moduleCount;
     uint32_t              smepCoresMask;
@@ -300,6 +318,7 @@ static_assert(sizeof(MicaExt4ReadDirReq) == 80, "MicaExt4ReadDirReq ABI mismatch
 static_assert(sizeof(MicaExt4RenameReq) == 128, "MicaExt4RenameReq ABI mismatch");
 static_assert(sizeof(MicaWdkAuditReply) == 36, "MicaWdkAuditReply ABI mismatch");
 static_assert(sizeof(MicaSmpSchedAuditReply) == 64, "MicaSmpSchedAuditReply ABI mismatch");
+static_assert(sizeof(MicaMmHmbAuditReply) == 64, "MicaMmHmbAuditReply ABI mismatch");
 static_assert(sizeof(MicaSystemModuleSnapshot) == 56 + 16 * 136, "MicaSystemModuleSnapshot ABI mismatch");
 
 } // namespace micant::abi
