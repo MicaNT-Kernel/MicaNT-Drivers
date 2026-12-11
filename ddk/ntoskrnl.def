@@ -39,3 +39,11 @@ EXPORTS
     MmFreeContiguousMemory
     MmProbeAndLockPages
     MmUnlockPages
+    KeInitializeEvent
+    KeSetEvent
+    KeResetEvent
+    KeWaitForSingleObject
+    KeInitializeSemaphore
+    KeReleaseSemaphore
+    KeInitializeMutex
+    KeReleaseMutex

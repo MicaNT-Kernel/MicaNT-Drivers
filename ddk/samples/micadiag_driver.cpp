@@ -70,6 +70,18 @@ __declspec(dllimport) void*    MmAllocateContiguousMemory(size_t numberOfBytes, 
 __declspec(dllimport) void     MmFreeContiguousMemory(void* baseAddress) noexcept;
 __declspec(dllimport) int32_t  MmProbeAndLockPages(void* virtualAddress, size_t byteLength) noexcept;
 __declspec(dllimport) void     MmUnlockPages(void* virtualAddress, size_t byteLength) noexcept;
+__declspec(dllimport) void     KeInitializeEvent(micant::abi::MicaKEvent* ev, uint32_t eventType, uint8_t initialState) noexcept;
+__declspec(dllimport) int32_t  KeSetEvent(micant::abi::MicaKEvent* ev, int32_t increment, uint8_t wait) noexcept;
+__declspec(dllimport) int32_t  KeResetEvent(micant::abi::MicaKEvent* ev) noexcept;
+__declspec(dllimport) int32_t  KeWaitForSingleObject(
+    void* object, uint32_t waitReason, uint8_t waitMode, uint8_t alertable, const int64_t* timeout100ns
+) noexcept;
+__declspec(dllimport) void     KeInitializeSemaphore(micant::abi::MicaKSemaphore* sem, int32_t count, int32_t limit) noexcept;
+__declspec(dllimport) int32_t  KeReleaseSemaphore(
+    micant::abi::MicaKSemaphore* sem, int32_t increment, int32_t adjustment, uint8_t wait
+) noexcept;
+__declspec(dllimport) void     KeInitializeMutex(micant::abi::MicaKMutex* mtx, uint32_t level) noexcept;
+__declspec(dllimport) int32_t  KeReleaseMutex(micant::abi::MicaKMutex* mtx, uint8_t wait) noexcept;
 }
 
 namespace {
@@ -99,6 +111,24 @@ struct DiagHalIsrCtx {
     volatile uint32_t fireCount{0};
     volatile uint32_t observedIrql{0};
 };
+
+struct DiagObSyncDpcCtx {
+    micant::abi::MicaKEvent* eventObj{nullptr};
+    volatile uint32_t        wakeCoreApic{0xFFFFFFFFu};
+    volatile uint32_t        signaledDone{0u};
+};
+
+void DiagObSyncWakeDpcRoutine(void* deferredContext, void* /*sysArg1*/, void* /*sysArg2*/) noexcept {
+    if (!deferredContext) return;
+    auto* c = static_cast<DiagObSyncDpcCtx*>(deferredContext);
+    // Stall 500 us on AP Core 2 so BSP genuinely enters KeWaitForSingleObject before wakeup!
+    KeStallExecutionProcessor(500u);
+    __atomic_store_n(&c->wakeCoreApic, KeGetCurrentProcessorNumber(), __ATOMIC_RELEASE);
+    if (c->eventObj) {
+        (void)KeSetEvent(c->eventObj, 0, 0);
+    }
+    __atomic_store_n(&c->signaledDone, 1u, __ATOMIC_RELEASE);
+}
 
 uint8_t DiagHalIsrRoutine(void* /*interruptObj*/, void* serviceContext) noexcept {
     if (!serviceContext) return 0u;
@@ -419,6 +449,110 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
         return 0;
     }
 
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_OB_SYNC_AUDIT &&
+        irp->currentStack.systemBuffer &&
+        irp->currentStack.outputLength >= sizeof(micant::abi::MicaObSyncAuditReply)) {
+        auto* out = static_cast<micant::abi::MicaObSyncAuditReply*>(irp->currentStack.systemBuffer);
+        out->magic                = 0x4F425339u; // 'OBS9'
+        out->notifEventOk         = 0u;
+        out->syncEventAutoResetOk = 0u;
+        out->dpcCrossCoreWakeOk   = 0u;
+        out->dpcWakeCoreApic      = 0xFFFFFFFFu;
+        out->dpcWakeWaitIters     = 0u;
+        out->semaphoreOk          = 0u;
+        out->semaphorePrevCount   = 0u;
+        out->mutexOk              = 0u;
+        out->mutexPrevState       = 0u;
+        out->waitTimeoutOk        = 0u;
+        out->callerCore           = KeGetCurrentProcessorNumber();
+        out->exportsTested        = 8u;
+        out->reserved[0]          = 0u;
+        out->reserved[1]          = 0u;
+        out->reserved[2]          = 0u;
+
+        int64_t zeroTimeout = 0LL;
+        int64_t wait500ms   = -5000000LL; // 500 ms relative in 100ns units
+
+        // 1. NotificationEvent (manual-reset): nonsignaled -> zero timeout -> KeSetEvent -> Wait x2 -> KeResetEvent -> timeout
+        micant::abi::MicaKEvent notifEv{};
+        KeInitializeEvent(&notifEv, 0u, 0u);
+        int32_t t0 = KeWaitForSingleObject(&notifEv, 0u, 0u, 0u, &zeroTimeout);
+        if (t0 == 0x00000102) out->waitTimeoutOk = 1u;
+        int32_t prevSet = KeSetEvent(&notifEv, 0, 0);
+        int32_t w1 = KeWaitForSingleObject(&notifEv, 0u, 0u, 0u, &zeroTimeout);
+        int32_t w2 = KeWaitForSingleObject(&notifEv, 0u, 0u, 0u, &zeroTimeout);
+        int32_t prevRst = KeResetEvent(&notifEv);
+        int32_t w3 = KeWaitForSingleObject(&notifEv, 0u, 0u, 0u, &zeroTimeout);
+        if (t0 == 0x00000102 && prevSet == 0 && w1 == 0 && w2 == 0 && prevRst == 1 && w3 == 0x00000102) {
+            out->notifEventOk = 1u;
+        }
+
+        // 2. SynchronizationEvent (auto-reset): initial=1 -> first Wait succeeds & auto-clears -> second Wait times out!
+        micant::abi::MicaKEvent syncEv{};
+        KeInitializeEvent(&syncEv, 1u, 1u);
+        int32_t sw1 = KeWaitForSingleObject(&syncEv, 0u, 0u, 0u, &zeroTimeout);
+        int32_t sw2 = KeWaitForSingleObject(&syncEv, 0u, 0u, 0u, &zeroTimeout);
+        if (sw1 == 0 && sw2 == 0x00000102) {
+            out->syncEventAutoResetOk = 1u;
+        }
+
+        // 3. Cross-core AP Core 2 DPC -> KeSetEvent(&dpcEv) while BSP blocks inside KeWaitForSingleObject(&dpcEv)!
+        micant::abi::MicaKEvent dpcEv{};
+        KeInitializeEvent(&dpcEv, 0u, 0u);
+        DiagObSyncDpcCtx dpcCtx{};
+        dpcCtx.eventObj = &dpcEv;
+        uint64_t freq = 0ULL;
+        uint64_t tStart = KeQueryPerformanceCounter(&freq);
+        if (KeSetTargetProcessorDpc(&DiagObSyncWakeDpcRoutine, &dpcCtx, nullptr, nullptr, 2u) != 0) {
+            int32_t dpcWaitSt = KeWaitForSingleObject(&dpcEv, 0u, 0u, 0u, &wait500ms);
+            uint64_t tEnd = KeQueryPerformanceCounter(nullptr);
+            // Wait for DPC routine to finish storing signaledDone before stack unwind!
+            for (uint32_t sp = 0; sp < 5000000u; ++sp) {
+                if (__atomic_load_n(&dpcCtx.signaledDone, __ATOMIC_ACQUIRE) != 0u) break;
+                __asm__ __volatile__("pause" ::: "memory");
+            }
+            uint32_t apic = __atomic_load_n(&dpcCtx.wakeCoreApic, __ATOMIC_ACQUIRE);
+            out->dpcWakeCoreApic  = apic;
+            out->dpcWakeWaitIters = (tEnd > tStart) ? static_cast<uint32_t>(tEnd - tStart) : 1u;
+            if (dpcWaitSt == 0 && apic == 2u) {
+                out->dpcCrossCoreWakeOk = 1u;
+            }
+        }
+
+        // 4. KSEMAPHORE: init(1, 2) -> Wait (1->0) -> Timeout -> Release(+2, prev=0) -> Limit reject -> Wait x2 -> Timeout
+        micant::abi::MicaKSemaphore ksem{};
+        KeInitializeSemaphore(&ksem, 1, 2);
+        int32_t ks1   = KeWaitForSingleObject(&ksem, 0u, 0u, 0u, &zeroTimeout);
+        int32_t ksTo  = KeWaitForSingleObject(&ksem, 0u, 0u, 0u, &zeroTimeout);
+        int32_t kPrev = KeReleaseSemaphore(&ksem, 0, 2, 0);
+        int32_t kOver = KeReleaseSemaphore(&ksem, 0, 1, 0); // Must reject (-1, count already == limit 2)
+        int32_t ks2   = KeWaitForSingleObject(&ksem, 0u, 0u, 0u, &zeroTimeout);
+        int32_t ks3   = KeWaitForSingleObject(&ksem, 0u, 0u, 0u, &zeroTimeout);
+        int32_t ks4   = KeWaitForSingleObject(&ksem, 0u, 0u, 0u, &zeroTimeout);
+        out->semaphorePrevCount = static_cast<uint32_t>(kPrev);
+        if (ks1 == 0 && ksTo == 0x00000102 && kPrev == 0 && kOver < 0 && ks2 == 0 && ks3 == 0 && ks4 == 0x00000102) {
+            out->semaphoreOk = 1u;
+        }
+
+        // 5. KMUTEX: init -> Wait (depth 1) -> Recursive Wait (depth 2) -> Release (prev=-1) -> Release (prev=0 -> free!) -> Extra release rejected
+        micant::abi::MicaKMutex kmtx{};
+        KeInitializeMutex(&kmtx, 0u);
+        int32_t km1 = KeWaitForSingleObject(&kmtx, 0u, 0u, 0u, &zeroTimeout);
+        int32_t km2 = KeWaitForSingleObject(&kmtx, 0u, 0u, 0u, &zeroTimeout);
+        int32_t kr1 = KeReleaseMutex(&kmtx, 0u);
+        int32_t kr2 = KeReleaseMutex(&kmtx, 0u);
+        int32_t kr3 = KeReleaseMutex(&kmtx, 0u); // Must reject (-1, no longer owned)
+        out->mutexPrevState = static_cast<uint32_t>(kr2);
+        if (km1 == 0 && km2 == 0 && kr1 == -1 && kr2 == 0 && kr3 < 0 && kmtx.signalState == 1) {
+            out->mutexOk = 1u;
+        }
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaObSyncAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
     irp->ioStatus.status = static_cast<int32_t>(0xC0000010u);
     irp->ioStatus.information = 0;
     IoCompleteRequest(irp, 0);
@@ -442,6 +576,6 @@ extern "C" int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* /
 
     drv->majorFunction[micant::abi::MICA_IRP_MJ_DEVICE_CONTROL] = &DiagDeviceControl;
     drv->driverUnload = &DiagDriverUnload;
-    DbgPrint("[micadiag.sys] DriverEntry OK -> Registered \\Device\\MicaDiag (35 WDK+HAL+KeSMP+MmHMB ntoskrnl.exe IAT exports bound)!");
+    DbgPrint("[micadiag.sys] DriverEntry OK -> Registered \\Device\\MicaDiag (43 WDK+HAL+KeSMP+MmHMB+ObSync ntoskrnl.exe IAT exports bound)!");
     return 0;
 }

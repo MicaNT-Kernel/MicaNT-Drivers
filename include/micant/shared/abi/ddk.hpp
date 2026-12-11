@@ -42,6 +42,7 @@ inline constexpr uint32_t MICA_IOCTL_DIAG_WDK_AUDIT      = 0x0022003Cu;
 inline constexpr uint32_t MICA_IOCTL_DIAG_HAL_AUDIT      = 0x00220040u;
 inline constexpr uint32_t MICA_IOCTL_DIAG_SMP_SCHED_AUDIT = 0x00220044u;
 inline constexpr uint32_t MICA_IOCTL_DIAG_MM_HMB_AUDIT    = 0x00220048u;
+inline constexpr uint32_t MICA_IOCTL_DIAG_OB_SYNC_AUDIT   = 0x0022004Cu;
 
 inline constexpr uint32_t MICA_SYSINFO_MODULE_CLASS = 11u; // SystemModuleInformation
 
@@ -106,6 +107,32 @@ struct MicaDriverObject {
     MicaDriverUnloadFn   driverUnload{nullptr};
     MicaDriverDispatchFn majorFunction[MICA_IRP_MJ_MAXIMUM]{};
     char                 driverName[48]{};
+};
+
+// Authentic Ring-0 Kernel Dispatcher Synchronization Objects (KEVENT, KSEMAPHORE, KMUTEX)
+struct MicaKEvent {
+    uint8_t  type{0};        // 0 = NotificationEvent, 1 = SynchronizationEvent
+    uint8_t  reserved[3]{};
+    int32_t  signalState{0}; // 0 = nonsignaled, 1 = signaled
+    uint64_t spinLock{0};
+};
+
+struct MicaKSemaphore {
+    uint8_t  type{5};        // 5 = SemaphoreObject
+    uint8_t  reserved[3]{};
+    int32_t  signalState{0}; // Current count
+    int32_t  limit{1};       // Maximum count
+    uint32_t pad{0};
+    uint64_t spinLock{0};
+};
+
+struct MicaKMutex {
+    uint8_t  type{2};        // 2 = MutantObject
+    uint8_t  reserved[3]{};
+    int32_t  signalState{1}; // 1 = unowned/signaled, <=0 = owned (1 - recursionCount)
+    uint32_t ownerCore{0xFFFFFFFFu};
+    uint32_t recursionCount{0};
+    uint64_t spinLock{0};
 };
 
 #pragma pack(push, 1)
@@ -285,6 +312,23 @@ struct MicaMmHmbAuditReply {
     uint32_t reserved;
 };
 
+struct MicaObSyncAuditReply {
+    uint32_t magic;                  // 0x4F425339 ('OBS9')
+    uint32_t notifEventOk;           // 1 if KeInitializeEvent(Notification)/Set/Wait/Reset OK
+    uint32_t syncEventAutoResetOk;   // 1 if SynchronizationEvent auto-reset on KeWaitForSingleObject
+    uint32_t dpcCrossCoreWakeOk;     // 1 if AP Core 2 DPC called KeSetEvent while BSP blocked in KeWaitForSingleObject
+    uint32_t dpcWakeCoreApic;        // Hardware APIC ID observed inside DPC wakeup callback (2)
+    uint32_t dpcWakeWaitIters;       // Real wait iterations observed before AP Core 2 DPC woke BSP
+    uint32_t semaphoreOk;            // 1 if KeInitializeSemaphore/Wait/Release + limit check OK
+    uint32_t semaphorePrevCount;     // Previous count returned by KeReleaseSemaphore
+    uint32_t mutexOk;                // 1 if KeInitializeMutex/Wait/RecursiveWait/Release/Release OK
+    uint32_t mutexPrevState;         // Previous state returned by final KeReleaseMutex
+    uint32_t waitTimeoutOk;          // 1 if non-signaled zero-timeout KeWaitForSingleObject returned STATUS_TIMEOUT
+    uint32_t callerCore;             // Hardware APIC ID of BSP caller (0)
+    uint32_t exportsTested;          // 8 (all 8 new Ke* dispatcher exports!)
+    uint32_t reserved[3];
+};
+
 struct MicaSystemModuleSnapshot {
     uint32_t              moduleCount;
     uint32_t              smepCoresMask;
@@ -319,6 +363,10 @@ static_assert(sizeof(MicaExt4RenameReq) == 128, "MicaExt4RenameReq ABI mismatch"
 static_assert(sizeof(MicaWdkAuditReply) == 36, "MicaWdkAuditReply ABI mismatch");
 static_assert(sizeof(MicaSmpSchedAuditReply) == 64, "MicaSmpSchedAuditReply ABI mismatch");
 static_assert(sizeof(MicaMmHmbAuditReply) == 64, "MicaMmHmbAuditReply ABI mismatch");
+static_assert(sizeof(MicaObSyncAuditReply) == 64, "MicaObSyncAuditReply ABI mismatch");
+static_assert(sizeof(MicaKEvent) == 16, "MicaKEvent ABI mismatch");
+static_assert(sizeof(MicaKSemaphore) == 24, "MicaKSemaphore ABI mismatch");
+static_assert(sizeof(MicaKMutex) == 24, "MicaKMutex ABI mismatch");
 static_assert(sizeof(MicaSystemModuleSnapshot) == 56 + 16 * 136, "MicaSystemModuleSnapshot ABI mismatch");
 
 } // namespace micant::abi
