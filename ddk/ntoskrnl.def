@@ -47,3 +47,18 @@ EXPORTS
     KeReleaseSemaphore
     KeInitializeMutex
     KeReleaseMutex
+    ObRegisterCallbacks
+    ObUnRegisterCallbacks
+    ExInitializeResourceLite
+    ExDeleteResourceLite
+    ExAcquireResourceSharedLite
+    ExAcquireResourceExclusiveLite
+    ExReleaseResourceLite
+    ExInitializeFastMutex
+    ExAcquireFastMutex
+    ExReleaseFastMutex
+    ExInitializePushLock
+    ExAcquirePushLockExclusive
+    ExReleasePushLockExclusive
+    ExAcquirePushLockShared
+    ExReleasePushLockShared

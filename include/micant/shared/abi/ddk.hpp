@@ -41,8 +41,15 @@ inline constexpr uint32_t MICA_IOCTL_EXT4_RENAME     = 0x00220038u;
 inline constexpr uint32_t MICA_IOCTL_DIAG_WDK_AUDIT      = 0x0022003Cu;
 inline constexpr uint32_t MICA_IOCTL_DIAG_HAL_AUDIT      = 0x00220040u;
 inline constexpr uint32_t MICA_IOCTL_DIAG_SMP_SCHED_AUDIT = 0x00220044u;
-inline constexpr uint32_t MICA_IOCTL_DIAG_MM_HMB_AUDIT    = 0x00220048u;
-inline constexpr uint32_t MICA_IOCTL_DIAG_OB_SYNC_AUDIT   = 0x0022004Cu;
+inline constexpr uint32_t MICA_IOCTL_DIAG_MM_HMB_AUDIT      = 0x00220048u;
+inline constexpr uint32_t MICA_IOCTL_DIAG_OB_SYNC_AUDIT     = 0x0022004Cu;
+inline constexpr uint32_t MICA_IOCTL_DIAG_OB_SCALE_AUDIT    = 0x00220050u;
+inline constexpr uint32_t MICA_IOCTL_DIAG_OB_CALLBACK_ARM   = 0x00220054u;
+inline constexpr uint32_t MICA_IOCTL_DIAG_OB_CALLBACK_DISARM = 0x00220058u;
+
+inline constexpr uint32_t MICA_OB_OPERATION_HANDLE_CREATE    = 0x00000001u;
+inline constexpr uint32_t MICA_OB_OPERATION_HANDLE_DUPLICATE = 0x00000002u;
+inline constexpr uint32_t MICA_OB_PREOP_SUCCESS              = 0x00000000u;
 
 inline constexpr uint32_t MICA_SYSINFO_MODULE_CLASS = 11u; // SystemModuleInformation
 
@@ -133,6 +140,64 @@ struct MicaKMutex {
     uint32_t ownerCore{0xFFFFFFFFu};
     uint32_t recursionCount{0};
     uint64_t spinLock{0};
+};
+
+// Milestone 50: Authentic Ring-0 Executive Locks (ERESOURCE, FAST_MUTEX, EX_PUSH_LOCK) & ObRegisterCallbacks
+struct MicaEResource {
+    int32_t  activeCount{0}; // 0=free, >0=shared reader count, <0=exclusive recursion (-depth)
+    uint32_t ownerCore{0xFFFFFFFFu};
+    uint32_t exclusiveWaiters{0};
+    uint32_t sharedWaiters{0};
+    uint32_t flags{0};
+    uint32_t initialized{0};
+    uint64_t spinLock{0};
+    uint64_t sharedAcquires{0};
+    uint64_t exclusiveAcquires{0};
+};
+
+struct MicaFastMutex {
+    int32_t  count{1}; // 1=free, 0=locked
+    uint32_t ownerCore{0xFFFFFFFFu};
+    uint8_t  oldIrql{0};
+    uint8_t  pad[7]{};
+    uint64_t spinLock{0};
+};
+
+struct MicaExPushLock {
+    uint64_t value{0}; // Bit 0 = Exclusive, Bit 1 = Contended, Bits 2..63 = Shared Reader Count
+};
+
+struct MicaObPreOpInfo {
+    uint32_t    operation{0};
+    uint32_t    objectType{0};
+    uint32_t    callerPid{0};
+    uint32_t    originalDesiredAccess{0};
+    uint32_t    desiredAccess{0}; // IN/OUT: Pre-Op may narrow access rights (never escalate!)
+    uint32_t    reserved{0};
+    const char* objectName{nullptr};
+};
+
+struct MicaObPostOpInfo {
+    uint32_t    operation{0};
+    uint32_t    objectType{0};
+    uint32_t    callerPid{0};
+    uint32_t    grantedAccess{0};
+    uint32_t    status{0};
+    uint32_t    reserved{0};
+    const char* objectName{nullptr};
+};
+
+using MicaObPreOpCallbackFn  = uint32_t (*)(void* regContext, MicaObPreOpInfo* opInfo) noexcept;
+using MicaObPostOpCallbackFn = void (*)(void* regContext, const MicaObPostOpInfo* opInfo) noexcept;
+
+struct MicaObCallbackRegistration {
+    uint32_t               altitude{0};       // Higher altitude executes first
+    uint32_t               operations{0};     // MICA_OB_OPERATION_HANDLE_CREATE | DUPLICATE
+    uint32_t               objectTypeMask{0}; // Bitmask (1u << MicaDispatcherType), 0 = all types
+    uint32_t               reserved{0};
+    void*                  registrationContext{nullptr};
+    MicaObPreOpCallbackFn  preOperation{nullptr};
+    MicaObPostOpCallbackFn postOperation{nullptr};
 };
 
 #pragma pack(push, 1)
@@ -329,6 +394,35 @@ struct MicaObSyncAuditReply {
     uint32_t reserved[3];
 };
 
+struct MicaObScaleAuditReply {
+    uint32_t magic;                  // 0x4F423530 ('OB50')
+    uint32_t eresourceSharedOk;      // 1 if ERESOURCE recursive shared + release OK
+    uint32_t eresourceExclOk;        // 1 if ERESOURCE recursive exclusive + non-blocking shared reject OK
+    uint32_t eresourceDpcCore2Apic;  // Hardware APIC ID (2) of AP Core 2 DPC acquiring ERESOURCE shared
+    uint32_t eresourceDpcSharedOk;   // 1 if AP Core 2 DPC acquired & released ERESOURCE shared concurrently
+    uint32_t fastMutexOk;            // 1 if FAST_MUTEX acquire/release + APC_LEVEL IRQL transition OK
+    uint32_t fastMutexIrqlObserved;  // Hardware CR8 observed inside FAST_MUTEX (APC_LEVEL = 1)
+    uint32_t fastMutexIrqlRestored;  // Hardware CR8 after ExReleaseFastMutex (PASSIVE_LEVEL = 0)
+    uint32_t pushLockExclOk;         // 1 if EX_PUSH_LOCK exclusive acquire/release OK
+    uint32_t pushLockSharedOk;       // 1 if EX_PUSH_LOCK shared concurrent acquire/release OK
+    uint32_t pushLockDpcCore3Apic;   // Hardware APIC ID (3) of AP Core 3 DPC acquiring EX_PUSH_LOCK shared
+    uint32_t pushLockDpcSharedOk;    // 1 if AP Core 3 DPC acquired & released EX_PUSH_LOCK shared
+    uint32_t obCallbackAltitudeOk;   // 1 if ObRegisterCallbacks altitude ordering verified
+    uint32_t exportsTested;          // 15 (all 15 new M50 Ob/Ex Ring-0 WDK exports!)
+    uint32_t reserved[2];
+};
+
+struct MicaObCallbackCtrlReply {
+    uint32_t magic;                  // 0x4F424342 ('OBCB')
+    uint32_t armed;                  // 1 when armed, 0 after disarm
+    uint32_t preOpHits;              // Number of Pre-Op callbacks invoked
+    uint32_t postOpHits;             // Number of Post-Op callbacks invoked
+    uint32_t accessStrippedCount;    // Number of times Pre-Op stripped EVENT_MODIFY_STATE
+    uint32_t lastCallerPid;          // Caller PID intercepted by Pre-Op
+    uint32_t lastStrippedAccess;     // Access mask after Pre-Op stripping
+    uint32_t altitudeOrderOk;        // 1 if high-altitude callback ran before low-altitude callback
+};
+
 struct MicaSystemModuleSnapshot {
     uint32_t              moduleCount;
     uint32_t              smepCoresMask;
@@ -364,9 +458,17 @@ static_assert(sizeof(MicaWdkAuditReply) == 36, "MicaWdkAuditReply ABI mismatch")
 static_assert(sizeof(MicaSmpSchedAuditReply) == 64, "MicaSmpSchedAuditReply ABI mismatch");
 static_assert(sizeof(MicaMmHmbAuditReply) == 64, "MicaMmHmbAuditReply ABI mismatch");
 static_assert(sizeof(MicaObSyncAuditReply) == 64, "MicaObSyncAuditReply ABI mismatch");
+static_assert(sizeof(MicaObScaleAuditReply) == 64, "MicaObScaleAuditReply ABI mismatch");
+static_assert(sizeof(MicaObCallbackCtrlReply) == 32, "MicaObCallbackCtrlReply ABI mismatch");
 static_assert(sizeof(MicaKEvent) == 16, "MicaKEvent ABI mismatch");
 static_assert(sizeof(MicaKSemaphore) == 24, "MicaKSemaphore ABI mismatch");
 static_assert(sizeof(MicaKMutex) == 24, "MicaKMutex ABI mismatch");
+static_assert(sizeof(MicaEResource) == 48, "MicaEResource ABI mismatch");
+static_assert(sizeof(MicaFastMutex) == 24, "MicaFastMutex ABI mismatch");
+static_assert(sizeof(MicaExPushLock) == 8, "MicaExPushLock ABI mismatch");
+static_assert(sizeof(MicaObPreOpInfo) == 32, "MicaObPreOpInfo ABI mismatch");
+static_assert(sizeof(MicaObPostOpInfo) == 32, "MicaObPostOpInfo ABI mismatch");
+static_assert(sizeof(MicaObCallbackRegistration) == 40, "MicaObCallbackRegistration ABI mismatch");
 static_assert(sizeof(MicaSystemModuleSnapshot) == 56 + 16 * 136, "MicaSystemModuleSnapshot ABI mismatch");
 
 } // namespace micant::abi

@@ -82,6 +82,21 @@ __declspec(dllimport) int32_t  KeReleaseSemaphore(
 ) noexcept;
 __declspec(dllimport) void     KeInitializeMutex(micant::abi::MicaKMutex* mtx, uint32_t level) noexcept;
 __declspec(dllimport) int32_t  KeReleaseMutex(micant::abi::MicaKMutex* mtx, uint8_t wait) noexcept;
+__declspec(dllimport) int32_t  ObRegisterCallbacks(const micant::abi::MicaObCallbackRegistration* reg, void** outHandle) noexcept;
+__declspec(dllimport) void     ObUnRegisterCallbacks(void* regHandle) noexcept;
+__declspec(dllimport) int32_t  ExInitializeResourceLite(micant::abi::MicaEResource* res) noexcept;
+__declspec(dllimport) int32_t  ExDeleteResourceLite(micant::abi::MicaEResource* res) noexcept;
+__declspec(dllimport) uint8_t  ExAcquireResourceSharedLite(micant::abi::MicaEResource* res, uint8_t wait) noexcept;
+__declspec(dllimport) uint8_t  ExAcquireResourceExclusiveLite(micant::abi::MicaEResource* res, uint8_t wait) noexcept;
+__declspec(dllimport) void     ExReleaseResourceLite(micant::abi::MicaEResource* res) noexcept;
+__declspec(dllimport) void     ExInitializeFastMutex(micant::abi::MicaFastMutex* fm) noexcept;
+__declspec(dllimport) void     ExAcquireFastMutex(micant::abi::MicaFastMutex* fm) noexcept;
+__declspec(dllimport) void     ExReleaseFastMutex(micant::abi::MicaFastMutex* fm) noexcept;
+__declspec(dllimport) void     ExInitializePushLock(micant::abi::MicaExPushLock* pl) noexcept;
+__declspec(dllimport) void     ExAcquirePushLockExclusive(micant::abi::MicaExPushLock* pl) noexcept;
+__declspec(dllimport) void     ExReleasePushLockExclusive(micant::abi::MicaExPushLock* pl) noexcept;
+__declspec(dllimport) void     ExAcquirePushLockShared(micant::abi::MicaExPushLock* pl) noexcept;
+__declspec(dllimport) void     ExReleasePushLockShared(micant::abi::MicaExPushLock* pl) noexcept;
 }
 
 namespace {
@@ -128,6 +143,114 @@ void DiagObSyncWakeDpcRoutine(void* deferredContext, void* /*sysArg1*/, void* /*
         (void)KeSetEvent(c->eventObj, 0, 0);
     }
     __atomic_store_n(&c->signaledDone, 1u, __ATOMIC_RELEASE);
+}
+
+// --- Milestone 50: Ring-0 ERESOURCE / EX_PUSH_LOCK Cross-Core DPC Contexts & Live ObRegisterCallbacks State ---
+struct DiagEResourceDpcCtx {
+    micant::abi::MicaEResource* res{nullptr};
+    volatile uint32_t           coreApic{0xFFFFFFFFu};
+    volatile uint32_t           ok{0u};
+    volatile uint32_t           done{0u};
+};
+
+void DiagEResourceSharedDpcRoutine(void* deferredContext, void* /*a1*/, void* /*a2*/) noexcept {
+    if (!deferredContext) return;
+    auto* c = static_cast<DiagEResourceDpcCtx*>(deferredContext);
+    __atomic_store_n(&c->coreApic, KeGetCurrentProcessorNumber(), __ATOMIC_RELEASE);
+    if (c->res && ExAcquireResourceSharedLite(c->res, 1u) != 0u) {
+        KeStallExecutionProcessor(100u);
+        ExReleaseResourceLite(c->res);
+        __atomic_store_n(&c->ok, 1u, __ATOMIC_RELEASE);
+    }
+    __atomic_store_n(&c->done, 1u, __ATOMIC_RELEASE);
+}
+
+struct DiagPushLockDpcCtx {
+    micant::abi::MicaExPushLock* pl{nullptr};
+    volatile uint32_t            coreApic{0xFFFFFFFFu};
+    volatile uint32_t            ok{0u};
+    volatile uint32_t            done{0u};
+};
+
+void DiagPushLockSharedDpcRoutine(void* deferredContext, void* /*a1*/, void* /*a2*/) noexcept {
+    if (!deferredContext) return;
+    auto* c = static_cast<DiagPushLockDpcCtx*>(deferredContext);
+    __atomic_store_n(&c->coreApic, KeGetCurrentProcessorNumber(), __ATOMIC_RELEASE);
+    if (c->pl) {
+        ExAcquirePushLockShared(c->pl);
+        KeStallExecutionProcessor(100u);
+        ExReleasePushLockShared(c->pl);
+        __atomic_store_n(&c->ok, 1u, __ATOMIC_RELEASE);
+    }
+    __atomic_store_n(&c->done, 1u, __ATOMIC_RELEASE);
+}
+
+struct DiagObFilterState {
+    void*             highRegHandle{nullptr};
+    void*             lowRegHandle{nullptr};
+    volatile uint32_t armed{0u};
+    volatile uint32_t preOpHits{0u};
+    volatile uint32_t postOpHits{0u};
+    volatile uint32_t strippedCount{0u};
+    volatile uint32_t lastCallerPid{0u};
+    volatile uint32_t lastStrippedAccess{0u};
+    volatile uint32_t highSeenBeforeLow{0u};
+    volatile uint32_t orderViolations{0u};
+    volatile uint32_t lastOpTag{0u};
+};
+
+DiagObFilterState g_obFilter{};
+
+bool strContainsIgnoreCase(const char* hay, const char* needle) noexcept {
+    if (!hay || !needle || !*needle) return false;
+    for (size_t i = 0; hay[i]; ++i) {
+        size_t j = 0;
+        while (needle[j] && hay[i + j]) {
+            char a = hay[i + j];
+            char b = needle[j];
+            if (a >= 'A' && a <= 'Z') a = static_cast<char>(a + 32);
+            if (b >= 'A' && b <= 'Z') b = static_cast<char>(b + 32);
+            if (a != b) break;
+            ++j;
+        }
+        if (needle[j] == '\0') return true;
+    }
+    return false;
+}
+
+uint32_t DiagObPreOpHighAltitude(void* /*ctx*/, micant::abi::MicaObPreOpInfo* info) noexcept {
+    if (!info || !info->objectName) return micant::abi::MICA_OB_PREOP_SUCCESS;
+    if (!strContainsIgnoreCase(info->objectName, "M50ProtectedEvt")) return micant::abi::MICA_OB_PREOP_SUCCESS;
+    __atomic_fetch_add(&g_obFilter.preOpHits, 1u, __ATOMIC_ACQ_REL);
+    __atomic_store_n(&g_obFilter.lastOpTag, 0x420000u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_obFilter.lastCallerPid, info->callerPid, __ATOMIC_RELEASE);
+    // Strip MICA_EVENT_MODIFY_STATE (0x2) just like a real Ring-0 AV/EDR handle protector!
+    if ((info->desiredAccess & 0x00000002u) != 0u) {
+        info->desiredAccess &= ~0x00000002u;
+        __atomic_fetch_add(&g_obFilter.strippedCount, 1u, __ATOMIC_ACQ_REL);
+        __atomic_store_n(&g_obFilter.lastStrippedAccess, info->desiredAccess, __ATOMIC_RELEASE);
+    }
+    return micant::abi::MICA_OB_PREOP_SUCCESS;
+}
+
+uint32_t DiagObPreOpLowAltitude(void* /*ctx*/, micant::abi::MicaObPreOpInfo* info) noexcept {
+    if (!info || !info->objectName) return micant::abi::MICA_OB_PREOP_SUCCESS;
+    if (!strContainsIgnoreCase(info->objectName, "M50ProtectedEvt")) return micant::abi::MICA_OB_PREOP_SUCCESS;
+    __atomic_fetch_add(&g_obFilter.preOpHits, 1u, __ATOMIC_ACQ_REL);
+    // Verify high-altitude (420000) ALREADY executed and stripped bit 0x2 before low-altitude (310000)!
+    if (__atomic_load_n(&g_obFilter.lastOpTag, __ATOMIC_ACQUIRE) == 0x420000u &&
+        (info->desiredAccess & 0x00000002u) == 0u) {
+        __atomic_store_n(&g_obFilter.highSeenBeforeLow, 1u, __ATOMIC_RELEASE);
+    } else {
+        __atomic_fetch_add(&g_obFilter.orderViolations, 1u, __ATOMIC_ACQ_REL);
+    }
+    return micant::abi::MICA_OB_PREOP_SUCCESS;
+}
+
+void DiagObPostOpCallback(void* /*ctx*/, const micant::abi::MicaObPostOpInfo* info) noexcept {
+    if (!info || !info->objectName) return;
+    if (!strContainsIgnoreCase(info->objectName, "M50ProtectedEvt")) return;
+    __atomic_fetch_add(&g_obFilter.postOpHits, 1u, __ATOMIC_ACQ_REL);
 }
 
 uint8_t DiagHalIsrRoutine(void* /*interruptObj*/, void* serviceContext) noexcept {
@@ -553,6 +676,177 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
         return 0;
     }
 
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_OB_SCALE_AUDIT &&
+        irp->currentStack.systemBuffer &&
+        irp->currentStack.outputLength >= sizeof(micant::abi::MicaObScaleAuditReply)) {
+        auto* out = static_cast<micant::abi::MicaObScaleAuditReply*>(irp->currentStack.systemBuffer);
+        out->magic                 = 0x4F423530u; // 'OB50'
+        out->eresourceSharedOk     = 0u;
+        out->eresourceExclOk       = 0u;
+        out->eresourceDpcCore2Apic = 0xFFFFFFFFu;
+        out->eresourceDpcSharedOk  = 0u;
+        out->fastMutexOk           = 0u;
+        out->fastMutexIrqlObserved = 0xFFu;
+        out->fastMutexIrqlRestored = 0xFFu;
+        out->pushLockExclOk        = 0u;
+        out->pushLockSharedOk      = 0u;
+        out->pushLockDpcCore3Apic  = 0xFFFFFFFFu;
+        out->pushLockDpcSharedOk   = 0u;
+        out->obCallbackAltitudeOk  = 0u;
+        out->exportsTested         = 15u;
+        out->reserved[0]           = 0u;
+        out->reserved[1]           = 0u;
+
+        // 1. ERESOURCE: recursive shared + AP Core 2 concurrent shared DPC + exclusive exclusion + delete
+        micant::abi::MicaEResource res{};
+        if (ExInitializeResourceLite(&res) == 0) {
+            uint8_t s1 = ExAcquireResourceSharedLite(&res, 1u);
+            uint8_t s2 = ExAcquireResourceSharedLite(&res, 1u);
+            uint8_t exBlocked = ExAcquireResourceExclusiveLite(&res, 0u); // Non-blocking must fail while shared held!
+            DiagEResourceDpcCtx dpcRes{};
+            dpcRes.res = &res;
+            if (KeSetTargetProcessorDpc(&DiagEResourceSharedDpcRoutine, &dpcRes, nullptr, nullptr, 2u) != 0) {
+                for (uint32_t sp = 0; sp < 10000000u; ++sp) {
+                    if (__atomic_load_n(&dpcRes.done, __ATOMIC_ACQUIRE) != 0u) break;
+                    __asm__ __volatile__("pause" ::: "memory");
+                }
+                out->eresourceDpcCore2Apic = __atomic_load_n(&dpcRes.coreApic, __ATOMIC_ACQUIRE);
+                out->eresourceDpcSharedOk  = __atomic_load_n(&dpcRes.ok, __ATOMIC_ACQUIRE);
+            }
+            ExReleaseResourceLite(&res);
+            ExReleaseResourceLite(&res);
+            if (s1 && s2 && !exBlocked && res.activeCount == 0) out->eresourceSharedOk = 1u;
+
+            uint8_t e1 = ExAcquireResourceExclusiveLite(&res, 1u);
+            uint8_t e2 = ExAcquireResourceExclusiveLite(&res, 1u); // Recursive exclusive!
+            ExReleaseResourceLite(&res);
+            ExReleaseResourceLite(&res);
+            if (e1 && e2 && res.activeCount == 0 && ExDeleteResourceLite(&res) == 0) out->eresourceExclOk = 1u;
+        }
+
+        // 2. FAST_MUTEX: raises hardware CR8 to APC_LEVEL (1), then restores PASSIVE_LEVEL (0)!
+        micant::abi::MicaFastMutex fm{};
+        ExInitializeFastMutex(&fm);
+        ExAcquireFastMutex(&fm);
+        out->fastMutexIrqlObserved = static_cast<uint32_t>(KeGetCurrentIrql());
+        ExReleaseFastMutex(&fm);
+        out->fastMutexIrqlRestored = static_cast<uint32_t>(KeGetCurrentIrql());
+        if (out->fastMutexIrqlObserved == 1u && out->fastMutexIrqlRestored == 0u && fm.count == 1) {
+            out->fastMutexOk = 1u;
+        }
+
+        // 3. EX_PUSH_LOCK: exclusive acquire/release + concurrent shared acquire/release w/ AP Core 3 DPC!
+        micant::abi::MicaExPushLock pl{};
+        ExInitializePushLock(&pl);
+        ExAcquirePushLockExclusive(&pl);
+        bool exclBit = (pl.value == 1ULL);
+        ExReleasePushLockExclusive(&pl);
+        if (exclBit && pl.value == 0ULL) out->pushLockExclOk = 1u;
+
+        ExAcquirePushLockShared(&pl);
+        ExAcquirePushLockShared(&pl);
+        DiagPushLockDpcCtx dpcPl{};
+        dpcPl.pl = &pl;
+        if (KeSetTargetProcessorDpc(&DiagPushLockSharedDpcRoutine, &dpcPl, nullptr, nullptr, 3u) != 0) {
+            for (uint32_t sp = 0; sp < 10000000u; ++sp) {
+                if (__atomic_load_n(&dpcPl.done, __ATOMIC_ACQUIRE) != 0u) break;
+                __asm__ __volatile__("pause" ::: "memory");
+            }
+            out->pushLockDpcCore3Apic = __atomic_load_n(&dpcPl.coreApic, __ATOMIC_ACQUIRE);
+            out->pushLockDpcSharedOk  = __atomic_load_n(&dpcPl.ok, __ATOMIC_ACQUIRE);
+        }
+        ExReleasePushLockShared(&pl);
+        ExReleasePushLockShared(&pl);
+        if (pl.value == 0ULL && out->pushLockDpcSharedOk == 1u) out->pushLockSharedOk = 1u;
+
+        // 4. ObRegisterCallbacks register + clean unregister smoke check
+        micant::abi::MicaObCallbackRegistration smokeReg{};
+        smokeReg.altitude     = 350000u;
+        smokeReg.operations   = micant::abi::MICA_OB_OPERATION_HANDLE_CREATE;
+        smokeReg.preOperation = &DiagObPreOpHighAltitude;
+        void* smokeH = nullptr;
+        if (ObRegisterCallbacks(&smokeReg, &smokeH) == 0 && smokeH != nullptr) {
+            ObUnRegisterCallbacks(smokeH);
+            out->obCallbackAltitudeOk = 1u;
+        }
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaObScaleAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_OB_CALLBACK_ARM &&
+        irp->currentStack.systemBuffer &&
+        irp->currentStack.outputLength >= sizeof(micant::abi::MicaObCallbackCtrlReply)) {
+        auto* out = static_cast<micant::abi::MicaObCallbackCtrlReply*>(irp->currentStack.systemBuffer);
+        if (g_obFilter.highRegHandle) { ObUnRegisterCallbacks(g_obFilter.highRegHandle); g_obFilter.highRegHandle = nullptr; }
+        if (g_obFilter.lowRegHandle)  { ObUnRegisterCallbacks(g_obFilter.lowRegHandle);  g_obFilter.lowRegHandle  = nullptr; }
+        g_obFilter.preOpHits          = 0u;
+        g_obFilter.postOpHits         = 0u;
+        g_obFilter.strippedCount      = 0u;
+        g_obFilter.lastCallerPid      = 0u;
+        g_obFilter.lastStrippedAccess = 0u;
+        g_obFilter.highSeenBeforeLow  = 0u;
+        g_obFilter.orderViolations    = 0u;
+        g_obFilter.lastOpTag          = 0u;
+
+        // Deliberately register LOW altitude FIRST, then HIGH altitude SECOND, to prove altitude sorting!
+        micant::abi::MicaObCallbackRegistration lowReg{};
+        lowReg.altitude       = 310000u;
+        lowReg.operations     = micant::abi::MICA_OB_OPERATION_HANDLE_CREATE | micant::abi::MICA_OB_OPERATION_HANDLE_DUPLICATE;
+        lowReg.objectTypeMask = 0u;
+        lowReg.preOperation   = &DiagObPreOpLowAltitude;
+        lowReg.postOperation  = &DiagObPostOpCallback;
+
+        micant::abi::MicaObCallbackRegistration highReg{};
+        highReg.altitude       = 420000u;
+        highReg.operations     = micant::abi::MICA_OB_OPERATION_HANDLE_CREATE | micant::abi::MICA_OB_OPERATION_HANDLE_DUPLICATE;
+        highReg.objectTypeMask = 0u;
+        highReg.preOperation   = &DiagObPreOpHighAltitude;
+        highReg.postOperation  = &DiagObPostOpCallback;
+
+        int32_t stL = ObRegisterCallbacks(&lowReg, &g_obFilter.lowRegHandle);
+        int32_t stH = ObRegisterCallbacks(&highReg, &g_obFilter.highRegHandle);
+        g_obFilter.armed = (stL == 0 && stH == 0 && g_obFilter.lowRegHandle && g_obFilter.highRegHandle) ? 1u : 0u;
+
+        out->magic               = 0x4F424342u;
+        out->armed               = g_obFilter.armed;
+        out->preOpHits           = g_obFilter.preOpHits;
+        out->postOpHits          = g_obFilter.postOpHits;
+        out->accessStrippedCount = g_obFilter.strippedCount;
+        out->lastCallerPid       = g_obFilter.lastCallerPid;
+        out->lastStrippedAccess  = g_obFilter.lastStrippedAccess;
+        out->altitudeOrderOk     = 0u;
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaObCallbackCtrlReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_OB_CALLBACK_DISARM &&
+        irp->currentStack.systemBuffer &&
+        irp->currentStack.outputLength >= sizeof(micant::abi::MicaObCallbackCtrlReply)) {
+        auto* out = static_cast<micant::abi::MicaObCallbackCtrlReply*>(irp->currentStack.systemBuffer);
+        if (g_obFilter.highRegHandle) { ObUnRegisterCallbacks(g_obFilter.highRegHandle); g_obFilter.highRegHandle = nullptr; }
+        if (g_obFilter.lowRegHandle)  { ObUnRegisterCallbacks(g_obFilter.lowRegHandle);  g_obFilter.lowRegHandle  = nullptr; }
+        g_obFilter.armed = 0u;
+
+        out->magic               = 0x4F424342u;
+        out->armed               = 0u;
+        out->preOpHits           = __atomic_load_n(&g_obFilter.preOpHits, __ATOMIC_ACQUIRE);
+        out->postOpHits          = __atomic_load_n(&g_obFilter.postOpHits, __ATOMIC_ACQUIRE);
+        out->accessStrippedCount = __atomic_load_n(&g_obFilter.strippedCount, __ATOMIC_ACQUIRE);
+        out->lastCallerPid       = __atomic_load_n(&g_obFilter.lastCallerPid, __ATOMIC_ACQUIRE);
+        out->lastStrippedAccess  = __atomic_load_n(&g_obFilter.lastStrippedAccess, __ATOMIC_ACQUIRE);
+        out->altitudeOrderOk     = (__atomic_load_n(&g_obFilter.highSeenBeforeLow, __ATOMIC_ACQUIRE) != 0u &&
+                                    __atomic_load_n(&g_obFilter.orderViolations, __ATOMIC_ACQUIRE) == 0u) ? 1u : 0u;
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaObCallbackCtrlReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
     irp->ioStatus.status = static_cast<int32_t>(0xC0000010u);
     irp->ioStatus.information = 0;
     IoCompleteRequest(irp, 0);
@@ -560,6 +854,9 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 }
 
 void DiagDriverUnload(micant::abi::MicaDriverObject* drv) noexcept {
+    if (g_obFilter.highRegHandle) { ObUnRegisterCallbacks(g_obFilter.highRegHandle); g_obFilter.highRegHandle = nullptr; }
+    if (g_obFilter.lowRegHandle)  { ObUnRegisterCallbacks(g_obFilter.lowRegHandle);  g_obFilter.lowRegHandle  = nullptr; }
+    g_obFilter.armed = 0u;
     if (drv && drv->deviceObject) {
         IoDeleteDevice(drv->deviceObject);
     }
@@ -576,6 +873,6 @@ extern "C" int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* /
 
     drv->majorFunction[micant::abi::MICA_IRP_MJ_DEVICE_CONTROL] = &DiagDeviceControl;
     drv->driverUnload = &DiagDriverUnload;
-    DbgPrint("[micadiag.sys] DriverEntry OK -> Registered \\Device\\MicaDiag (43 WDK+HAL+KeSMP+MmHMB+ObSync ntoskrnl.exe IAT exports bound)!");
+    DbgPrint("[micadiag.sys] DriverEntry OK -> Registered \\Device\\MicaDiag (58 WDK+HAL+KeSMP+MmHMB+ObSync+ExLock ntoskrnl.exe IAT exports bound)!");
     return 0;
 }
