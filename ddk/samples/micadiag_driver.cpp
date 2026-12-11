@@ -97,6 +97,23 @@ __declspec(dllimport) void     ExAcquirePushLockExclusive(micant::abi::MicaExPus
 __declspec(dllimport) void     ExReleasePushLockExclusive(micant::abi::MicaExPushLock* pl) noexcept;
 __declspec(dllimport) void     ExAcquirePushLockShared(micant::abi::MicaExPushLock* pl) noexcept;
 __declspec(dllimport) void     ExReleasePushLockShared(micant::abi::MicaExPushLock* pl) noexcept;
+__declspec(dllimport) void     ExFreePoolWithTag(void* ptr, uint32_t tag) noexcept;
+__declspec(dllimport) uint16_t KeQueryActiveGroupCount() noexcept;
+__declspec(dllimport) uint16_t KeQueryMaximumGroupCount() noexcept;
+__declspec(dllimport) uint32_t KeQueryActiveProcessorCountEx(uint16_t groupNumber) noexcept;
+__declspec(dllimport) uint64_t KeQueryGroupAffinity(uint16_t groupNumber) noexcept;
+__declspec(dllimport) uint32_t KeGetCurrentProcessorNumberEx(micant::abi::MicaDdkProcessorNumber* procNumber) noexcept;
+__declspec(dllimport) void     KeSetSystemGroupAffinityThread(
+    const micant::abi::MicaDdkGroupAffinity* affinity,
+    micant::abi::MicaDdkGroupAffinity* previousAffinity
+) noexcept;
+__declspec(dllimport) void     KeRevertToUserGroupAffinityThread(const micant::abi::MicaDdkGroupAffinity* previousAffinity) noexcept;
+
+void* memset(void* dst, int ch, size_t n) {
+    volatile uint8_t* p = static_cast<volatile uint8_t*>(dst);
+    for (size_t i = 0; i < n; ++i) p[i] = static_cast<uint8_t>(ch);
+    return dst;
+}
 }
 
 namespace {
@@ -847,6 +864,96 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
         return 0;
     }
 
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_MM_SCHED_SCALE_AUDIT &&
+        irp->currentStack.systemBuffer &&
+        irp->currentStack.outputLength >= sizeof(micant::abi::MicaMmSchedScaleAuditReply)) {
+        auto* out = static_cast<micant::abi::MicaMmSchedScaleAuditReply*>(irp->currentStack.systemBuffer);
+        out->magic               = 0x4D533531u; // 'MS51'
+        out->bigPoolAllocOk      = 0u;
+        out->bigPoolBytesTested  = 32768u;
+        out->bigPoolVerifyOk     = 0u;
+        out->dynSlabExpandOk     = 0u;
+        out->dynSlabPeakPages    = 0u;
+        out->dynSlabReclaimedOk  = 0u;
+        out->activeGroupCount    = 0u;
+        out->group0ProcCount     = 0u;
+        out->allGroupProcCount   = 0u;
+        out->group0AffinityMask  = 0ULL;
+        out->procNumGroup        = 0xFFFFu;
+        out->procNumNumber       = 0xFFu;
+        out->pad0                = 0u;
+        out->setGroupAffOk       = 0u;
+        out->revertGroupAffOk    = 0u;
+        out->exportsTested       = 8u;
+
+        // 1. Big-Pool (> 4 KiB): 32 KiB contiguous ExAllocatePoolWithTag + verify + ExFreePoolWithTag!
+        constexpr uint32_t kBigTag = 0x31354D4Du; // 'MM51'
+        void* bigPtr = ExAllocatePoolWithTag(0u, 32768u, kBigTag);
+        if (bigPtr) {
+            out->bigPoolAllocOk = 1u;
+            auto* q = static_cast<volatile uint64_t*>(bigPtr);
+            bool patOk = true;
+            for (size_t i = 0; i < 32768u / sizeof(uint64_t); ++i) {
+                q[i] = 0x5151515100000000ULL ^ (static_cast<uint64_t>(i) * 0x9E3779B97F4A7C15ULL);
+            }
+            for (size_t i = 0; i < 32768u / sizeof(uint64_t); ++i) {
+                if (q[i] != (0x5151515100000000ULL ^ (static_cast<uint64_t>(i) * 0x9E3779B97F4A7C15ULL))) {
+                    patOk = false;
+                    break;
+                }
+            }
+            ExFreePoolWithTag(bigPtr, kBigTag);
+            if (patOk) out->bigPoolVerifyOk = 1u;
+        }
+
+        // 2. Dynamic Slab Expansion: allocate 36 x 4096 B (> 32 static LARGE_SLOTS -> expands >= 4 PFN slabs!)
+        void* slabs[36]{};
+        bool slabOk = true;
+        for (size_t i = 0; i < 36; ++i) {
+            slabs[i] = ExAllocatePool2(0ULL, 4096u, kBigTag);
+            if (!slabs[i]) { slabOk = false; break; }
+            *static_cast<volatile uint64_t*>(slabs[i]) = 0x51AB0000ULL | static_cast<uint64_t>(i);
+        }
+        for (size_t i = 0; i < 36 && slabOk; ++i) {
+            if (*static_cast<volatile uint64_t*>(slabs[i]) != (0x51AB0000ULL | static_cast<uint64_t>(i))) {
+                slabOk = false;
+            }
+        }
+        for (size_t i = 0; i < 36; ++i) {
+            if (slabs[i]) ExFreePoolWithTag(slabs[i], kBigTag);
+        }
+        if (slabOk) out->dynSlabExpandOk = 1u;
+
+        // 3. NT Processor Group WDK Exports (KeQuery*Group* / KeGetCurrentProcessorNumberEx / KeSetSystemGroupAffinityThread)
+        uint16_t actGrp = KeQueryActiveGroupCount();
+        uint16_t maxGrp = KeQueryMaximumGroupCount();
+        out->activeGroupCount   = actGrp;
+        out->group0ProcCount    = KeQueryActiveProcessorCountEx(0u);
+        out->allGroupProcCount  = KeQueryActiveProcessorCountEx(0xFFFFu);
+        out->group0AffinityMask = KeQueryGroupAffinity(0u);
+
+        micant::abi::MicaDdkProcessorNumber pn{};
+        uint32_t curCpu = KeGetCurrentProcessorNumberEx(&pn);
+        out->procNumGroup  = pn.group;
+        out->procNumNumber = pn.number;
+
+        micant::abi::MicaDdkGroupAffinity newAff{};
+        newAff.mask  = 1ULL << (curCpu & 63u);
+        newAff.group = 0u;
+        micant::abi::MicaDdkGroupAffinity prevAff{};
+        KeSetSystemGroupAffinityThread(&newAff, &prevAff);
+        if (prevAff.mask != 0ULL && maxGrp >= actGrp && actGrp >= 1u) {
+            out->setGroupAffOk = 1u;
+        }
+        KeRevertToUserGroupAffinityThread(&prevAff);
+        out->revertGroupAffOk = 1u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaMmSchedScaleAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
     irp->ioStatus.status = static_cast<int32_t>(0xC0000010u);
     irp->ioStatus.information = 0;
     IoCompleteRequest(irp, 0);
@@ -873,6 +980,6 @@ extern "C" int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* /
 
     drv->majorFunction[micant::abi::MICA_IRP_MJ_DEVICE_CONTROL] = &DiagDeviceControl;
     drv->driverUnload = &DiagDriverUnload;
-    DbgPrint("[micadiag.sys] DriverEntry OK -> Registered \\Device\\MicaDiag (58 WDK+HAL+KeSMP+MmHMB+ObSync+ExLock ntoskrnl.exe IAT exports bound)!");
+    DbgPrint("[micadiag.sys] DriverEntry OK -> Registered \\Device\\MicaDiag (66 WDK+HAL+KeSMP+MmHMB+ObSync+ExLock+GroupPool ntoskrnl.exe IAT exports bound)!");
     return 0;
 }

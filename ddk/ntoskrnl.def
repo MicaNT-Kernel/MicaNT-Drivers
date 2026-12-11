@@ -62,3 +62,11 @@ EXPORTS
     ExReleasePushLockExclusive
     ExAcquirePushLockShared
     ExReleasePushLockShared
+    ExFreePoolWithTag
+    KeQueryActiveGroupCount
+    KeQueryMaximumGroupCount
+    KeQueryActiveProcessorCountEx
+    KeQueryGroupAffinity
+    KeGetCurrentProcessorNumberEx
+    KeSetSystemGroupAffinityThread
+    KeRevertToUserGroupAffinityThread

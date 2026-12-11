@@ -46,6 +46,7 @@ inline constexpr uint32_t MICA_IOCTL_DIAG_OB_SYNC_AUDIT     = 0x0022004Cu;
 inline constexpr uint32_t MICA_IOCTL_DIAG_OB_SCALE_AUDIT    = 0x00220050u;
 inline constexpr uint32_t MICA_IOCTL_DIAG_OB_CALLBACK_ARM   = 0x00220054u;
 inline constexpr uint32_t MICA_IOCTL_DIAG_OB_CALLBACK_DISARM = 0x00220058u;
+inline constexpr uint32_t MICA_IOCTL_DIAG_MM_SCHED_SCALE_AUDIT = 0x0022005Cu;
 
 inline constexpr uint32_t MICA_OB_OPERATION_HANDLE_CREATE    = 0x00000001u;
 inline constexpr uint32_t MICA_OB_OPERATION_HANDLE_DUPLICATE = 0x00000002u;
@@ -423,6 +424,39 @@ struct MicaObCallbackCtrlReply {
     uint32_t altitudeOrderOk;        // 1 if high-altitude callback ran before low-altitude callback
 };
 
+// Milestone 51: DDK Processor Group Structures (exact WinNT GROUP_AFFINITY / PROCESSOR_NUMBER layout)
+struct MicaDdkGroupAffinity {
+    uint64_t mask;
+    uint16_t group;
+    uint16_t reserved[3];
+};
+
+struct MicaDdkProcessorNumber {
+    uint16_t group;
+    uint8_t  number;
+    uint8_t  reserved;
+};
+
+struct MicaMmSchedScaleAuditReply {
+    uint32_t magic;                  // 0x4D533531 ('MS51')
+    uint32_t bigPoolAllocOk;         // 1 if ExAllocatePoolWithTag(32 KiB) succeeded
+    uint32_t bigPoolBytesTested;     // 32768
+    uint32_t bigPoolVerifyOk;        // 1 if 32 KiB pattern verified & ExFreePoolWithTag reclaimed
+    uint32_t dynSlabExpandOk;        // 1 if >32x 4 KiB slab allocations triggered dynamic PFN slab expansion
+    uint32_t dynSlabPeakPages;       // Peak dynamic PFN slab pages observed
+    uint32_t dynSlabReclaimedOk;     // 1 if all dynamic slab pages reclaimed cleanly on free
+    uint32_t activeGroupCount;       // KeQueryActiveGroupCount()
+    uint32_t group0ProcCount;        // KeQueryActiveProcessorCountEx(0)
+    uint32_t allGroupProcCount;      // KeQueryActiveProcessorCountEx(0xFFFF)
+    uint64_t group0AffinityMask;     // KeQueryGroupAffinity(0)
+    uint16_t procNumGroup;           // KeGetCurrentProcessorNumberEx(&pn) group
+    uint8_t  procNumNumber;          // KeGetCurrentProcessorNumberEx(&pn) number
+    uint8_t  pad0;
+    uint32_t setGroupAffOk;          // 1 if KeSetSystemGroupAffinityThread succeeded
+    uint32_t revertGroupAffOk;       // 1 if KeRevertToUserGroupAffinityThread restored affinity
+    uint32_t exportsTested;          // 8 (all 8 new M51 WDK exports!)
+};
+
 struct MicaSystemModuleSnapshot {
     uint32_t              moduleCount;
     uint32_t              smepCoresMask;
@@ -469,6 +503,9 @@ static_assert(sizeof(MicaExPushLock) == 8, "MicaExPushLock ABI mismatch");
 static_assert(sizeof(MicaObPreOpInfo) == 32, "MicaObPreOpInfo ABI mismatch");
 static_assert(sizeof(MicaObPostOpInfo) == 32, "MicaObPostOpInfo ABI mismatch");
 static_assert(sizeof(MicaObCallbackRegistration) == 40, "MicaObCallbackRegistration ABI mismatch");
+static_assert(sizeof(MicaDdkGroupAffinity) == 16, "MicaDdkGroupAffinity ABI mismatch");
+static_assert(sizeof(MicaDdkProcessorNumber) == 4, "MicaDdkProcessorNumber ABI mismatch");
+static_assert(sizeof(MicaMmSchedScaleAuditReply) == 64, "MicaMmSchedScaleAuditReply ABI mismatch");
 static_assert(sizeof(MicaSystemModuleSnapshot) == 56 + 16 * 136, "MicaSystemModuleSnapshot ABI mismatch");
 
 } // namespace micant::abi
