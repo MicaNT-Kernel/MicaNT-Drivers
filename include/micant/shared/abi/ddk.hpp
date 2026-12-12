@@ -47,6 +47,7 @@ inline constexpr uint32_t MICA_IOCTL_DIAG_OB_SCALE_AUDIT    = 0x00220050u;
 inline constexpr uint32_t MICA_IOCTL_DIAG_OB_CALLBACK_ARM   = 0x00220054u;
 inline constexpr uint32_t MICA_IOCTL_DIAG_OB_CALLBACK_DISARM = 0x00220058u;
 inline constexpr uint32_t MICA_IOCTL_DIAG_MM_SCHED_SCALE_AUDIT = 0x0022005Cu;
+inline constexpr uint32_t MICA_IOCTL_DIAG_BOOT_HAL_SEC_AUDIT   = 0x00220060u;
 
 inline constexpr uint32_t MICA_OB_OPERATION_HANDLE_CREATE    = 0x00000001u;
 inline constexpr uint32_t MICA_OB_OPERATION_HANDLE_DUPLICATE = 0x00000002u;
@@ -457,6 +458,48 @@ struct MicaMmSchedScaleAuditReply {
     uint32_t exportsTested;          // 8 (all 8 new M51 WDK exports!)
 };
 
+// Milestone 52: DDK IOMMU (VT-d DMAR), PCIe MSI-X & KPP/CFG Audit Structures
+struct MicaDdkIommuInfo {
+    uint32_t dmarFound;
+    uint32_t drhdCount;
+    uint32_t mmioMapped;
+    uint32_t hostAddrWidth;
+    uint64_t drhdPhysBase;
+    uint32_t versionReg;
+    uint32_t gstsReg;
+    uint64_t capReg;
+    uint64_t ecapReg;
+};
+
+struct MicaDdkMsixInfo {
+    uint32_t deviceCount;
+    uint32_t vendorDeviceId;
+    uint32_t tableSize;
+    uint32_t tableBar;
+    uint32_t pbaBar;
+    uint32_t maskRoundtripOk;
+    uint64_t pbaQword0;
+};
+
+struct MicaBootHalSecScaleAuditReply {
+    uint32_t magic;                  // 0x42483532 ('BH52')
+    uint32_t iommuQueryOk;           // 1 if HalQueryIommuInfo succeeded
+    uint32_t iommuDmarFound;         // 1 if hardware ACPI DMAR discovered
+    uint32_t iommuVersionReg;        // Live VT-d VER_REG
+    uint64_t iommuCapReg;            // Live VT-d CAP_REG
+    uint32_t msixQueryOk;            // 1 if HalQueryMsixInfo succeeded
+    uint32_t msixDeviceCount;        // PCIe MSI-X capable devices discovered
+    uint32_t msixTableSize;          // Table size of first MSI-X device
+    uint32_t msixMaskRoundtripOk;    // 1 if vector mask/unmask hardware readback verified
+    uint32_t kppVerifyOk;            // 1 if KeVerifyKernelIntegrity returned intact
+    uint32_t kppSweepCount;          // Live KPP sweep counter
+    uint32_t cfgValidAllowedOk;      // 1 if KeCheckCfgTarget allowed DriverEntry
+    uint32_t cfgInvalidBlockedOk;    // 1 if KeCheckCfgTarget blocked mid-instruction gadget
+    uint32_t driverKaslrHighHalfOk;  // 1 if micadiag.sys itself is in randomized PML4[501] slot
+    uint32_t exportsTested;          // 4 (all 4 new M52 WDK exports!)
+    uint64_t driverSelfBaseVa;       // Actual KASLR-randomized base VA of micadiag.sys
+};
+
 struct MicaSystemModuleSnapshot {
     uint32_t              moduleCount;
     uint32_t              smepCoresMask;
@@ -506,6 +549,9 @@ static_assert(sizeof(MicaObCallbackRegistration) == 40, "MicaObCallbackRegistrat
 static_assert(sizeof(MicaDdkGroupAffinity) == 16, "MicaDdkGroupAffinity ABI mismatch");
 static_assert(sizeof(MicaDdkProcessorNumber) == 4, "MicaDdkProcessorNumber ABI mismatch");
 static_assert(sizeof(MicaMmSchedScaleAuditReply) == 64, "MicaMmSchedScaleAuditReply ABI mismatch");
+static_assert(sizeof(MicaDdkIommuInfo) == 48, "MicaDdkIommuInfo ABI mismatch");
+static_assert(sizeof(MicaDdkMsixInfo) == 32, "MicaDdkMsixInfo ABI mismatch");
+static_assert(sizeof(MicaBootHalSecScaleAuditReply) == 72, "MicaBootHalSecScaleAuditReply ABI mismatch");
 static_assert(sizeof(MicaSystemModuleSnapshot) == 56 + 16 * 136, "MicaSystemModuleSnapshot ABI mismatch");
 
 } // namespace micant::abi

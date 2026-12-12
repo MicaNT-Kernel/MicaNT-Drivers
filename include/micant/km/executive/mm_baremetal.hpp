@@ -93,8 +93,8 @@ inline constexpr size_t   PFN_BITMAP_WORDS   = PFN_POOL_PAGES / 64; // 1,024 x 6
 
 // ============================================================================
 // 1. Physical Page Frame Number (PFN) Allocator
-//    Milestone 51: Dynamic Expandable Multi-Segment PFN DB (up to 12 x 128 MiB
-//    dynamic UEFI segments + Base 256 MiB = 1.75 GiB 4 KiB PFN RAM) + Real ACPI
+//    Milestone 51/52: Dynamic Expandable Multi-Segment PFN DB (up to 24 x 128 MiB
+//    dynamic UEFI segments + Base 256 MiB = 3.25 GiB 4 KiB PFN RAM) + Real ACPI
 //    SRAT NUMA Node Allocation + Hardware 1 GiB Huge Page Arenas (PDPTE.PS=1) +
 //    NT Free/Zeroed Page Lists & MiZeroPageThread!
 // ============================================================================
@@ -107,7 +107,7 @@ struct SratNumaMemRange {
 
 class BareMetalPfnAllocator {
 public:
-    static constexpr size_t   MAX_EXT_SEGMENTS     = 12;
+    static constexpr size_t   MAX_EXT_SEGMENTS     = 24;
     static constexpr size_t   EXT_SEG_PAGES        = 32768; // 128 MiB per dynamic segment
     static constexpr size_t   EXT_SEG_BITMAP_WORDS = EXT_SEG_PAGES / 64; // 512 qwords = exact 4 KiB page
     static constexpr size_t   EXT_SEG_LOCK_PAGES   = EXT_SEG_PAGES / PAGE_SIZE_4KB; // 8 x 4 KiB pages
@@ -1999,12 +1999,52 @@ public:
 #endif
     }
 
+    // Milestone 52: Per-Driver Ring-0 KASLR inside PML4[501] (256 x 128 KiB = 32 MiB)
+    // Backed by dedicated static page tables (zero dynamic PT PFN leaks on reload!).
+    static inline constexpr uint64_t SYS_KASLR_BASE_VA   = 0xFFFFFA80'00000000ULL;
+    static inline constexpr uint64_t SYS_KASLR_SLOT_SIZE = 0x20000ULL; // 128 KiB per slot
+    static inline constexpr size_t   SYS_KASLR_NUM_SLOTS = 256u;       // 32 MiB aperture
+    static inline constexpr size_t   SYS_KASLR_NUM_PTS   = 16u;        // 16 x 2 MiB = 32 MiB
+
+    alignas(4096) static inline uint64_t s_sysKaslrPdpt[512]{};
+    alignas(4096) static inline uint64_t s_sysKaslrPd[512]{};
+    alignas(4096) static inline uint64_t s_sysKaslrPts[SYS_KASLR_NUM_PTS][512]{};
+    static inline bool     s_sysKaslrPtsReady{false};
+    static inline uint64_t s_sysSlotBitmap[4]{}; // 256-bit occupancy bitmap
+    static inline uint32_t s_driverKaslrActive{0};
+    static inline uint32_t s_driverKaslrSlotsAllocated{0};
+    static inline uint64_t s_driverKaslrBase0{0};
+    static inline uint64_t s_driverKaslrBase1{0};
+
+    [[nodiscard]] static uint32_t isDriverKaslrActive() noexcept { return s_driverKaslrActive; }
+    [[nodiscard]] static uint32_t getDriverKaslrSlotsAllocated() noexcept { return s_driverKaslrSlotsAllocated; }
+    [[nodiscard]] static uint64_t getDriverKaslrBase0() noexcept { return s_driverKaslrBase0; }
+    [[nodiscard]] static uint64_t getDriverKaslrBase1() noexcept { return s_driverKaslrBase1; }
+
+    static bool isSysSlotRangeFree(size_t startSlot, size_t count) noexcept {
+        if (startSlot + count > SYS_KASLR_NUM_SLOTS) return false;
+        for (size_t i = 0; i < count; ++i) {
+            size_t s = startSlot + i;
+            if ((s_sysSlotBitmap[s >> 6] & (1ULL << (s & 63u))) != 0ULL) return false;
+        }
+        return true;
+    }
+
+    static void setSysSlotRange(size_t startSlot, size_t count, bool used) noexcept {
+        for (size_t i = 0; i < count && (startSlot + i) < SYS_KASLR_NUM_SLOTS; ++i) {
+            size_t s = startSlot + i;
+            uint64_t bit = 1ULL << (s & 63u);
+            if (used) s_sysSlotBitmap[s >> 6] |= bit;
+            else      s_sysSlotBitmap[s >> 6] &= ~bit;
+        }
+    }
+
     /**
-     * @brief Allocate PFN-backed 4 KiB pages into the canonical high-half Ring-0
-     *        Kernel Driver Image Aperture (PML4[501] @ 0xFFFFFA80'00000000, U/S=0).
+     * @brief Allocate a Ring-0 kernel driver image region in PML4[501] with optional
+     *        cryptographic Per-Driver KASLR (when entropy64 != 0).
      *        Automatically inherited across every isolated per-process CR3 and SMEP-safe.
      */
-    static uint64_t allocKernelModuleRegion(size_t sizeBytes) noexcept {
+    static uint64_t allocKernelModuleRegion(size_t sizeBytes, uint64_t entropy64 = 0) noexcept {
         if (sizeBytes == 0) return 0;
 #if defined(__x86_64__) && (!defined(__STDC_HOSTED__) || __STDC_HOSTED__ == 0)
         uint64_t cr3 = 0;
@@ -2012,10 +2052,39 @@ public:
         uint64_t cr3Phys = cr3 & PTE_PHYS_MASK;
         if (cr3Phys == 0) return 0;
 
-        static uint64_t s_nextModVa = 0xFFFFFA80'00000000ULL; // PML4[501] high-half .sys aperture
         size_t alignedLen = (sizeBytes + PAGE_MASK_4KB) & ~PAGE_MASK_4KB;
-        uint64_t vaBase = s_nextModVa;
-        s_nextModVa += (static_cast<uint64_t>(alignedLen) + 0xFFFFULL) & ~0xFFFFULL;
+        size_t slotsNeeded = (alignedLen + SYS_KASLR_SLOT_SIZE - 1ULL) / SYS_KASLR_SLOT_SIZE;
+        if (slotsNeeded == 0) slotsNeeded = 1;
+
+        size_t chosenSlot = SYS_KASLR_NUM_SLOTS;
+        if (entropy64 != 0ULL && slotsNeeded < SYS_KASLR_NUM_SLOTS) {
+            // Mix entropy and avoid slot 0 so randomized Ring-0 bases never start at 0xFFFFFA80'00000000
+            uint64_t mix = entropy64 ^ (entropy64 >> 17) ^ (entropy64 * 0x9E3779B97F4A7C15ULL);
+            size_t span = SYS_KASLR_NUM_SLOTS - slotsNeeded; // >= 1
+            size_t startSlot = 1u + static_cast<size_t>(mix % span);
+            for (size_t probe = 0; probe < SYS_KASLR_NUM_SLOTS; ++probe) {
+                size_t cand = 1u + ((startSlot - 1u + probe) % span);
+                if (isSysSlotRangeFree(cand, slotsNeeded)) {
+                    chosenSlot = cand;
+                    break;
+                }
+            }
+            if (chosenSlot < SYS_KASLR_NUM_SLOTS) {
+                s_driverKaslrActive = 1u;
+            }
+        }
+        if (chosenSlot >= SYS_KASLR_NUM_SLOTS) {
+            for (size_t cand = 0; cand + slotsNeeded <= SYS_KASLR_NUM_SLOTS; ++cand) {
+                if (isSysSlotRangeFree(cand, slotsNeeded)) {
+                    chosenSlot = cand;
+                    break;
+                }
+            }
+        }
+        if (chosenSlot >= SYS_KASLR_NUM_SLOTS) return 0;
+
+        setSysSlotRange(chosenSlot, slotsNeeded, true);
+        uint64_t vaBase = SYS_KASLR_BASE_VA + static_cast<uint64_t>(chosenSlot) * SYS_KASLR_SLOT_SIZE;
 
         uint64_t savedCr0 = 0;
         __asm__ __volatile__("mov %%cr0, %0" : "=r"(savedCr0));
@@ -2033,9 +2102,36 @@ public:
         } wpRestore{savedCr0};
 
         auto* pml4 = reinterpret_cast<uint64_t*>(cr3Phys);
+        constexpr uint64_t kSysPml4Idx = (SYS_KASLR_BASE_VA >> 39) & 0x1FFULL; // 501
+        if (!s_sysKaslrPtsReady) {
+            uint64_t pdptPhys = getPhysicalAddress(cr3Phys, reinterpret_cast<uint64_t>(s_sysKaslrPdpt));
+            uint64_t pdPhys   = getPhysicalAddress(cr3Phys, reinterpret_cast<uint64_t>(s_sysKaslrPd));
+            if (pdptPhys != 0 && pdPhys != 0) {
+                for (size_t i = 0; i < 512; ++i) { s_sysKaslrPdpt[i] = 0; s_sysKaslrPd[i] = 0; }
+                for (size_t p = 0; p < SYS_KASLR_NUM_PTS; ++p) {
+                    for (size_t i = 0; i < 512; ++i) s_sysKaslrPts[p][i] = 0;
+                    uint64_t ptPhys = getPhysicalAddress(cr3Phys, reinterpret_cast<uint64_t>(s_sysKaslrPts[p]));
+                    if (ptPhys != 0) {
+                        s_sysKaslrPd[p] = (ptPhys & PTE_PHYS_MASK) | PTE_PRESENT | PTE_WRITABLE;
+                    }
+                }
+                s_sysKaslrPdpt[0] = (pdPhys & PTE_PHYS_MASK) | PTE_PRESENT | PTE_WRITABLE;
+                pml4[kSysPml4Idx] = (pdptPhys & PTE_PHYS_MASK) | PTE_PRESENT | PTE_WRITABLE;
+                s_sysKaslrPtsReady = true;
+            }
+        } else if (!(pml4[kSysPml4Idx] & PTE_PRESENT)) {
+            uint64_t pdptPhys = getPhysicalAddress(cr3Phys, reinterpret_cast<uint64_t>(s_sysKaslrPdpt));
+            if (pdptPhys != 0) {
+                pml4[kSysPml4Idx] = (pdptPhys & PTE_PHYS_MASK) | PTE_PRESENT | PTE_WRITABLE;
+            }
+        }
+
         for (size_t off = 0; off < alignedLen; off += PAGE_SIZE_4KB) {
             uint64_t phys = BareMetalPfnAllocator::get().allocatePage();
-            if (!phys) return 0;
+            if (!phys) {
+                setSysSlotRange(chosenSlot, slotsNeeded, false);
+                return 0;
+            }
             uint64_t va = vaBase + off;
             uint64_t pml4Idx = (va >> 39) & 0x1FF;
             uint64_t pdptIdx = (va >> 30) & 0x1FF;
@@ -2064,16 +2160,21 @@ public:
             __asm__ __volatile__("invlpg (%0)" : : "r"(va) : "memory");
         }
         __asm__ __volatile__("mov %0, %%cr3" : : "r"(cr3) : "memory");
+
+        s_driverKaslrSlotsAllocated++;
+        if (s_driverKaslrBase0 == 0ULL)      s_driverKaslrBase0 = vaBase;
+        else if (s_driverKaslrBase1 == 0ULL) s_driverKaslrBase1 = vaBase;
         return vaBase;
 #else
         (void)sizeBytes;
+        (void)entropy64;
         return 0;
 #endif
     }
 
     /**
-     * @brief Unmap a canonical high-half Ring-0 kernel driver image (PML4[501])
-     *        and return every backing physical 4 KiB PFN to BareMetalPfnAllocator.
+     * @brief Unmap a canonical high-half Ring-0 kernel driver image (PML4[501]),
+     *        release its KASLR slot(s), and return every backing physical 4 KiB PFN.
      */
     static size_t freeKernelModuleRegion(uint64_t vaBase, size_t sizeBytes) noexcept {
         if (vaBase == 0 || sizeBytes == 0) return 0;
@@ -2128,6 +2229,15 @@ public:
             __asm__ __volatile__("invlpg (%0)" : : "r"(va) : "memory");
         }
         __asm__ __volatile__("mov %0, %%cr3" : : "r"(cr3) : "memory");
+
+        // Reclaim KASLR slot bit(s) so driver unload/reload never leaks VA slots
+        if (startVa >= SYS_KASLR_BASE_VA &&
+            startVa < (SYS_KASLR_BASE_VA + SYS_KASLR_NUM_SLOTS * SYS_KASLR_SLOT_SIZE)) {
+            size_t slot = static_cast<size_t>((startVa - SYS_KASLR_BASE_VA) / SYS_KASLR_SLOT_SIZE);
+            size_t slotsUsed = (alignedLen + SYS_KASLR_SLOT_SIZE - 1ULL) / SYS_KASLR_SLOT_SIZE;
+            if (slotsUsed == 0) slotsUsed = 1;
+            setSysSlotRange(slot, slotsUsed, false);
+        }
         return freed;
 #else
         (void)vaBase;

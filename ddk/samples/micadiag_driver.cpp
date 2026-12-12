@@ -108,6 +108,12 @@ __declspec(dllimport) void     KeSetSystemGroupAffinityThread(
     micant::abi::MicaDdkGroupAffinity* previousAffinity
 ) noexcept;
 __declspec(dllimport) void     KeRevertToUserGroupAffinityThread(const micant::abi::MicaDdkGroupAffinity* previousAffinity) noexcept;
+__declspec(dllimport) int32_t  HalQueryIommuInfo(micant::abi::MicaDdkIommuInfo* outInfo) noexcept;
+__declspec(dllimport) int32_t  HalQueryMsixInfo(micant::abi::MicaDdkMsixInfo* outInfo) noexcept;
+__declspec(dllimport) int32_t  KeVerifyKernelIntegrity(uint32_t* outSweepCount) noexcept;
+__declspec(dllimport) int32_t  KeCheckCfgTarget(uint64_t targetVa) noexcept;
+
+int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
 void* memset(void* dst, int ch, size_t n) {
     volatile uint8_t* p = static_cast<volatile uint8_t*>(dst);
@@ -217,6 +223,7 @@ struct DiagObFilterState {
 };
 
 DiagObFilterState g_obFilter{};
+uint64_t          g_driverSelfBaseVa{0ULL};
 
 bool strContainsIgnoreCase(const char* hay, const char* needle) noexcept {
     if (!hay || !needle || !*needle) return false;
@@ -954,6 +961,70 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
         return 0;
     }
 
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_BOOT_HAL_SEC_AUDIT &&
+        irp->currentStack.systemBuffer &&
+        irp->currentStack.outputLength >= sizeof(micant::abi::MicaBootHalSecScaleAuditReply)) {
+        auto* out = static_cast<micant::abi::MicaBootHalSecScaleAuditReply*>(irp->currentStack.systemBuffer);
+        out->magic                 = 0x42483532u; // 'BH52'
+        out->iommuQueryOk          = 0u;
+        out->iommuDmarFound        = 0u;
+        out->iommuVersionReg       = 0u;
+        out->iommuCapReg           = 0ULL;
+        out->msixQueryOk           = 0u;
+        out->msixDeviceCount       = 0u;
+        out->msixTableSize         = 0u;
+        out->msixMaskRoundtripOk   = 0u;
+        out->kppVerifyOk           = 0u;
+        out->kppSweepCount         = 0u;
+        out->cfgValidAllowedOk     = 0u;
+        out->cfgInvalidBlockedOk   = 0u;
+        out->driverKaslrHighHalfOk = 0u;
+        out->exportsTested         = 4u;
+        out->driverSelfBaseVa      = g_driverSelfBaseVa;
+
+        // 1. HalQueryIommuInfo (Intel VT-d ACPI DMAR + MMIO capabilities)
+        micant::abi::MicaDdkIommuInfo iommu{};
+        if (HalQueryIommuInfo(&iommu) == 0) {
+            out->iommuQueryOk    = 1u;
+            out->iommuDmarFound  = iommu.dmarFound;
+            out->iommuVersionReg = iommu.versionReg;
+            out->iommuCapReg     = iommu.capReg;
+        }
+
+        // 2. HalQueryMsixInfo (PCIe MSI-X Table & PBA hardware status)
+        micant::abi::MicaDdkMsixInfo msix{};
+        if (HalQueryMsixInfo(&msix) == 0) {
+            out->msixQueryOk         = 1u;
+            out->msixDeviceCount     = msix.deviceCount;
+            out->msixTableSize       = msix.tableSize;
+            out->msixMaskRoundtripOk = msix.maskRoundtripOk;
+        }
+
+        // 3. KeVerifyKernelIntegrity (Live Ring-0 KPP cryptographic integrity sweep)
+        uint32_t sweeps = 0u;
+        if (KeVerifyKernelIntegrity(&sweeps) != 0) {
+            out->kppVerifyOk   = 1u;
+            out->kppSweepCount = sweeps;
+        }
+
+        // 4. KeCheckCfgTarget (Valid DriverEntry target allowed + invalid +3 gadget blocked!)
+        uint64_t validFn   = reinterpret_cast<uint64_t>(&DriverEntry);
+        uint64_t invalidFn = validFn + 3ULL;
+        if (KeCheckCfgTarget(validFn) != 0)   out->cfgValidAllowedOk   = 1u;
+        if (KeCheckCfgTarget(invalidFn) == 0) out->cfgInvalidBlockedOk = 1u;
+
+        // 5. Verify micadiag.sys itself loaded in randomized PML4[501] KASLR aperture (not predictable slot 0!)
+        if (g_driverSelfBaseVa > 0xFFFFFA8000000000ULL &&
+            g_driverSelfBaseVa < 0xFFFFFA8002000000ULL) {
+            out->driverKaslrHighHalfOk = 1u;
+        }
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaBootHalSecScaleAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
     irp->ioStatus.status = static_cast<int32_t>(0xC0000010u);
     irp->ioStatus.information = 0;
     IoCompleteRequest(irp, 0);
@@ -974,12 +1045,13 @@ void DiagDriverUnload(micant::abi::MicaDriverObject* drv) noexcept {
 
 extern "C" int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* /*regPath*/) noexcept {
     if (!drv) return static_cast<int32_t>(0xC000000Du);
+    g_driverSelfBaseVa = reinterpret_cast<uint64_t>(drv->driverStart);
     micant::abi::MicaDeviceObject* dev = nullptr;
     int32_t st = IoCreateDevice(drv, 0, "\\Device\\MicaDiag", micant::abi::MICA_FILE_DEVICE_UNKNOWN, &dev);
     if (st != 0) return st;
 
     drv->majorFunction[micant::abi::MICA_IRP_MJ_DEVICE_CONTROL] = &DiagDeviceControl;
     drv->driverUnload = &DiagDriverUnload;
-    DbgPrint("[micadiag.sys] DriverEntry OK -> Registered \\Device\\MicaDiag (66 WDK+HAL+KeSMP+MmHMB+ObSync+ExLock+GroupPool ntoskrnl.exe IAT exports bound)!");
+    DbgPrint("[micadiag.sys] DriverEntry OK -> Registered \\Device\\MicaDiag (70 WDK+HAL+KeSMP+MmHMB+ObSync+ExLock+GroupPool+BootHalSec ntoskrnl.exe IAT exports bound)!");
     return 0;
 }

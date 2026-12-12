@@ -70,3 +70,7 @@ EXPORTS
     KeGetCurrentProcessorNumberEx
     KeSetSystemGroupAffinityThread
     KeRevertToUserGroupAffinityThread
+    HalQueryIommuInfo
+    HalQueryMsixInfo
+    KeVerifyKernelIntegrity
+    KeCheckCfgTarget
