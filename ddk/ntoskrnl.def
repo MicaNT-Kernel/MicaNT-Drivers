@@ -74,3 +74,17 @@ EXPORTS
     HalQueryMsixInfo
     KeVerifyKernelIntegrity
     KeCheckCfgTarget
+    IoAttachDeviceToDeviceStack
+    IoDetachDevice
+    IoGetAttachedDevice
+    IoAllocateIrp
+    IoFreeIrp
+    IoCallDriver
+    IoSetCompletionRoutine
+    IoCopyCurrentIrpStackLocationToNext
+    IoSkipCurrentIrpStackLocation
+    PoCallDriver
+    PoSetPowerState
+    FltRegisterFilter
+    FltUnregisterFilter
+    FltStartFiltering

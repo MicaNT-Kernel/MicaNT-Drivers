@@ -112,6 +112,37 @@ __declspec(dllimport) int32_t  HalQueryIommuInfo(micant::abi::MicaDdkIommuInfo* 
 __declspec(dllimport) int32_t  HalQueryMsixInfo(micant::abi::MicaDdkMsixInfo* outInfo) noexcept;
 __declspec(dllimport) int32_t  KeVerifyKernelIntegrity(uint32_t* outSweepCount) noexcept;
 __declspec(dllimport) int32_t  KeCheckCfgTarget(uint64_t targetVa) noexcept;
+__declspec(dllimport) micant::abi::MicaDeviceObject* IoAttachDeviceToDeviceStack(
+    micant::abi::MicaDeviceObject* sourceDevice,
+    micant::abi::MicaDeviceObject* targetDevice
+) noexcept;
+__declspec(dllimport) void     IoDetachDevice(micant::abi::MicaDeviceObject* targetDevice) noexcept;
+__declspec(dllimport) micant::abi::MicaDeviceObject* IoGetAttachedDevice(micant::abi::MicaDeviceObject* dev) noexcept;
+__declspec(dllimport) micant::abi::MicaIrp* IoAllocateIrp(uint8_t stackSize) noexcept;
+__declspec(dllimport) void     IoFreeIrp(micant::abi::MicaIrp* irp) noexcept;
+__declspec(dllimport) int32_t  IoCallDriver(micant::abi::MicaDeviceObject* device, micant::abi::MicaIrp* irp) noexcept;
+__declspec(dllimport) void     IoSetCompletionRoutine(
+    micant::abi::MicaIrp* irp,
+    micant::abi::MicaIoCompletionRoutineFn completionRoutine,
+    void* context,
+    uint8_t invokeOnSuccess,
+    uint8_t invokeOnError,
+    uint8_t invokeOnCancel
+) noexcept;
+__declspec(dllimport) void     IoCopyCurrentIrpStackLocationToNext(micant::abi::MicaIrp* irp) noexcept;
+__declspec(dllimport) void     IoSkipCurrentIrpStackLocation(micant::abi::MicaIrp* irp) noexcept;
+__declspec(dllimport) int32_t  PoCallDriver(micant::abi::MicaDeviceObject* device, micant::abi::MicaIrp* irp) noexcept;
+__declspec(dllimport) uint32_t PoSetPowerState(
+    micant::abi::MicaDeviceObject* device,
+    uint32_t stateType,
+    uint32_t newState
+) noexcept;
+__declspec(dllimport) int32_t  FltRegisterFilter(
+    const micant::abi::MicaFltRegistration* reg,
+    void** outHandle
+) noexcept;
+__declspec(dllimport) void     FltUnregisterFilter(void* filterHandle) noexcept;
+__declspec(dllimport) int32_t  FltStartFiltering(void* filterHandle) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -315,6 +346,178 @@ void DiagTargetedDpcRoutine(void* deferredContext, void* /*sysArg1*/, void* /*sy
     c->observedProc = KeGetCurrentProcessorNumber();
     c->observedIrql = static_cast<uint32_t>(KeGetCurrentIrql());
     __atomic_store_n(&c->executed, 1u, __ATOMIC_RELEASE);
+}
+
+// --- Milestone 53: 3-Layer WDM Device Stack (UpperFilter -> FDO -> PDO) for PnP & Power ---
+struct DiagLayerExt {
+    uint32_t                       role;       // 1 = PDO, 2 = FDO, 3 = UpperFilter
+    uint32_t                       reserved;
+    micant::abi::MicaDeviceObject* lowerDev;
+};
+
+struct DiagLayeredIrpTrace {
+    uint32_t dispatchMask{0};       // Byte 0 = 1st layer (3), Byte 1 = 2nd (2), Byte 2 = 3rd (1) -> 0x00010203 or shifted!
+    uint32_t dispatchStep{0};
+    uint32_t unwindMask{0};
+    uint32_t unwindStep{0};
+    uint32_t pauseOnFdoComp{0};
+    uint32_t fdoCompPaused{0};
+    uint32_t fdoObservedPaused{0};
+    uint32_t upperCompRan{0};
+    uint32_t skipPassthroughUsed{0};
+    uint32_t pdoHandledMinor{0xFFu};
+};
+
+// Pack nibbles/bytes cleanly: first hit goes into highest shift? Let's match ddk.hpp doc:
+// dispatchTraceMask: 0x00030201 (Filter=3 at bits 16..23, FDO=2 at bits 8..15, PDO=1 at bits 0..7)
+// unwindTraceMask:   0x00000302 (Filter=3 at bits 8..15, FDO=2 at bits 0..7)
+// i.e. on each step: mask = (mask << 8) | role  for dispatch (3 -> 0x03 -> 0x0302 -> 0x030201)!
+// And for unwind: step 0 = FDO (2) at bits 0..7, step 1 = Filter (3) at bits 8..15 -> mask |= (role << (step * 8))!
+void recordDispatchRole(DiagLayeredIrpTrace* tr, uint32_t role) noexcept {
+    if (!tr || tr->dispatchStep >= 4u) return;
+    tr->dispatchMask = (tr->dispatchMask << 8) | (role & 0xFFu);
+    tr->dispatchStep++;
+}
+
+void recordUnwindRole(DiagLayeredIrpTrace* tr, uint32_t role) noexcept {
+    if (!tr || tr->unwindStep >= 4u) return;
+    tr->unwindMask |= ((role & 0xFFu) << (tr->unwindStep * 8u));
+    tr->unwindStep++;
+}
+
+int32_t DiagFdoCompletionRoutine(
+    micant::abi::MicaDeviceObject* /*dev*/,
+    micant::abi::MicaIrp* /*irp*/,
+    void* context
+) noexcept {
+    auto* tr = static_cast<DiagLayeredIrpTrace*>(context);
+    if (!tr) return 0;
+    recordUnwindRole(tr, 2u); // FDO completion runs FIRST (bottom-up!)
+    if (tr->pauseOnFdoComp != 0u && tr->fdoCompPaused == 0u) {
+        tr->fdoCompPaused = 1u;
+        return micant::abi::MICA_STATUS_MORE_PROCESSING_REQUIRED;
+    }
+    return 0;
+}
+
+int32_t DiagUpperFilterCompletionRoutine(
+    micant::abi::MicaDeviceObject* /*dev*/,
+    micant::abi::MicaIrp* /*irp*/,
+    void* context
+) noexcept {
+    auto* tr = static_cast<DiagLayeredIrpTrace*>(context);
+    if (!tr) return 0;
+    recordUnwindRole(tr, 3u); // UpperFilter completion runs SECOND (after FDO!)
+    tr->upperCompRan = 1u;
+    return 0;
+}
+
+int32_t DiagPnpDispatch(micant::abi::MicaDeviceObject* dev, micant::abi::MicaIrp* irp) noexcept {
+    if (!dev || !irp) return static_cast<int32_t>(0xC000000Du);
+    auto* ext = static_cast<DiagLayerExt*>(dev->deviceExtension);
+    auto* cur = micant::abi::MicaIoGetCurrentIrpStackLocation(irp);
+    if (!ext || !cur) {
+        irp->ioStatus.status = static_cast<int32_t>(0xC0000010u);
+        IoCompleteRequest(irp, 0);
+        return irp->ioStatus.status;
+    }
+    auto* tr = static_cast<DiagLayeredIrpTrace*>(cur->systemBuffer);
+    recordDispatchRole(tr, ext->role);
+
+    uint8_t minor = cur->minorFunction;
+    if (ext->role == 3u) {
+        // UpperFilter: use IoSkipCurrentIrpStackLocation for QUERY_ID / QUERY_DEVICE_RELATIONS,
+        // and IoCopyCurrentIrpStackLocationToNext + IoSetCompletionRoutine for START_DEVICE / REMOVE!
+        if (minor == micant::abi::MICA_IRP_MN_QUERY_ID ||
+            minor == micant::abi::MICA_IRP_MN_QUERY_DEVICE_RELATIONS) {
+            if (tr) tr->skipPassthroughUsed = 1u;
+            IoSkipCurrentIrpStackLocation(irp);
+            return IoCallDriver(ext->lowerDev, irp);
+        }
+        IoCopyCurrentIrpStackLocationToNext(irp);
+        IoSetCompletionRoutine(irp, &DiagUpperFilterCompletionRoutine, tr, 1u, 1u, 1u);
+        if (minor == micant::abi::MICA_IRP_MN_START_DEVICE)        dev->pnpState = 1u;
+        else if (minor == micant::abi::MICA_IRP_MN_QUERY_REMOVE_DEVICE) dev->pnpState = 2u;
+        else if (minor == micant::abi::MICA_IRP_MN_REMOVE_DEVICE)  dev->pnpState = 3u;
+        return IoCallDriver(ext->lowerDev, irp);
+    }
+
+    if (ext->role == 2u) {
+        // FDO: pass down to PDO
+        if (minor == micant::abi::MICA_IRP_MN_QUERY_ID ||
+            minor == micant::abi::MICA_IRP_MN_QUERY_DEVICE_RELATIONS) {
+            IoSkipCurrentIrpStackLocation(irp);
+            return IoCallDriver(ext->lowerDev, irp);
+        }
+        IoCopyCurrentIrpStackLocationToNext(irp);
+        IoSetCompletionRoutine(irp, &DiagFdoCompletionRoutine, tr, 1u, 1u, 1u);
+        int32_t st = IoCallDriver(ext->lowerDev, irp);
+        if (tr && tr->pauseOnFdoComp != 0u && tr->fdoCompPaused != 0u) {
+            // Prove STATUS_MORE_PROCESSING_REQUIRED halted unwinding BEFORE UpperFilter completion!
+            if (irp->completed == 0u && tr->upperCompRan == 0u) {
+                tr->fdoObservedPaused = 1u;
+            }
+            // Now resume completion up the stack to UpperFilter!
+            IoCompleteRequest(irp, 0);
+        }
+        if (minor == micant::abi::MICA_IRP_MN_START_DEVICE)        dev->pnpState = 1u;
+        else if (minor == micant::abi::MICA_IRP_MN_QUERY_REMOVE_DEVICE) dev->pnpState = 2u;
+        else if (minor == micant::abi::MICA_IRP_MN_REMOVE_DEVICE)  dev->pnpState = 3u;
+        return st;
+    }
+
+    // Role 1 = PDO (Bottom of device stack): complete the PnP IRP!
+    if (tr) tr->pdoHandledMinor = minor;
+    if (minor == micant::abi::MICA_IRP_MN_START_DEVICE) {
+        dev->pnpState = 1u;
+        irp->ioStatus.information = 1u;
+    } else if (minor == micant::abi::MICA_IRP_MN_QUERY_ID) {
+        irp->ioStatus.information = 0x50434931ULL; // 'PCI1'
+    } else if (minor == micant::abi::MICA_IRP_MN_QUERY_DEVICE_RELATIONS) {
+        irp->ioStatus.information = 3u;
+    } else if (minor == micant::abi::MICA_IRP_MN_QUERY_REMOVE_DEVICE) {
+        dev->pnpState = 2u;
+        irp->ioStatus.information = 1u;
+    } else if (minor == micant::abi::MICA_IRP_MN_REMOVE_DEVICE) {
+        dev->pnpState = 3u;
+        irp->ioStatus.information = 1u;
+    }
+    irp->ioStatus.status = 0;
+    IoCompleteRequest(irp, 0);
+    return 0;
+}
+
+int32_t DiagPowerDispatch(micant::abi::MicaDeviceObject* dev, micant::abi::MicaIrp* irp) noexcept {
+    if (!dev || !irp) return static_cast<int32_t>(0xC000000Du);
+    auto* ext = static_cast<DiagLayerExt*>(dev->deviceExtension);
+    auto* cur = micant::abi::MicaIoGetCurrentIrpStackLocation(irp);
+    if (!ext || !cur) {
+        irp->ioStatus.status = static_cast<int32_t>(0xC0000010u);
+        IoCompleteRequest(irp, 0);
+        return irp->ioStatus.status;
+    }
+    uint32_t targetD = static_cast<uint32_t>(cur->arg1);
+    if (ext->role == 3u || ext->role == 2u) {
+        if (cur->minorFunction == micant::abi::MICA_IRP_MN_SET_POWER) {
+            (void)PoSetPowerState(dev, 1u, targetD);
+        }
+        IoSkipCurrentIrpStackLocation(irp);
+        return PoCallDriver(ext->lowerDev, irp);
+    }
+    // Role 1 = PDO: apply PoSetPowerState and complete
+    uint32_t prevD = PoSetPowerState(dev, 1u, targetD);
+    irp->ioStatus.status      = 0;
+    irp->ioStatus.information = prevD;
+    IoCompleteRequest(irp, 0);
+    return 0;
+}
+
+uint32_t DiagSmokeFltPreOp(
+    micant::abi::MicaFltCallbackData* /*data*/,
+    void* /*ctx*/,
+    void** /*compCtx*/
+) noexcept {
+    return micant::abi::MICA_FLT_PREOP_SUCCESS_NO_CALLBACK;
 }
 
 int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaIrp* irp) noexcept {
@@ -1025,6 +1228,203 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
         return 0;
     }
 
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_IO_PNP_PO_AUDIT &&
+        irp->currentStack.systemBuffer &&
+        irp->currentStack.outputLength >= sizeof(micant::abi::MicaIoPnpPoAuditReply)) {
+        auto* out = static_cast<micant::abi::MicaIoPnpPoAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic         = 0x494F3533u; // 'IO53'
+        out->exportsTested = 14u;
+
+        // 1. Build authentic 3-layer WDM stack: UpperFilter (3) -> FDO (2) -> PDO (1)
+        micant::abi::MicaDeviceObject* pdo      = nullptr;
+        micant::abi::MicaDeviceObject* fdo      = nullptr;
+        micant::abi::MicaDeviceObject* upperFlt = nullptr;
+        int32_t st1 = IoCreateDevice(dev->driverObject, sizeof(DiagLayerExt), "\\Device\\MicaPnpPdo",
+                                     micant::abi::MICA_FILE_DEVICE_UNKNOWN, &pdo);
+        int32_t st2 = IoCreateDevice(dev->driverObject, sizeof(DiagLayerExt), "\\Device\\MicaPnpFdo",
+                                     micant::abi::MICA_FILE_DEVICE_UNKNOWN, &fdo);
+        int32_t st3 = IoCreateDevice(dev->driverObject, sizeof(DiagLayerExt), "\\Device\\MicaPnpUpperFlt",
+                                     micant::abi::MICA_FILE_DEVICE_UNKNOWN, &upperFlt);
+
+        if (st1 == 0 && st2 == 0 && st3 == 0 && pdo && fdo && upperFlt &&
+            pdo->deviceExtension && fdo->deviceExtension && upperFlt->deviceExtension) {
+            auto* pdoExt = static_cast<DiagLayerExt*>(pdo->deviceExtension);
+            auto* fdoExt = static_cast<DiagLayerExt*>(fdo->deviceExtension);
+            auto* fltExt = static_cast<DiagLayerExt*>(upperFlt->deviceExtension);
+            pdoExt->role = 1u; pdoExt->lowerDev = nullptr;
+            fdoExt->role = 2u; fdoExt->lowerDev = IoAttachDeviceToDeviceStack(fdo, pdo);
+            fltExt->role = 3u; fltExt->lowerDev = IoAttachDeviceToDeviceStack(upperFlt, fdo);
+
+            micant::abi::MicaDeviceObject* top = IoGetAttachedDevice(pdo);
+            if (top == upperFlt && fdoExt->lowerDev == pdo && fltExt->lowerDev == fdo && upperFlt->stackSize == 3u) {
+                out->stackDepthVerified = 3u;
+            }
+
+            // 2. IRP_MJ_PNP / IRP_MN_START_DEVICE with bottom-up completion & STATUS_MORE_PROCESSING_REQUIRED pause+resume!
+            micant::abi::MicaIrp* startIrp = IoAllocateIrp(upperFlt->stackSize);
+            if (startIrp) {
+                DiagLayeredIrpTrace tr{};
+                tr.pauseOnFdoComp = 1u;
+                auto* next = micant::abi::MicaIoGetNextIrpStackLocation(startIrp);
+                if (next) {
+                    next->majorFunction = micant::abi::MICA_IRP_MJ_PNP;
+                    next->minorFunction = micant::abi::MICA_IRP_MN_START_DEVICE;
+                    next->systemBuffer  = &tr;
+                }
+                int32_t callSt = IoCallDriver(upperFlt, startIrp);
+                out->dispatchTraceMask = tr.dispatchMask;
+                out->unwindTraceMask   = tr.unwindMask;
+                if (tr.dispatchMask == 0x00030201u) out->topDownOrderOk = 1u;
+                if (tr.unwindMask   == 0x00000302u) out->bottomUpUnwindOk = 1u;
+                if (tr.fdoObservedPaused == 1u && tr.upperCompRan == 1u && startIrp->completed == 1u) {
+                    out->moreProcessingOk = 1u;
+                }
+                if (callSt == 0 && startIrp->completed == 1u &&
+                    pdo->pnpState == 1u && fdo->pnpState == 1u && upperFlt->pnpState == 1u) {
+                    out->pnpStartOk = 1u;
+                }
+                IoFreeIrp(startIrp);
+                out->irpAllocFreeOk = 1u;
+            }
+
+            // 3. IRP_MN_QUERY_ID & IRP_MN_QUERY_DEVICE_RELATIONS using IoSkipCurrentIrpStackLocation!
+            micant::abi::MicaIrp* qidIrp = IoAllocateIrp(upperFlt->stackSize);
+            if (qidIrp) {
+                DiagLayeredIrpTrace tr{};
+                auto* next = micant::abi::MicaIoGetNextIrpStackLocation(qidIrp);
+                if (next) {
+                    next->majorFunction = micant::abi::MICA_IRP_MJ_PNP;
+                    next->minorFunction = micant::abi::MICA_IRP_MN_QUERY_ID;
+                    next->systemBuffer  = &tr;
+                }
+                if (IoCallDriver(upperFlt, qidIrp) == 0 && qidIrp->completed == 1u &&
+                    qidIrp->ioStatus.information == 0x50434931ULL && tr.skipPassthroughUsed == 1u &&
+                    tr.dispatchMask == 0x00030201u) {
+                    out->pnpQueryIdOk   = 1u;
+                    out->skipLocationOk = 1u;
+                }
+                IoFreeIrp(qidIrp);
+            }
+
+            micant::abi::MicaIrp* qrelIrp = IoAllocateIrp(upperFlt->stackSize);
+            if (qrelIrp) {
+                DiagLayeredIrpTrace tr{};
+                auto* next = micant::abi::MicaIoGetNextIrpStackLocation(qrelIrp);
+                if (next) {
+                    next->majorFunction = micant::abi::MICA_IRP_MJ_PNP;
+                    next->minorFunction = micant::abi::MICA_IRP_MN_QUERY_DEVICE_RELATIONS;
+                    next->systemBuffer  = &tr;
+                }
+                if (IoCallDriver(upperFlt, qrelIrp) == 0 && qrelIrp->completed == 1u &&
+                    qrelIrp->ioStatus.information == 3u) {
+                    out->pnpQueryRelOk = 1u;
+                }
+                IoFreeIrp(qrelIrp);
+            }
+
+            // 4. IRP_MJ_POWER / IRP_MN_SET_POWER: D0 (1) -> D3 (4) -> D0 (1) via PoCallDriver + PoSetPowerState!
+            uint64_t pTrace = static_cast<uint64_t>(pdo->powerState); // 1 (D0)
+            micant::abi::MicaIrp* poD3 = IoAllocateIrp(upperFlt->stackSize);
+            if (poD3) {
+                auto* next = micant::abi::MicaIoGetNextIrpStackLocation(poD3);
+                if (next) {
+                    next->majorFunction = micant::abi::MICA_IRP_MJ_POWER;
+                    next->minorFunction = micant::abi::MICA_IRP_MN_SET_POWER;
+                    next->arg1          = micant::abi::MICA_POWER_DEVICE_D3;
+                }
+                if (PoCallDriver(upperFlt, poD3) == 0 && poD3->completed == 1u &&
+                    pdo->powerState == micant::abi::MICA_POWER_DEVICE_D3 &&
+                    fdo->powerState == micant::abi::MICA_POWER_DEVICE_D3 &&
+                    upperFlt->powerState == micant::abi::MICA_POWER_DEVICE_D3) {
+                    out->poSetD3Ok = 1u;
+                }
+                pTrace = (pTrace << 8) | static_cast<uint64_t>(pdo->powerState);
+                IoFreeIrp(poD3);
+            }
+
+            micant::abi::MicaIrp* poD0 = IoAllocateIrp(upperFlt->stackSize);
+            if (poD0) {
+                auto* next = micant::abi::MicaIoGetNextIrpStackLocation(poD0);
+                if (next) {
+                    next->majorFunction = micant::abi::MICA_IRP_MJ_POWER;
+                    next->minorFunction = micant::abi::MICA_IRP_MN_SET_POWER;
+                    next->arg1          = micant::abi::MICA_POWER_DEVICE_D0;
+                }
+                if (PoCallDriver(upperFlt, poD0) == 0 && poD0->completed == 1u &&
+                    pdo->powerState == micant::abi::MICA_POWER_DEVICE_D0 &&
+                    fdo->powerState == micant::abi::MICA_POWER_DEVICE_D0 &&
+                    upperFlt->powerState == micant::abi::MICA_POWER_DEVICE_D0) {
+                    out->poSetD0Ok = 1u;
+                }
+                pTrace = (pTrace << 8) | static_cast<uint64_t>(pdo->powerState);
+                IoFreeIrp(poD0);
+            }
+            out->finalPowerStateTrace = pTrace; // 0x00010401!
+
+            // 5. IRP_MN_QUERY_REMOVE_DEVICE + IRP_MN_REMOVE_DEVICE + Detach + Delete (0 leaks!)
+            uint32_t qrOk = 0u, rmOk = 0u;
+            micant::abi::MicaIrp* qrIrp = IoAllocateIrp(upperFlt->stackSize);
+            if (qrIrp) {
+                DiagLayeredIrpTrace tr{};
+                auto* next = micant::abi::MicaIoGetNextIrpStackLocation(qrIrp);
+                if (next) {
+                    next->majorFunction = micant::abi::MICA_IRP_MJ_PNP;
+                    next->minorFunction = micant::abi::MICA_IRP_MN_QUERY_REMOVE_DEVICE;
+                    next->systemBuffer  = &tr;
+                }
+                if (IoCallDriver(upperFlt, qrIrp) == 0 && pdo->pnpState == 2u) qrOk = 1u;
+                IoFreeIrp(qrIrp);
+            }
+            micant::abi::MicaIrp* rmIrp = IoAllocateIrp(upperFlt->stackSize);
+            if (rmIrp) {
+                DiagLayeredIrpTrace tr{};
+                auto* next = micant::abi::MicaIoGetNextIrpStackLocation(rmIrp);
+                if (next) {
+                    next->majorFunction = micant::abi::MICA_IRP_MJ_PNP;
+                    next->minorFunction = micant::abi::MICA_IRP_MN_REMOVE_DEVICE;
+                    next->systemBuffer  = &tr;
+                }
+                if (IoCallDriver(upperFlt, rmIrp) == 0 && pdo->pnpState == 3u) rmOk = 1u;
+                IoFreeIrp(rmIrp);
+            }
+            if (qrOk && rmOk) out->pnpRemoveOk = 1u;
+
+            IoDetachDevice(fdo);
+            IoDetachDevice(pdo);
+            bool detachedClean = (fdo->attachedDevice == nullptr && pdo->attachedDevice == nullptr &&
+                                  upperFlt->lowerDevice == nullptr && fdo->lowerDevice == nullptr);
+            IoDeleteDevice(upperFlt);
+            IoDeleteDevice(fdo);
+            IoDeleteDevice(pdo);
+            if (detachedClean) out->detachCleanupOk = 1u;
+        } else {
+            if (upperFlt) IoDeleteDevice(upperFlt);
+            if (fdo)      IoDeleteDevice(fdo);
+            if (pdo)      IoDeleteDevice(pdo);
+        }
+
+        // 6. Smoke-test FltRegisterFilter / FltStartFiltering / FltUnregisterFilter (0 leaks)
+        // so all 14 new M53 WDK IAT exports are bound and executed live!
+        micant::abi::MicaFltRegistration smokeReg{};
+        smokeReg.altitude       = 360000u;
+        smokeReg.operationsMask = micant::abi::MICA_FLT_OP_CREATE;
+        smokeReg.preOperation   = &DiagSmokeFltPreOp;
+        smokeReg.filterName[0]  = 'M'; smokeReg.filterName[1] = 'D'; smokeReg.filterName[2] = '\0';
+        void* smokeH = nullptr;
+        if (FltRegisterFilter(&smokeReg, &smokeH) == 0 && smokeH != nullptr) {
+            (void)FltStartFiltering(smokeH);
+            FltUnregisterFilter(smokeH);
+        } else {
+            out->exportsTested = 11u;
+        }
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaIoPnpPoAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
     irp->ioStatus.status = static_cast<int32_t>(0xC0000010u);
     irp->ioStatus.information = 0;
     IoCompleteRequest(irp, 0);
@@ -1051,7 +1451,9 @@ extern "C" int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* /
     if (st != 0) return st;
 
     drv->majorFunction[micant::abi::MICA_IRP_MJ_DEVICE_CONTROL] = &DiagDeviceControl;
+    drv->majorFunction[micant::abi::MICA_IRP_MJ_PNP]            = &DiagPnpDispatch;
+    drv->majorFunction[micant::abi::MICA_IRP_MJ_POWER]          = &DiagPowerDispatch;
     drv->driverUnload = &DiagDriverUnload;
-    DbgPrint("[micadiag.sys] DriverEntry OK -> Registered \\Device\\MicaDiag (70 WDK+HAL+KeSMP+MmHMB+ObSync+ExLock+GroupPool+BootHalSec ntoskrnl.exe IAT exports bound)!");
+    DbgPrint("[micadiag.sys] DriverEntry OK -> Registered \\Device\\MicaDiag (84 WDK+HAL+KeSMP+MmHMB+ObSync+ExLock+GroupPool+BootHalSec+IoPnpPoFlt ntoskrnl.exe IAT exports bound)!");
     return 0;
 }

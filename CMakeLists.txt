@@ -141,6 +141,7 @@ set(MICANT_SYS_SAMPLE_SOURCES
     ddk/samples/crypto_driver.cpp
     ddk/samples/prismx_driver.cpp
     ddk/samples/ext4fs_driver.cpp
+    ddk/samples/fltmgr_driver.cpp
 )
 add_library(micant_sys_samples_compile_verify OBJECT ${MICANT_SYS_SAMPLE_SOURCES})
 target_include_directories(micant_sys_samples_compile_verify PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -183,6 +184,7 @@ if(Python3_FOUND)
                 "${MICANT_SYS_OUT_DIR}/micacrypto.sys"
                 "${MICANT_SYS_OUT_DIR}/prismx.sys"
                 "${MICANT_SYS_OUT_DIR}/ext4fs.sys"
+                "${MICANT_SYS_OUT_DIR}/fltmgr.sys"
             )
             add_custom_command(
                 OUTPUT ${MICANT_SYS_OUTPUTS}

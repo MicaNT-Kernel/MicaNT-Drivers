@@ -16,8 +16,54 @@ inline constexpr uint8_t MICA_IRP_MJ_CREATE         = 0x00;
 inline constexpr uint8_t MICA_IRP_MJ_CLOSE          = 0x02;
 inline constexpr uint8_t MICA_IRP_MJ_READ           = 0x03;
 inline constexpr uint8_t MICA_IRP_MJ_WRITE          = 0x04;
+inline constexpr uint8_t MICA_IRP_MJ_FLUSH_BUFFERS  = 0x09;
 inline constexpr uint8_t MICA_IRP_MJ_DEVICE_CONTROL = 0x0E;
+inline constexpr uint8_t MICA_IRP_MJ_CLEANUP        = 0x12;
+inline constexpr uint8_t MICA_IRP_MJ_POWER          = 0x16;
+inline constexpr uint8_t MICA_IRP_MJ_SYSTEM_CONTROL = 0x17;
+inline constexpr uint8_t MICA_IRP_MJ_PNP            = 0x1B;
 inline constexpr uint8_t MICA_IRP_MJ_MAXIMUM        = 0x1C;
+
+// Authentic Windows NT PnP Minor Function Codes (IRP_MJ_PNP)
+inline constexpr uint8_t MICA_IRP_MN_START_DEVICE           = 0x00;
+inline constexpr uint8_t MICA_IRP_MN_QUERY_REMOVE_DEVICE    = 0x01;
+inline constexpr uint8_t MICA_IRP_MN_REMOVE_DEVICE          = 0x02;
+inline constexpr uint8_t MICA_IRP_MN_CANCEL_REMOVE_DEVICE   = 0x03;
+inline constexpr uint8_t MICA_IRP_MN_STOP_DEVICE            = 0x04;
+inline constexpr uint8_t MICA_IRP_MN_QUERY_STOP_DEVICE      = 0x05;
+inline constexpr uint8_t MICA_IRP_MN_QUERY_DEVICE_RELATIONS = 0x07;
+inline constexpr uint8_t MICA_IRP_MN_QUERY_CAPABILITIES     = 0x09;
+inline constexpr uint8_t MICA_IRP_MN_QUERY_ID               = 0x13;
+
+// Authentic Windows NT Power Minor Function Codes (IRP_MJ_POWER)
+inline constexpr uint8_t MICA_IRP_MN_WAIT_WAKE              = 0x00;
+inline constexpr uint8_t MICA_IRP_MN_POWER_SEQUENCE         = 0x01;
+inline constexpr uint8_t MICA_IRP_MN_SET_POWER              = 0x02;
+inline constexpr uint8_t MICA_IRP_MN_QUERY_POWER            = 0x03;
+
+// Device Power States (DEVICE_POWER_STATE: D0..D3)
+inline constexpr uint32_t MICA_POWER_DEVICE_UNSPECIFIED = 0u;
+inline constexpr uint32_t MICA_POWER_DEVICE_D0          = 1u;
+inline constexpr uint32_t MICA_POWER_DEVICE_D1          = 2u;
+inline constexpr uint32_t MICA_POWER_DEVICE_D2          = 3u;
+inline constexpr uint32_t MICA_POWER_DEVICE_D3          = 4u;
+
+// WDM Layered IRP Completion Flags & Status
+inline constexpr int32_t MICA_STATUS_MORE_PROCESSING_REQUIRED = static_cast<int32_t>(0xC0000016u);
+inline constexpr uint8_t MICA_SL_PENDING_RETURNED             = 0x01u;
+inline constexpr uint8_t MICA_SL_INVOKE_ON_CANCEL             = 0x20u;
+inline constexpr uint8_t MICA_SL_INVOKE_ON_SUCCESS            = 0x40u;
+inline constexpr uint8_t MICA_SL_INVOKE_ON_ERROR              = 0x80u;
+inline constexpr uint8_t MICA_IRP_MAX_STACK_LOCATIONS         = 8u;
+
+// Authentic Windows NT Filter Manager (FltMgr) Callback Return Statuses
+inline constexpr uint32_t MICA_FLT_PREOP_SUCCESS_WITH_CALLBACK = 0u;
+inline constexpr uint32_t MICA_FLT_PREOP_COMPLETE              = 1u;
+inline constexpr uint32_t MICA_FLT_PREOP_SUCCESS_NO_CALLBACK   = 2u;
+inline constexpr uint32_t MICA_FLT_POSTOP_FINISHED_PROCESSING  = 0u;
+inline constexpr uint32_t MICA_FLT_OP_CREATE                   = (1u << 0);
+inline constexpr uint32_t MICA_FLT_OP_READ                     = (1u << 3);
+inline constexpr uint32_t MICA_FLT_OP_WRITE                    = (1u << 4);
 
 inline constexpr uint32_t MICA_FILE_DEVICE_BEEP    = 0x00000001u;
 inline constexpr uint32_t MICA_FILE_DEVICE_NULL    = 0x00000015u;
@@ -48,6 +94,8 @@ inline constexpr uint32_t MICA_IOCTL_DIAG_OB_CALLBACK_ARM   = 0x00220054u;
 inline constexpr uint32_t MICA_IOCTL_DIAG_OB_CALLBACK_DISARM = 0x00220058u;
 inline constexpr uint32_t MICA_IOCTL_DIAG_MM_SCHED_SCALE_AUDIT = 0x0022005Cu;
 inline constexpr uint32_t MICA_IOCTL_DIAG_BOOT_HAL_SEC_AUDIT   = 0x00220060u;
+inline constexpr uint32_t MICA_IOCTL_DIAG_IO_PNP_PO_AUDIT      = 0x00220064u;
+inline constexpr uint32_t MICA_IOCTL_FLTMGR_AUDIT              = 0x00220068u;
 
 inline constexpr uint32_t MICA_OB_OPERATION_HANDLE_CREATE    = 0x00000001u;
 inline constexpr uint32_t MICA_OB_OPERATION_HANDLE_DUPLICATE = 0x00000002u;
@@ -59,8 +107,9 @@ struct MicaDriverObject;
 struct MicaDeviceObject;
 struct MicaIrp;
 
-using MicaDriverDispatchFn = int32_t (*)(MicaDeviceObject* device, MicaIrp* irp) noexcept;
-using MicaDriverUnloadFn   = void (*)(MicaDriverObject* driver) noexcept;
+using MicaDriverDispatchFn      = int32_t (*)(MicaDeviceObject* device, MicaIrp* irp) noexcept;
+using MicaIoCompletionRoutineFn = int32_t (*)(MicaDeviceObject* device, MicaIrp* irp, void* context) noexcept;
+using MicaDriverUnloadFn        = void (*)(MicaDriverObject* driver) noexcept;
 using MicaDriverEntryFn    = int32_t (*)(MicaDriverObject* driver, const char* registryPath) noexcept;
 using MicaWdkDpcRoutineFn  = void (*)(void* deferredContext, void* sysArg1, void* sysArg2) noexcept;
 using MicaDriverIsrFn      = uint8_t (*)(void* interruptObject, void* serviceContext) noexcept;
@@ -83,6 +132,22 @@ struct MicaIoStackLocation {
     void*    systemBuffer{nullptr};
 };
 
+struct MicaIoStackFrame {
+    uint8_t                   majorFunction{0};
+    uint8_t                   minorFunction{0};
+    uint8_t                   flags{0};
+    uint8_t                   control{0};
+    uint32_t                  ioControlCode{0};
+    uint32_t                  inputLength{0};
+    uint32_t                  outputLength{0};
+    void*                     systemBuffer{nullptr};
+    MicaDeviceObject*         deviceObject{nullptr};
+    MicaIoCompletionRoutineFn completionRoutine{nullptr};
+    void*                     completionContext{nullptr};
+    uint64_t                  arg1{0};
+    uint64_t                  arg2{0};
+};
+
 struct MicaIrp {
     uint16_t            type{6}; // IO_TYPE_IRP
     uint16_t            size{sizeof(MicaIrp)};
@@ -90,8 +155,23 @@ struct MicaIrp {
     MicaIoStatusBlock   ioStatus{};
     MicaIoStackLocation currentStack{};
     uint8_t             completed{0};
-    uint8_t             pad[7]{};
+    uint8_t             stackCount{1};
+    uint8_t             currentLocation{1};
+    uint8_t             cancel{0};
+    uint8_t             pendingReturned{0};
+    uint8_t             pad[3]{};
+    MicaIoStackFrame    stack[MICA_IRP_MAX_STACK_LOCATIONS]{};
 };
+
+inline MicaIoStackFrame* MicaIoGetCurrentIrpStackLocation(MicaIrp* irp) noexcept {
+    if (!irp || irp->currentLocation == 0u || irp->currentLocation > MICA_IRP_MAX_STACK_LOCATIONS) return nullptr;
+    return &irp->stack[irp->currentLocation - 1u];
+}
+
+inline MicaIoStackFrame* MicaIoGetNextIrpStackLocation(MicaIrp* irp) noexcept {
+    if (!irp || irp->currentLocation < 2u || irp->currentLocation > MICA_IRP_MAX_STACK_LOCATIONS + 1u) return nullptr;
+    return &irp->stack[irp->currentLocation - 2u];
+}
 
 struct MicaDeviceObject {
     uint16_t          type{3}; // IO_TYPE_DEVICE
@@ -103,6 +183,13 @@ struct MicaDeviceObject {
     uint32_t          deviceExtensionSize{0};
     uint32_t          irpsProcessed{0};
     char              deviceName[48]{};
+    MicaDeviceObject* attachedDevice{nullptr}; // Upper filter attached on top of this DO
+    MicaDeviceObject* lowerDevice{nullptr};    // Lower DO this filter is attached to
+    uint8_t           stackSize{1};            // 1 + lowerDevice->stackSize
+    uint8_t           powerState{1};           // 1=D0, 2=D1, 3=D2, 4=D3
+    uint8_t           pnpState{0};             // 0=Init, 1=Started, 2=QueryRemove, 3=Removed
+    uint8_t           devPad{0};
+    uint32_t          deviceFlags{0};
 };
 
 struct MicaDriverObject {
@@ -200,6 +287,30 @@ struct MicaObCallbackRegistration {
     void*                  registrationContext{nullptr};
     MicaObPreOpCallbackFn  preOperation{nullptr};
     MicaObPostOpCallbackFn postOperation{nullptr};
+};
+
+// Milestone 53: Authentic Ring-0 Filter Manager (FltMgr) Minifilter Callback Contracts
+struct MicaFltCallbackData {
+    uint8_t     majorFunction{0};    // MICA_IRP_MJ_CREATE / READ / WRITE
+    uint8_t     volumeId{0};         // 0 = C:\ NTFS 3.1, 1 = E:\ Ext4
+    uint16_t    reserved{0};
+    uint32_t    callerPid{0};
+    int32_t     ioStatus{0};         // Pre-Op sets NTSTATUS (e.g. 0xC0000022) when returning COMPLETE
+    uint32_t    bytesTransferred{0};
+    uint64_t    requestedLength{0};
+    const char* filePath{nullptr};
+};
+
+using MicaFltPreOpFn  = uint32_t (*)(MicaFltCallbackData* data, void* filterContext, void** completionContext) noexcept;
+using MicaFltPostOpFn = uint32_t (*)(MicaFltCallbackData* data, void* filterContext, void* completionContext) noexcept;
+
+struct MicaFltRegistration {
+    uint32_t        altitude{0};        // Higher altitude runs Pre-Op first & Post-Op last
+    uint32_t        operationsMask{0};  // MICA_FLT_OP_CREATE | READ | WRITE
+    void*           filterContext{nullptr};
+    MicaFltPreOpFn  preOperation{nullptr};
+    MicaFltPostOpFn postOperation{nullptr};
+    char            filterName[32]{};
 };
 
 #pragma pack(push, 1)
@@ -500,6 +611,51 @@ struct MicaBootHalSecScaleAuditReply {
     uint64_t driverSelfBaseVa;       // Actual KASLR-randomized base VA of micadiag.sys
 };
 
+// Milestone 53: WDM 3-Layer Device Stack, PnP, Po & FltMgr Ring-0 Audit Replies
+struct MicaIoPnpPoAuditReply {
+    uint32_t magic;                  // 0x494F3533 ('IO53')
+    uint32_t stackDepthVerified;     // 3 (UpperFilter -> FDO -> PDO)
+    uint32_t topDownOrderOk;         // 1 if Filter -> FDO -> PDO dispatch order verified
+    uint32_t bottomUpUnwindOk;       // 1 if FDO_Comp -> Filter_Comp unwind order verified
+    uint32_t moreProcessingOk;       // 1 if STATUS_MORE_PROCESSING_REQUIRED pause+resume verified
+    uint32_t skipLocationOk;         // 1 if IoSkipCurrentIrpStackLocation pass-through verified
+    uint32_t pnpStartOk;             // 1 if IRP_MN_START_DEVICE succeeded across stack
+    uint32_t pnpQueryIdOk;           // 1 if IRP_MN_QUERY_ID succeeded across stack
+    uint32_t pnpQueryRelOk;          // 1 if IRP_MN_QUERY_DEVICE_RELATIONS succeeded
+    uint32_t pnpRemoveOk;            // 1 if IRP_MN_QUERY_REMOVE + IRP_MN_REMOVE succeeded
+    uint32_t poSetD3Ok;              // 1 if PoCallDriver/PoSetPowerState D0->D3 verified
+    uint32_t poSetD0Ok;              // 1 if PoCallDriver/PoSetPowerState D3->D0 verified
+    uint32_t irpAllocFreeOk;         // 1 if IoAllocateIrp/IoFreeIrp 0-leak verified
+    uint32_t detachCleanupOk;        // 1 if IoDetachDevice + IoDeleteDevice x3 succeeded
+    uint32_t dispatchTraceMask;      // Encoded order: 0x00030201 (Filter=3, FDO=2, PDO=1)
+    uint32_t unwindTraceMask;        // Encoded order: 0x00000302 (FDO=2, Filter=3)
+    uint32_t exportsTested;          // 14 new M53 WDK exports (74 -> 88 total!)
+    uint32_t reserved0;
+    uint64_t finalPowerStateTrace;   // Encoded D0(1)->D3(4)->D0(1) = 0x00010401
+};
+
+struct MicaFltMgrAuditReq {
+    uint32_t action;                 // 1 = arm dual altitude filters, 2 = query stats, 3 = disarm
+    uint32_t reserved;
+};
+
+struct MicaFltMgrAuditReply {
+    uint32_t magic;                  // 0x464D3533 ('FM53')
+    uint32_t action;
+    uint32_t filtersArmed;
+    uint32_t preCreateHits;
+    uint32_t postCreateHits;
+    uint32_t preReadHits;
+    uint32_t postReadHits;
+    uint32_t blockedCreates;
+    uint32_t ext4Hits;
+    uint32_t preOrderOk;             // 1 if High(385000) ran before Low(320000) in Pre-Op
+    uint32_t postOrderOk;            // 1 if Low(320000) ran before High(385000) in Post-Op
+    uint32_t lastBlockedPid;
+    uint64_t driverSelfBaseVa;       // KASLR-randomized base VA of fltmgr.sys in PML4[501]
+    uint64_t totalBytesObserved;
+};
+
 struct MicaSystemModuleSnapshot {
     uint32_t              moduleCount;
     uint32_t              smepCoresMask;
@@ -552,6 +708,11 @@ static_assert(sizeof(MicaMmSchedScaleAuditReply) == 64, "MicaMmSchedScaleAuditRe
 static_assert(sizeof(MicaDdkIommuInfo) == 48, "MicaDdkIommuInfo ABI mismatch");
 static_assert(sizeof(MicaDdkMsixInfo) == 32, "MicaDdkMsixInfo ABI mismatch");
 static_assert(sizeof(MicaBootHalSecScaleAuditReply) == 72, "MicaBootHalSecScaleAuditReply ABI mismatch");
+static_assert(sizeof(MicaFltCallbackData) == 32, "MicaFltCallbackData ABI mismatch");
+static_assert(sizeof(MicaFltRegistration) == 64, "MicaFltRegistration ABI mismatch");
+static_assert(sizeof(MicaIoPnpPoAuditReply) == 80, "MicaIoPnpPoAuditReply ABI mismatch");
+static_assert(sizeof(MicaFltMgrAuditReq) == 8, "MicaFltMgrAuditReq ABI mismatch");
+static_assert(sizeof(MicaFltMgrAuditReply) == 64, "MicaFltMgrAuditReply ABI mismatch");
 static_assert(sizeof(MicaSystemModuleSnapshot) == 56 + 16 * 136, "MicaSystemModuleSnapshot ABI mismatch");
 
 } // namespace micant::abi
