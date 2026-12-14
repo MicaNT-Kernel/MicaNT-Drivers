@@ -100,3 +100,9 @@ EXPORTS
     CcFlushCache
     CcPurgeCacheSection
     CcSetReadAheadGranularity
+    SeCaptureSubjectContext
+    SeReleaseSubjectContext
+    SeAccessCheck
+    SeQueryAuthenticationIdToken
+    SeTokenIsAdmin
+    SeAuditingFileEvents

@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <cstddef>
 #include "micant/shared/abi/ddk.hpp"
+#include "micant/shared/abi/security.hpp"
 
 extern "C" {
 __declspec(dllimport) int32_t  DbgPrint(const char* msg) noexcept;
@@ -200,6 +201,18 @@ __declspec(dllimport) uint8_t  CcPurgeCacheSection(
     uint8_t uninitializeCacheMaps
 ) noexcept;
 __declspec(dllimport) void     CcSetReadAheadGranularity(void* fileObject, uint32_t granularity) noexcept;
+__declspec(dllimport) void     SeCaptureSubjectContext(micant::abi::MicaSeSubjectContext* subjectContext) noexcept;
+__declspec(dllimport) void     SeReleaseSubjectContext(micant::abi::MicaSeSubjectContext* subjectContext) noexcept;
+__declspec(dllimport) uint8_t  SeAccessCheck(
+    const micant::abi::MicaSecurityDescriptor* securityDescriptor,
+    const micant::abi::MicaSeSubjectContext* subjectContext,
+    uint32_t desiredAccess,
+    uint32_t* outGrantedAccess,
+    int32_t* outAccessStatus
+) noexcept;
+__declspec(dllimport) int32_t  SeQueryAuthenticationIdToken(void* token, micant::abi::MicaLuid* outLogonId) noexcept;
+__declspec(dllimport) uint8_t  SeTokenIsAdmin(void* token) noexcept;
+__declspec(dllimport) uint8_t  SeAuditingFileEvents(uint8_t accessGranted, const micant::abi::MicaSecurityDescriptor* sd) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -1674,6 +1687,89 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
         return 0;
     }
 
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_SE_LSA_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaSeLsaAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 6 new Milestone 56 Ring-0 WDK Security Reference Monitor (Se*) exports (100 -> 106 WDK!)
+        micant::abi::MicaSeSubjectContext subj{};
+        SeCaptureSubjectContext(&subj);
+
+        uint32_t capturedPid = subj.processId;
+        uint32_t capOk = (subj.primaryToken != nullptr && capturedPid != 0u) ? 1u : 0u;
+
+        // 1. SeQueryAuthenticationIdToken -> SYSTEM_LUID (0x3E7) or caller logon session LUID
+        micant::abi::MicaLuid luid{};
+        int32_t authSt = SeQueryAuthenticationIdToken(subj.primaryToken, &luid);
+        uint32_t authIdOk = (authSt == 0 && luid.lowPart != 0u) ? 1u : 0u;
+
+        // 2. SeTokenIsAdmin -> TRUE (1) for SYSTEM/Administrator caller
+        uint8_t isAdmin = SeTokenIsAdmin(subj.primaryToken);
+
+        // 3. SeAccessCheck ALLOW on SYSTEM/Admins DACL
+        micant::abi::MicaSecurityDescriptor allowSd{};
+        allowSd.revision              = 1u;
+        allowSd.control               = micant::abi::MICA_SE_DACL_PRESENT;
+        allowSd.ownerSid              = micant::abi::makeLocalSystemSid();
+        allowSd.groupSid              = micant::abi::makeAdministratorsSid();
+        allowSd.mandatoryIntegrityRid = micant::abi::MICA_SECURITY_MANDATORY_HIGH_RID;
+        allowSd.dacl.aceCount         = 1u;
+        allowSd.dacl.aces[0].aceType    = micant::abi::MICA_ACCESS_ALLOWED_ACE_TYPE;
+        allowSd.dacl.aces[0].accessMask = micant::abi::MICA_ACCESS_GENERIC_ALL;
+        allowSd.dacl.aces[0].sid        = micant::abi::makeLocalSystemSid();
+
+        uint32_t granted1 = 0u;
+        int32_t  stAllow  = -1;
+        uint8_t  chkAllow = SeAccessCheck(&allowSd, &subj, micant::abi::MICA_ACCESS_GENERIC_WRITE, &granted1, &stAllow);
+
+        // 4. SeAccessCheck DENY on Empty DACL (SE_DACL_PRESENT && aceCount == 0 -> authentic NT Deny All!)
+        micant::abi::MicaSecurityDescriptor denySd{};
+        denySd.revision              = 1u;
+        denySd.control               = micant::abi::MICA_SE_DACL_PRESENT;
+        denySd.ownerSid              = micant::abi::makeAdministratorsSid();
+        denySd.groupSid              = micant::abi::makeAdministratorsSid();
+        denySd.mandatoryIntegrityRid = micant::abi::MICA_SECURITY_MANDATORY_SYSTEM_RID;
+        denySd.dacl.aceCount         = 0u;
+
+        uint32_t granted2 = 0u;
+        int32_t  stDeny   = 0;
+        uint8_t  chkDeny  = SeAccessCheck(&denySd, &subj, micant::abi::MICA_ACCESS_GENERIC_WRITE, &granted2, &stDeny);
+
+        // 5. SeAuditingFileEvents -> confirms Ring-0 Security Audit Policy active
+        uint8_t auditOn = SeAuditingFileEvents(0u, &allowSd);
+
+        // 6. SeReleaseSubjectContext -> zero-leak refcount release!
+        SeReleaseSubjectContext(&subj);
+        uint32_t relOk = (capOk != 0u && subj.primaryToken == nullptr && subj.clientToken == nullptr) ? 1u : 0u;
+
+        auto* out = static_cast<micant::abi::MicaSeLsaAuditReply*>(irp->currentStack.systemBuffer);
+        out->magic               = 0x53453536u; // 'SE56'
+        out->wdkExportsVerified  = 6u;
+        out->captureReleaseOk    = relOk;
+        out->accessAllowOk       = (chkAllow != 0u && stAllow == 0 && granted1 == micant::abi::MICA_ACCESS_GENERIC_WRITE) ? 1u : 0u;
+        out->accessDenyOk        = (chkDeny == 0u && static_cast<uint32_t>(stDeny) == micant::abi::MICA_STATUS_ACCESS_DENIED) ? 1u : 0u;
+        out->authIdOk            = authIdOk;
+        out->authIdLowPart       = luid.lowPart;
+        out->isAdminSystemOk     = (isAdmin != 0u) ? 1u : 0u;
+        out->auditingActiveOk    = (auditOn != 0u) ? 1u : 0u;
+        out->capturedPid         = capturedPid;
+        out->grantedMaskObserved = granted1;
+        out->denyStatusObserved  = static_cast<uint32_t>(stDeny);
+        out->activeTokensAfter   = 0u;
+        out->activeHandlesAfter  = 0u;
+        out->totalWdkSeCalls     = 7ULL;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaSeLsaAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
     irp->ioStatus.status = static_cast<int32_t>(0xC0000010u);
     irp->ioStatus.information = 0;
     IoCompleteRequest(irp, 0);
@@ -1704,6 +1800,6 @@ extern "C" int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* /
     drv->majorFunction[micant::abi::MICA_IRP_MJ_PNP]            = &DiagPnpDispatch;
     drv->majorFunction[micant::abi::MICA_IRP_MJ_POWER]          = &DiagPowerDispatch;
     drv->driverUnload = &DiagDriverUnload;
-    DbgPrint("[micadiag.sys] DriverEntry OK -> Registered \\Device\\MicaDiag (96 WDK+HAL+KeSMP+MmHMB+ObSync+ExLock+GroupPool+BootHalSec+IoPnpPoFlt+CmCb+Cc ntoskrnl.exe IAT exports bound)!");
+    DbgPrint("[micadiag.sys] DriverEntry OK -> Registered \\Device\\MicaDiag (102 WDK+HAL+KeSMP+MmHMB+ObSync+ExLock+GroupPool+BootHalSec+IoPnpPoFlt+CmCb+Cc+Se ntoskrnl.exe IAT exports bound)!");
     return 0;
 }

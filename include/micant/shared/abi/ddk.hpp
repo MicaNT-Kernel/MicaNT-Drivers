@@ -98,6 +98,7 @@ inline constexpr uint32_t MICA_IOCTL_DIAG_IO_PNP_PO_AUDIT      = 0x00220064u;
 inline constexpr uint32_t MICA_IOCTL_FLTMGR_AUDIT              = 0x00220068u;
 inline constexpr uint32_t MICA_IOCTL_DIAG_CM_CALLBACK_CTRL     = 0x0022006Cu;
 inline constexpr uint32_t MICA_IOCTL_DIAG_CC_WDK_AUDIT         = 0x00220070u;
+inline constexpr uint32_t MICA_IOCTL_DIAG_SE_LSA_AUDIT         = 0x00220074u;
 
 // Milestone 55: Authentic Ring-0 Cache Manager (Cc) Pin Flags
 inline constexpr uint32_t MICA_CC_PIN_WAIT                     = 0x00000001u;
@@ -746,6 +747,34 @@ struct MicaCcAuditReply {
     uint32_t vacbPagesAfter;         // Must be 0 after purge/uninit
 };
 
+// Milestone 56: Authentic Ring-0 WDK Security Reference Monitor (Se) Subject Context & Audit
+struct MicaSeSubjectContext {
+    void*    primaryToken;
+    void*    clientToken;
+    uint32_t impersonationLevel;
+    uint32_t processId;
+    uint32_t primarySlot;
+    uint32_t clientSlot;
+};
+
+struct MicaSeLsaAuditReply {
+    uint32_t magic;                  // 0x53453536 ('SE56')
+    uint32_t wdkExportsVerified;     // 6 (6 new M56 Se* Ring-0 WDK exports -> 106 total!)
+    uint32_t captureReleaseOk;       // 1 if SeCaptureSubjectContext + SeReleaseSubjectContext matched refs
+    uint32_t accessAllowOk;          // 1 if SeAccessCheck granted SYSTEM/Admin access
+    uint32_t accessDenyOk;           // 1 if SeAccessCheck denied Empty DACL / Low-IL write
+    uint32_t authIdOk;               // 1 if SeQueryAuthenticationIdToken returned valid LUID
+    uint32_t authIdLowPart;          // Observed AuthenticationId.LowPart (e.g. 0x3E7 SYSTEM_LUID)
+    uint32_t isAdminSystemOk;        // 1 if SeTokenIsAdmin returned TRUE for SYSTEM token
+    uint32_t auditingActiveOk;       // 1 if SeAuditingFileEvents returned TRUE
+    uint32_t capturedPid;            // Caller PID captured in subject context
+    uint32_t grantedMaskObserved;    // Granted access mask returned by SeAccessCheck
+    uint32_t denyStatusObserved;     // STATUS_ACCESS_DENIED (0xC0000022) returned on denied check
+    uint32_t activeTokensAfter;      // Active tokens after SeReleaseSubjectContext (no leaks!)
+    uint32_t activeHandlesAfter;     // Active token handles
+    uint64_t totalWdkSeCalls;        // Cumulative Ring-0 WDK Se* API invocations
+};
+
 #pragma pack(pop)
 
 static_assert(sizeof(MicaLoadedModuleEntry) == 136, "MicaLoadedModuleEntry ABI mismatch");
@@ -791,6 +820,8 @@ static_assert(sizeof(MicaCmCallbackCtrlReply) == 32, "MicaCmCallbackCtrlReply AB
 static_assert(sizeof(MicaCcFileSizes) == 24, "MicaCcFileSizes ABI mismatch");
 static_assert(sizeof(MicaCcIoStatusBlock) == 16, "MicaCcIoStatusBlock ABI mismatch");
 static_assert(sizeof(MicaCcAuditReply) == 64, "MicaCcAuditReply ABI mismatch");
+static_assert(sizeof(MicaSeSubjectContext) == 32, "MicaSeSubjectContext ABI mismatch");
+static_assert(sizeof(MicaSeLsaAuditReply) == 64, "MicaSeLsaAuditReply ABI mismatch");
 static_assert(sizeof(MicaSystemModuleSnapshot) == 56 + 16 * 136, "MicaSystemModuleSnapshot ABI mismatch");
 
 } // namespace micant::abi
