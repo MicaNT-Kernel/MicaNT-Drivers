@@ -143,6 +143,13 @@ __declspec(dllimport) int32_t  FltRegisterFilter(
 ) noexcept;
 __declspec(dllimport) void     FltUnregisterFilter(void* filterHandle) noexcept;
 __declspec(dllimport) int32_t  FltStartFiltering(void* filterHandle) noexcept;
+__declspec(dllimport) int32_t  CmRegisterCallbackEx(
+    micant::abi::MicaCmRegistryCallbackFn fn,
+    uint32_t altitude,
+    void* context,
+    uint64_t* outCookie
+) noexcept;
+__declspec(dllimport) int32_t  CmUnRegisterCallback(uint64_t cookie) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -518,6 +525,67 @@ uint32_t DiagSmokeFltPreOp(
     void** /*compCtx*/
 ) noexcept {
     return micant::abi::MICA_FLT_PREOP_SUCCESS_NO_CALLBACK;
+}
+
+// --- Milestone 54: Ring-0 CmRegisterCallbackEx Altitude-Sorted Registry Guard ---
+struct DiagCmFilterState {
+    uint64_t          lowCookie{0ULL};
+    uint64_t          highCookie{0ULL};
+    volatile uint32_t armed{0u};
+    volatile uint32_t preOpHits{0u};
+    volatile uint32_t blockedOps{0u};
+    volatile uint32_t lastBlockedPid{0u};
+    volatile uint32_t lastPreAlt{0u};
+    volatile uint32_t altOrderOk{0u};
+    volatile uint32_t orderViolations{0u};
+};
+
+DiagCmFilterState g_cmFilter{};
+
+void disarmCmCallbacks() noexcept {
+    if (g_cmFilter.highCookie != 0ULL) {
+        (void)CmUnRegisterCallback(g_cmFilter.highCookie);
+        g_cmFilter.highCookie = 0ULL;
+    }
+    if (g_cmFilter.lowCookie != 0ULL) {
+        (void)CmUnRegisterCallback(g_cmFilter.lowCookie);
+        g_cmFilter.lowCookie = 0ULL;
+    }
+    __atomic_store_n(&g_cmFilter.armed, 0u, __ATOMIC_RELEASE);
+}
+
+int32_t DiagCmPreOpHighAltitude(
+    void* /*ctx*/,
+    uint32_t /*notifyClass*/,
+    micant::abi::MicaCmCallbackInfo* info
+) noexcept {
+    if (!info) return 0;
+    __atomic_store_n(&g_cmFilter.lastPreAlt, 380000u, __ATOMIC_RELEASE);
+    __atomic_fetch_add(&g_cmFilter.preOpHits, 1u, __ATOMIC_ACQ_REL);
+    bool matchKey = (info->keyPath && strContainsIgnoreCase(info->keyPath, "M54ProtectedRun"));
+    bool matchVal = (info->valueName && strContainsIgnoreCase(info->valueName, "M54ProtectedRun"));
+    if (matchKey || matchVal) {
+        __atomic_fetch_add(&g_cmFilter.blockedOps, 1u, __ATOMIC_ACQ_REL);
+        __atomic_store_n(&g_cmFilter.lastBlockedPid, info->callerPid, __ATOMIC_RELEASE);
+        return static_cast<int32_t>(0xC0000022u); // STATUS_ACCESS_DENIED
+    }
+    return 0;
+}
+
+int32_t DiagCmPreOpLowAltitude(
+    void* /*ctx*/,
+    uint32_t /*notifyClass*/,
+    micant::abi::MicaCmCallbackInfo* info
+) noexcept {
+    if (!info) return 0;
+    __atomic_fetch_add(&g_cmFilter.preOpHits, 1u, __ATOMIC_ACQ_REL);
+    if (__atomic_load_n(&g_cmFilter.lastPreAlt, __ATOMIC_ACQUIRE) == 380000u) {
+        __atomic_store_n(&g_cmFilter.altOrderOk, 1u, __ATOMIC_RELEASE);
+    } else {
+        __atomic_fetch_add(&g_cmFilter.orderViolations, 1u, __ATOMIC_ACQ_REL);
+    }
+    __atomic_store_n(&g_cmFilter.lastPreAlt, 310000u, __ATOMIC_RELEASE);
+    return 0;
 }
 
 int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaIrp* irp) noexcept {
@@ -1425,6 +1493,56 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
         return 0;
     }
 
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_CM_CALLBACK_CTRL &&
+        irp->currentStack.systemBuffer &&
+        irp->currentStack.outputLength >= sizeof(micant::abi::MicaCmCallbackCtrlReply)) {
+        uint32_t action = 2u;
+        if (irp->currentStack.inputLength >= sizeof(micant::abi::MicaCmCallbackCtrlReq)) {
+            const auto* req = static_cast<const micant::abi::MicaCmCallbackCtrlReq*>(irp->currentStack.systemBuffer);
+            action = req->action;
+        }
+
+        if (action == 1u) {
+            disarmCmCallbacks();
+            __atomic_store_n(&g_cmFilter.preOpHits, 0u, __ATOMIC_RELEASE);
+            __atomic_store_n(&g_cmFilter.blockedOps, 0u, __ATOMIC_RELEASE);
+            __atomic_store_n(&g_cmFilter.lastBlockedPid, 0u, __ATOMIC_RELEASE);
+            __atomic_store_n(&g_cmFilter.lastPreAlt, 0u, __ATOMIC_RELEASE);
+            __atomic_store_n(&g_cmFilter.altOrderOk, 0u, __ATOMIC_RELEASE);
+            __atomic_store_n(&g_cmFilter.orderViolations, 0u, __ATOMIC_RELEASE);
+
+            // Deliberately register Low (310000) FIRST, High (380000) SECOND to prove descending altitude sort!
+            uint32_t armedCnt = 0u;
+            if (CmRegisterCallbackEx(&DiagCmPreOpLowAltitude, 310000u, &g_cmFilter, &g_cmFilter.lowCookie) == 0 &&
+                g_cmFilter.lowCookie != 0ULL) {
+                armedCnt++;
+            }
+            if (CmRegisterCallbackEx(&DiagCmPreOpHighAltitude, 380000u, &g_cmFilter, &g_cmFilter.highCookie) == 0 &&
+                g_cmFilter.highCookie != 0ULL) {
+                armedCnt++;
+            }
+            __atomic_store_n(&g_cmFilter.armed, armedCnt, __ATOMIC_RELEASE);
+        } else if (action == 3u) {
+            disarmCmCallbacks();
+        }
+
+        auto* out = static_cast<micant::abi::MicaCmCallbackCtrlReply*>(irp->currentStack.systemBuffer);
+        out->magic           = 0x434D3534u; // 'CM54'
+        out->action          = action;
+        out->armed           = __atomic_load_n(&g_cmFilter.armed, __ATOMIC_ACQUIRE);
+        out->preOpHits       = __atomic_load_n(&g_cmFilter.preOpHits, __ATOMIC_ACQUIRE);
+        out->blockedOps      = __atomic_load_n(&g_cmFilter.blockedOps, __ATOMIC_ACQUIRE);
+        out->lastBlockedPid  = __atomic_load_n(&g_cmFilter.lastBlockedPid, __ATOMIC_ACQUIRE);
+        uint32_t viol        = __atomic_load_n(&g_cmFilter.orderViolations, __ATOMIC_ACQUIRE);
+        out->altitudeOrderOk = (viol == 0u && __atomic_load_n(&g_cmFilter.altOrderOk, __ATOMIC_ACQUIRE) != 0u) ? 1u : 0u;
+        out->exportsTested   = 2u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaCmCallbackCtrlReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
     irp->ioStatus.status = static_cast<int32_t>(0xC0000010u);
     irp->ioStatus.information = 0;
     IoCompleteRequest(irp, 0);
@@ -1432,6 +1550,7 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 }
 
 void DiagDriverUnload(micant::abi::MicaDriverObject* drv) noexcept {
+    disarmCmCallbacks();
     if (g_obFilter.highRegHandle) { ObUnRegisterCallbacks(g_obFilter.highRegHandle); g_obFilter.highRegHandle = nullptr; }
     if (g_obFilter.lowRegHandle)  { ObUnRegisterCallbacks(g_obFilter.lowRegHandle);  g_obFilter.lowRegHandle  = nullptr; }
     g_obFilter.armed = 0u;
@@ -1454,6 +1573,6 @@ extern "C" int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* /
     drv->majorFunction[micant::abi::MICA_IRP_MJ_PNP]            = &DiagPnpDispatch;
     drv->majorFunction[micant::abi::MICA_IRP_MJ_POWER]          = &DiagPowerDispatch;
     drv->driverUnload = &DiagDriverUnload;
-    DbgPrint("[micadiag.sys] DriverEntry OK -> Registered \\Device\\MicaDiag (84 WDK+HAL+KeSMP+MmHMB+ObSync+ExLock+GroupPool+BootHalSec+IoPnpPoFlt ntoskrnl.exe IAT exports bound)!");
+    DbgPrint("[micadiag.sys] DriverEntry OK -> Registered \\Device\\MicaDiag (86 WDK+HAL+KeSMP+MmHMB+ObSync+ExLock+GroupPool+BootHalSec+IoPnpPoFlt+CmCb ntoskrnl.exe IAT exports bound)!");
     return 0;
 }

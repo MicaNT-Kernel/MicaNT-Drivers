@@ -88,3 +88,5 @@ EXPORTS
     FltRegisterFilter
     FltUnregisterFilter
     FltStartFiltering
+    CmRegisterCallbackEx
+    CmUnRegisterCallback

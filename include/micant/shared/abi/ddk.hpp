@@ -96,6 +96,13 @@ inline constexpr uint32_t MICA_IOCTL_DIAG_MM_SCHED_SCALE_AUDIT = 0x0022005Cu;
 inline constexpr uint32_t MICA_IOCTL_DIAG_BOOT_HAL_SEC_AUDIT   = 0x00220060u;
 inline constexpr uint32_t MICA_IOCTL_DIAG_IO_PNP_PO_AUDIT      = 0x00220064u;
 inline constexpr uint32_t MICA_IOCTL_FLTMGR_AUDIT              = 0x00220068u;
+inline constexpr uint32_t MICA_IOCTL_DIAG_CM_CALLBACK_CTRL     = 0x0022006Cu;
+
+// Milestone 54: Authentic Ring-0 CmRegisterCallbackEx Operation Codes (REG_NOTIFY_CLASS)
+inline constexpr uint32_t MICA_REG_NT_PRE_CREATE_KEY           = 1u;
+inline constexpr uint32_t MICA_REG_NT_PRE_SET_VALUE_KEY        = 2u;
+inline constexpr uint32_t MICA_REG_NT_PRE_DELETE_KEY           = 3u;
+inline constexpr uint32_t MICA_REG_NT_PRE_DELETE_VALUE_KEY     = 4u;
 
 inline constexpr uint32_t MICA_OB_OPERATION_HANDLE_CREATE    = 0x00000001u;
 inline constexpr uint32_t MICA_OB_OPERATION_HANDLE_DUPLICATE = 0x00000002u;
@@ -312,6 +319,18 @@ struct MicaFltRegistration {
     MicaFltPostOpFn postOperation{nullptr};
     char            filterName[32]{};
 };
+
+// Milestone 54: Authentic Ring-0 CmRegisterCallbackEx / CmUnRegisterCallback Contracts
+struct MicaCmCallbackInfo {
+    uint32_t    notifyClass{0};    // MICA_REG_NT_PRE_*
+    uint32_t    callerPid{0};
+    uint32_t    hiveIdx{0};
+    int32_t     status{0};         // Return 0 to allow, or STATUS_ACCESS_DENIED (0xC0000022) to block!
+    const char* keyPath{nullptr};
+    const char* valueName{nullptr};
+};
+
+using MicaCmRegistryCallbackFn = int32_t (*)(void* callbackContext, uint32_t notifyClass, MicaCmCallbackInfo* info) noexcept;
 
 #pragma pack(push, 1)
 
@@ -656,6 +675,22 @@ struct MicaFltMgrAuditReply {
     uint64_t totalBytesObserved;
 };
 
+struct MicaCmCallbackCtrlReq {
+    uint32_t action;                 // 1 = arm dual altitude callbacks, 2 = query stats, 3 = disarm
+    uint32_t reserved;
+};
+
+struct MicaCmCallbackCtrlReply {
+    uint32_t magic;                  // 0x434D3534 ('CM54')
+    uint32_t action;
+    uint32_t armed;                  // 2 when both High(380000) & Low(310000) armed, 0 after disarm
+    uint32_t preOpHits;
+    uint32_t blockedOps;
+    uint32_t lastBlockedPid;
+    uint32_t altitudeOrderOk;        // 1 if High(380000) executed strictly before Low(310000)
+    uint32_t exportsTested;          // 2 (CmRegisterCallbackEx + CmUnRegisterCallback -> 90 total WDK!)
+};
+
 struct MicaSystemModuleSnapshot {
     uint32_t              moduleCount;
     uint32_t              smepCoresMask;
@@ -713,6 +748,9 @@ static_assert(sizeof(MicaFltRegistration) == 64, "MicaFltRegistration ABI mismat
 static_assert(sizeof(MicaIoPnpPoAuditReply) == 80, "MicaIoPnpPoAuditReply ABI mismatch");
 static_assert(sizeof(MicaFltMgrAuditReq) == 8, "MicaFltMgrAuditReq ABI mismatch");
 static_assert(sizeof(MicaFltMgrAuditReply) == 64, "MicaFltMgrAuditReply ABI mismatch");
+static_assert(sizeof(MicaCmCallbackInfo) == 32, "MicaCmCallbackInfo ABI mismatch");
+static_assert(sizeof(MicaCmCallbackCtrlReq) == 8, "MicaCmCallbackCtrlReq ABI mismatch");
+static_assert(sizeof(MicaCmCallbackCtrlReply) == 32, "MicaCmCallbackCtrlReply ABI mismatch");
 static_assert(sizeof(MicaSystemModuleSnapshot) == 56 + 16 * 136, "MicaSystemModuleSnapshot ABI mismatch");
 
 } // namespace micant::abi
