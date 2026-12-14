@@ -101,6 +101,8 @@ inline constexpr uint32_t MICA_IOCTL_DIAG_CC_WDK_AUDIT         = 0x00220070u;
 inline constexpr uint32_t MICA_IOCTL_DIAG_SE_LSA_AUDIT         = 0x00220074u;
 inline constexpr uint32_t MICA_IOCTL_TCPIP_AUDIT               = 0x00220078u;
 inline constexpr uint32_t MICA_IOCTL_DIAG_NDIS_NET_AUDIT       = 0x0022007Cu;
+inline constexpr uint32_t MICA_IOCTL_WIN32K_AUDIT              = 0x00220080u;
+inline constexpr uint32_t MICA_IOCTL_DIAG_DXGKRNL_AUDIT        = 0x00220084u;
 
 // Milestone 55: Authentic Ring-0 Cache Manager (Cc) Pin Flags
 inline constexpr uint32_t MICA_CC_PIN_WAIT                     = 0x00000001u;
@@ -849,6 +851,73 @@ struct MicaNdisNetAuditReply {
     uint64_t reserved1;
 };
 
+// Milestone 58: Authentic Ring-0 WDK Graphics / WDDM (dxgkrnl / win32k.sys) Contracts
+struct MicaDxgAdapterDesc {
+    uint32_t vendorId;
+    uint32_t deviceId;
+    uint32_t wddmMajor;              // 3
+    uint32_t wddmMinor;              // 2
+    uint32_t vramMb;                 // 256
+    uint32_t flags;
+    char     adapterName[24];
+};
+
+struct MicaDxgDisplayMode {
+    uint32_t width;
+    uint32_t height;
+    uint32_t pitchPixels;
+    uint32_t bpp;
+    uint32_t pixelFormat;
+    uint32_t refreshHz;
+    uint64_t vsyncCount;
+};
+
+struct MicaDxgSurfaceDesc {
+    uint32_t width;
+    uint32_t height;
+    uint32_t format;                 // 87 = DXGI_FORMAT_B8G8R8A8_UNORM
+    uint32_t flags;
+    uint64_t byteSize;
+    uint64_t reserved;
+};
+
+struct MicaWin32kDriverAuditReq {
+    uint32_t action;                 // 0 = full WDDM probe/present
+    uint32_t param;
+};
+
+struct MicaWin32kDriverAuditReply {
+    uint32_t magic;                  // 0x574B3538 ('WK58')
+    uint32_t adapterRegistered;      // 1
+    uint32_t modeWidth;              // 1920
+    uint32_t modeHeight;             // 1080
+    uint32_t modeBpp;                // 32
+    uint32_t modeRefreshHz;          // 60
+    uint32_t allocCreateDestroyOk;   // 1
+    uint32_t presentOk;              // 1
+    uint32_t presentCount;
+    uint32_t activeSurfacesAfter;    // 0
+    uint64_t vsyncBefore;
+    uint64_t vsyncAfter;
+    uint64_t driverSelfBaseVa;       // KASLR base VA of win32k.sys in PML4[501]
+};
+
+struct MicaDxgkAuditReply {
+    uint32_t magic;                  // 0x574B3538 ('WK58')
+    uint32_t wdkExportsVerified;     // 6 (6 new M58 Dxgk* WDK exports -> 118 total!)
+    uint32_t adapterRegUnregOk;      // 1
+    uint32_t allocCreateDestroyOk;   // 1
+    uint32_t presentOk;              // 1
+    uint32_t modeQueryOk;            // 1
+    uint32_t observedWidth;          // 1920
+    uint32_t observedHeight;         // 1080
+    uint32_t observedBpp;            // 32
+    uint32_t observedRefreshHz;      // 60
+    uint64_t vsyncObserved;
+    uint64_t totalWdkGfxCalls;
+    uint64_t reserved;
+};
+
 #pragma pack(pop)
 
 static_assert(sizeof(MicaLoadedModuleEntry) == 136, "MicaLoadedModuleEntry ABI mismatch");
@@ -902,6 +971,12 @@ static_assert(sizeof(MicaNdisOidRequest) == 32, "MicaNdisOidRequest ABI mismatch
 static_assert(sizeof(MicaTcpIpAuditReq) == 8, "MicaTcpIpAuditReq ABI mismatch");
 static_assert(sizeof(MicaTcpIpAuditReply) == 64, "MicaTcpIpAuditReply ABI mismatch");
 static_assert(sizeof(MicaNdisNetAuditReply) == 64, "MicaNdisNetAuditReply ABI mismatch");
+static_assert(sizeof(MicaDxgAdapterDesc) == 48, "MicaDxgAdapterDesc ABI mismatch");
+static_assert(sizeof(MicaDxgDisplayMode) == 32, "MicaDxgDisplayMode ABI mismatch");
+static_assert(sizeof(MicaDxgSurfaceDesc) == 32, "MicaDxgSurfaceDesc ABI mismatch");
+static_assert(sizeof(MicaWin32kDriverAuditReq) == 8, "MicaWin32kDriverAuditReq ABI mismatch");
+static_assert(sizeof(MicaWin32kDriverAuditReply) == 64, "MicaWin32kDriverAuditReply ABI mismatch");
+static_assert(sizeof(MicaDxgkAuditReply) == 64, "MicaDxgkAuditReply ABI mismatch");
 static_assert(sizeof(MicaSystemModuleSnapshot) == 56 + 16 * 136, "MicaSystemModuleSnapshot ABI mismatch");
 
 } // namespace micant::abi

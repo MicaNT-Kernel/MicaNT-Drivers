@@ -35,6 +35,7 @@ SAMPLES = [
     ("ext4fs_driver.cpp",   "ext4fs.sys",          True,  False),
     ("fltmgr_driver.cpp",   "fltmgr.sys",          True,  False),
     ("tcpip_driver.cpp",    "tcpip.sys",           True,  False),
+    ("win32k_driver.cpp",   "win32k.sys",          True,  False),
 ]
 
 

@@ -398,9 +398,10 @@ public:
         m_lastSearchWord = 0;
 
 #if defined(__x86_64__) && (!defined(__STDC_HOSTED__) || __STDC_HOSTED__ == 0)
-        // Coalesce sorted EfiConventionalMemory ranges in [0x18000000, 8 GiB)
+        // Coalesce sorted EfiConventionalMemory ranges in [0x20000000, 8 GiB)
+        // Reserves [0x18000000, 0x20000000) exclusively for DWM Shadow (8 MiB), AC'97 DMA (4 MiB), & 16x4 MiB Win32k Surfaces!
         struct ByteRange { uint64_t start; uint64_t end; };
-        constexpr uint64_t EXT_MIN_PHYS = PFN_POOL_PHYS_BASE + (PFN_POOL_PAGES * PAGE_SIZE_4KB); // 0x18000000
+        constexpr uint64_t EXT_MIN_PHYS = 0x20000000ULL;                                         // 512 MiB (zero DWM/DMA collision!)
         constexpr uint64_t EXT_MAX_PHYS = 8ULL * PAGE_SIZE_1GB;                                  // 8 GiB boot identity map
         ByteRange ranges[64]{};
         size_t rCount = 0;

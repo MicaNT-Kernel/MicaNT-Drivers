@@ -19,6 +19,7 @@ from pathlib import Path
 REQUIRED_CANONICAL_FILES = [
     "include/micant/shared/abi/ddk.hpp",
     "include/micant/shared/abi/net_stack.hpp",
+    "include/micant/shared/abi/win32k_dwm.hpp",
     "include/micant/shared/prismx_rt.hpp",
     "include/micant/shared/ntdef.hpp",
     "include/micant/shared/ntstatus.hpp",
@@ -39,6 +40,7 @@ REQUIRED_CANONICAL_FILES = [
     "ddk/samples/ext4fs_driver.cpp",
     "ddk/samples/fltmgr_driver.cpp",
     "ddk/samples/tcpip_driver.cpp",
+    "ddk/samples/win32k_driver.cpp",
 ]
 
 DDK_UPSTREAM_MAP = {
@@ -52,6 +54,7 @@ DDK_UPSTREAM_MAP = {
     "ddk/samples/ext4fs_driver.cpp": "tools/drivers/ext4fs_driver.cpp",
     "ddk/samples/fltmgr_driver.cpp": "tools/drivers/fltmgr_driver.cpp",
     "ddk/samples/tcpip_driver.cpp": "tools/drivers/tcpip_driver.cpp",
+    "ddk/samples/win32k_driver.cpp": "tools/drivers/win32k_driver.cpp",
 }
 
 

@@ -16,6 +16,7 @@
 #include "micant/shared/abi/ddk.hpp"
 #include "micant/shared/abi/security.hpp"
 #include "micant/shared/abi/net_stack.hpp"
+#include "micant/shared/abi/win32k_dwm.hpp"
 
 extern "C" {
 __declspec(dllimport) int32_t  DbgPrint(const char* msg) noexcept;
@@ -220,6 +221,12 @@ __declspec(dllimport) int32_t  NdisOpenAdapterEx(void* protocolHandle, uint32_t 
 __declspec(dllimport) int32_t  NdisCloseAdapterEx(void* bindingHandle) noexcept;
 __declspec(dllimport) int32_t  NdisSendNetBufferLists(void* bindingHandle, const micant::abi::MicaNdisNetBuffer* nbl) noexcept;
 __declspec(dllimport) int32_t  NdisOidRequest(void* bindingHandle, micant::abi::MicaNdisOidRequest* req) noexcept;
+__declspec(dllimport) int32_t  DxgkRegisterDisplayAdapter(const micant::abi::MicaDxgAdapterDesc* desc, void** outAdapterHandle) noexcept;
+__declspec(dllimport) int32_t  DxgkUnregisterDisplayAdapter(void* adapterHandle) noexcept;
+__declspec(dllimport) int32_t  DxgkCreateAllocation(void* adapterHandle, const micant::abi::MicaDxgSurfaceDesc* desc, void** outAllocHandle) noexcept;
+__declspec(dllimport) int32_t  DxgkDestroyAllocation(void* allocHandle) noexcept;
+__declspec(dllimport) int32_t  DxgkPresentSurface(void* adapterHandle, void* allocHandle, uint32_t syncInterval) noexcept;
+__declspec(dllimport) int32_t  DxgkQueryDisplayMode(micant::abi::MicaDxgDisplayMode* outMode) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -1884,6 +1891,66 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
         return 0;
     }
 
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_DXGKRNL_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaDxgkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 6 new Milestone 58 Ring-0 WDK Graphics / WDDM exports (112 -> 118 WDK!)
+        micant::abi::MicaDxgAdapterDesc adesc{};
+        adesc.vendorId  = 0x1234u;
+        adesc.deviceId  = 0x5800u;
+        adesc.wddmMajor = 3u;
+        adesc.wddmMinor = 2u;
+        adesc.vramMb    = 128u;
+        adesc.flags     = 1u;
+        const char aName[] = "MicaDiagDxgk";
+        for (size_t i = 0; i < sizeof(aName); ++i) adesc.adapterName[i] = aName[i];
+
+        void* hAdapter = nullptr;
+        void* hAlloc   = nullptr;
+        int32_t regSt  = DxgkRegisterDisplayAdapter(&adesc, &hAdapter);
+
+        micant::abi::MicaDxgSurfaceDesc sdesc{};
+        sdesc.width    = 128u;
+        sdesc.height   = 128u;
+        sdesc.format   = 87u;
+        sdesc.flags    = 1u;
+        sdesc.byteSize = 128ULL * 128ULL * 4ULL;
+
+        int32_t crSt  = (regSt == 0 && hAdapter) ? DxgkCreateAllocation(hAdapter, &sdesc, &hAlloc) : -1;
+        int32_t prSt  = (crSt == 0 && hAlloc)    ? DxgkPresentSurface(hAdapter, hAlloc, 1u) : -1;
+        int32_t dsSt  = (hAlloc != nullptr)      ? DxgkDestroyAllocation(hAlloc) : -1;
+        int32_t unSt  = (hAdapter != nullptr)    ? DxgkUnregisterDisplayAdapter(hAdapter) : -1;
+
+        micant::abi::MicaDxgDisplayMode mode{};
+        int32_t mdSt = DxgkQueryDisplayMode(&mode);
+
+        auto* out = static_cast<micant::abi::MicaDxgkAuditReply*>(irp->currentStack.systemBuffer);
+        out->magic                = micant::abi::MICA_WIN32K_58_MAGIC;
+        out->wdkExportsVerified   = 6u;
+        out->adapterRegUnregOk    = (regSt == 0 && unSt == 0 && hAdapter != nullptr) ? 1u : 0u;
+        out->allocCreateDestroyOk = (crSt == 0 && dsSt == 0 && hAlloc != nullptr) ? 1u : 0u;
+        out->presentOk            = (prSt == 0) ? 1u : 0u;
+        out->modeQueryOk          = (mdSt == 0 && mode.width == 1920u && mode.height == 1080u && mode.bpp == 32u) ? 1u : 0u;
+        out->observedWidth        = mode.width;
+        out->observedHeight       = mode.height;
+        out->observedBpp          = mode.bpp;
+        out->observedRefreshHz    = mode.refreshHz;
+        out->vsyncObserved        = mode.vsyncCount;
+        out->totalWdkGfxCalls     = 6ULL;
+        out->reserved             = 0ULL;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaDxgkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
     irp->ioStatus.status = static_cast<int32_t>(0xC0000010u);
     irp->ioStatus.information = 0;
     IoCompleteRequest(irp, 0);
@@ -1914,6 +1981,6 @@ extern "C" int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* /
     drv->majorFunction[micant::abi::MICA_IRP_MJ_PNP]            = &DiagPnpDispatch;
     drv->majorFunction[micant::abi::MICA_IRP_MJ_POWER]          = &DiagPowerDispatch;
     drv->driverUnload = &DiagDriverUnload;
-    DbgPrint("[micadiag.sys] DriverEntry OK -> Registered \\Device\\MicaDiag (108 WDK+HAL+KeSMP+MmHMB+ObSync+ExLock+GroupPool+BootHalSec+IoPnpPoFlt+CmCb+Cc+Se+Ndis ntoskrnl.exe IAT exports bound)!");
+    DbgPrint("[micadiag.sys] DriverEntry OK -> Registered \\Device\\MicaDiag (114 WDK+HAL+KeSMP+MmHMB+ObSync+ExLock+GroupPool+BootHalSec+IoPnpPoFlt+CmCb+Cc+Se+Ndis+Dxgk ntoskrnl.exe IAT exports bound)!");
     return 0;
 }

@@ -112,3 +112,9 @@ EXPORTS
     NdisCloseAdapterEx
     NdisSendNetBufferLists
     NdisOidRequest
+    DxgkRegisterDisplayAdapter
+    DxgkUnregisterDisplayAdapter
+    DxgkCreateAllocation
+    DxgkDestroyAllocation
+    DxgkPresentSurface
+    DxgkQueryDisplayMode

@@ -129,6 +129,7 @@ def main() -> int:
         ("ext4fs.sys", True),
         ("fltmgr.sys", True),
         ("tcpip.sys", True),
+        ("win32k.sys", True),
     ]
 
     all_errors: list[str] = []
