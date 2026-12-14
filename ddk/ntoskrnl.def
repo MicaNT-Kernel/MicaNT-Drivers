@@ -90,3 +90,13 @@ EXPORTS
     FltStartFiltering
     CmRegisterCallbackEx
     CmUnRegisterCallback
+    CcInitializeCacheMap
+    CcUninitializeCacheMap
+    CcCopyRead
+    CcCopyWrite
+    CcPinData
+    CcSetDirtyPinnedData
+    CcUnpinData
+    CcFlushCache
+    CcPurgeCacheSection
+    CcSetReadAheadGranularity

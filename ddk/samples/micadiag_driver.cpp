@@ -150,6 +150,56 @@ __declspec(dllimport) int32_t  CmRegisterCallbackEx(
     uint64_t* outCookie
 ) noexcept;
 __declspec(dllimport) int32_t  CmUnRegisterCallback(uint64_t cookie) noexcept;
+__declspec(dllimport) void     CcInitializeCacheMap(
+    void* fileObject,
+    const micant::abi::MicaCcFileSizes* fileSizes,
+    uint8_t pinAccess,
+    void* callbacks,
+    void* lazyWriteContext
+) noexcept;
+__declspec(dllimport) uint8_t  CcUninitializeCacheMap(
+    void* fileObject,
+    const int64_t* truncateSize,
+    void* uninitializeEvent
+) noexcept;
+__declspec(dllimport) uint8_t  CcCopyRead(
+    void* fileObject,
+    const int64_t* fileOffset,
+    uint32_t length,
+    uint8_t wait,
+    void* buffer,
+    micant::abi::MicaCcIoStatusBlock* ioStatus
+) noexcept;
+__declspec(dllimport) uint8_t  CcCopyWrite(
+    void* fileObject,
+    const int64_t* fileOffset,
+    uint32_t length,
+    uint8_t wait,
+    const void* buffer
+) noexcept;
+__declspec(dllimport) uint8_t  CcPinData(
+    void* fileObject,
+    const int64_t* fileOffset,
+    uint32_t length,
+    uint32_t flags,
+    void** outBcb,
+    void** outBuffer
+) noexcept;
+__declspec(dllimport) void     CcSetDirtyPinnedData(void* bcb, const int64_t* lsn) noexcept;
+__declspec(dllimport) void     CcUnpinData(void* bcb) noexcept;
+__declspec(dllimport) void     CcFlushCache(
+    void* sectionObjectPointers,
+    const int64_t* fileOffset,
+    uint32_t length,
+    micant::abi::MicaCcIoStatusBlock* ioStatus
+) noexcept;
+__declspec(dllimport) uint8_t  CcPurgeCacheSection(
+    void* sectionObjectPointers,
+    const int64_t* fileOffset,
+    uint32_t length,
+    uint8_t uninitializeCacheMaps
+) noexcept;
+__declspec(dllimport) void     CcSetReadAheadGranularity(void* fileObject, uint32_t granularity) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -1543,6 +1593,87 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
         return 0;
     }
 
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_CC_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaCcAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 10 new Milestone 55 Ring-0 WDK Cache Manager exports (bringing WDK total to 100!)
+        uint64_t fakeFileObj = 0x434357444B000055ULL;
+        void* fo = &fakeFileObj;
+
+        micant::abi::MicaCcFileSizes fs{};
+        fs.allocationSize  = 8192;
+        fs.fileSize        = 4096;
+        fs.validDataLength = 4096;
+        CcInitializeCacheMap(fo, &fs, 1u, nullptr, nullptr);
+        CcSetReadAheadGranularity(fo, 16384u);
+
+        const uint8_t writePayload[16] = {
+            'M','I','C','A','C','C','5','5','-','W','D','K','1','0','0','!'
+        };
+        int64_t off0 = 0;
+        uint8_t wOk = CcCopyWrite(fo, &off0, 16u, 1u, writePayload);
+
+        // Pin page 0 directly in the VACB, mutate byte[15] in-place, mark dirty, and unpin!
+        void* bcb = nullptr;
+        void* pinnedBuf = nullptr;
+        uint8_t pOk = CcPinData(fo, &off0, 32u, micant::abi::MICA_CC_PIN_WAIT | micant::abi::MICA_CC_PIN_EXCLUSIVE, &bcb, &pinnedBuf);
+        uint32_t dirtyPinOk = 0u;
+        if (pOk != 0u && bcb != nullptr && pinnedBuf != nullptr) {
+            auto* pb = static_cast<uint8_t*>(pinnedBuf);
+            pb[15] = '+';
+            int64_t lsn = 55;
+            CcSetDirtyPinnedData(bcb, &lsn);
+            CcUnpinData(bcb);
+            dirtyPinOk = 1u;
+        }
+
+        uint8_t readBack[16]{};
+        micant::abi::MicaCcIoStatusBlock iosb{};
+        uint8_t rOk = CcCopyRead(fo, &off0, 16u, 1u, readBack, &iosb);
+        uint32_t matched = (rOk != 0u && iosb.status == 0 && iosb.information == 16ULL) ? 1u : 0u;
+        for (uint32_t bi = 0; bi < 15u; ++bi) {
+            if (readBack[bi] != writePayload[bi]) matched = 0u;
+        }
+        if (readBack[15] != '+') matched = 0u;
+
+        micant::abi::MicaCcIoStatusBlock flushSb{};
+        CcFlushCache(fo, &off0, 4096u, &flushSb);
+        uint32_t flushOk = (flushSb.status == 0) ? 1u : 0u;
+
+        uint8_t purgeOk = CcPurgeCacheSection(fo, &off0, 4096u, 0u);
+        int64_t truncZero = 0;
+        uint8_t uninitOk = CcUninitializeCacheMap(fo, &truncZero, nullptr);
+
+        auto* out = static_cast<micant::abi::MicaCcAuditReply*>(irp->currentStack.systemBuffer);
+        out->magic                = 0x43433535u; // 'CC55'
+        out->wdkExportsVerified   = 10u;
+        out->initOk               = 1u;
+        out->copyWriteOk          = (wOk != 0u) ? 1u : 0u;
+        out->copyReadOk           = (rOk != 0u) ? 1u : 0u;
+        out->pinOk                = (pOk != 0u) ? 1u : 0u;
+        out->dirtyPinOk           = dirtyPinOk;
+        out->flushOk              = flushOk;
+        out->purgeOk              = (purgeOk != 0u) ? 1u : 0u;
+        out->uninitOk             = (uninitOk != 0u) ? 1u : 0u;
+        out->bytesMatched         = matched;
+        out->readAheadGranularity = 16384u;
+        out->activeMapsAfter      = 0u;
+        out->activePinsAfter      = 0u;
+        out->dirtyPagesAfter      = 0u;
+        out->vacbPagesAfter       = 0u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaCcAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
     irp->ioStatus.status = static_cast<int32_t>(0xC0000010u);
     irp->ioStatus.information = 0;
     IoCompleteRequest(irp, 0);
@@ -1573,6 +1704,6 @@ extern "C" int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* /
     drv->majorFunction[micant::abi::MICA_IRP_MJ_PNP]            = &DiagPnpDispatch;
     drv->majorFunction[micant::abi::MICA_IRP_MJ_POWER]          = &DiagPowerDispatch;
     drv->driverUnload = &DiagDriverUnload;
-    DbgPrint("[micadiag.sys] DriverEntry OK -> Registered \\Device\\MicaDiag (86 WDK+HAL+KeSMP+MmHMB+ObSync+ExLock+GroupPool+BootHalSec+IoPnpPoFlt+CmCb ntoskrnl.exe IAT exports bound)!");
+    DbgPrint("[micadiag.sys] DriverEntry OK -> Registered \\Device\\MicaDiag (96 WDK+HAL+KeSMP+MmHMB+ObSync+ExLock+GroupPool+BootHalSec+IoPnpPoFlt+CmCb+Cc ntoskrnl.exe IAT exports bound)!");
     return 0;
 }

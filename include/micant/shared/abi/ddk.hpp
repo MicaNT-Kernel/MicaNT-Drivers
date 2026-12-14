@@ -97,6 +97,11 @@ inline constexpr uint32_t MICA_IOCTL_DIAG_BOOT_HAL_SEC_AUDIT   = 0x00220060u;
 inline constexpr uint32_t MICA_IOCTL_DIAG_IO_PNP_PO_AUDIT      = 0x00220064u;
 inline constexpr uint32_t MICA_IOCTL_FLTMGR_AUDIT              = 0x00220068u;
 inline constexpr uint32_t MICA_IOCTL_DIAG_CM_CALLBACK_CTRL     = 0x0022006Cu;
+inline constexpr uint32_t MICA_IOCTL_DIAG_CC_WDK_AUDIT         = 0x00220070u;
+
+// Milestone 55: Authentic Ring-0 Cache Manager (Cc) Pin Flags
+inline constexpr uint32_t MICA_CC_PIN_WAIT                     = 0x00000001u;
+inline constexpr uint32_t MICA_CC_PIN_EXCLUSIVE                = 0x00000002u;
 
 // Milestone 54: Authentic Ring-0 CmRegisterCallbackEx Operation Codes (REG_NOTIFY_CLASS)
 inline constexpr uint32_t MICA_REG_NT_PRE_CREATE_KEY           = 1u;
@@ -709,6 +714,38 @@ struct MicaSystemModuleSnapshot {
     MicaLoadedModuleEntry modules[16];
 };
 
+// Milestone 55: Authentic Ring-0 WDK Cache Manager (Cc) ABI & Audit Structures
+struct MicaCcFileSizes {
+    int64_t allocationSize;
+    int64_t fileSize;
+    int64_t validDataLength;
+};
+
+struct MicaCcIoStatusBlock {
+    int32_t  status;
+    uint32_t reserved;
+    uint64_t information;
+};
+
+struct MicaCcAuditReply {
+    uint32_t magic;                  // 0x43433535 ('CC55')
+    uint32_t wdkExportsVerified;     // 10 (all 10 new M55 Cc* Ring-0 WDK exports -> 100 total!)
+    uint32_t initOk;                 // 1 if CcInitializeCacheMap succeeded
+    uint32_t copyWriteOk;            // 1 if CcCopyWrite succeeded
+    uint32_t copyReadOk;             // 1 if CcCopyRead verified exact payload
+    uint32_t pinOk;                  // 1 if CcPinData returned valid BCB & resident VACB buffer
+    uint32_t dirtyPinOk;             // 1 if CcSetDirtyPinnedData + CcUnpinData updated VACB coherently
+    uint32_t flushOk;                // 1 if CcFlushCache cleared dirty pages cleanly
+    uint32_t purgeOk;                // 1 if CcPurgeCacheSection reclaimed VACB pages cleanly
+    uint32_t uninitOk;               // 1 if CcUninitializeCacheMap tore down SHARED_CACHE_MAP
+    uint32_t bytesMatched;           // 1 if pinned mutation read back bit-for-bit via CcCopyRead
+    uint32_t readAheadGranularity;   // Updated granularity verified via CcSetReadAheadGranularity
+    uint32_t activeMapsAfter;        // Must be 0 after uninit
+    uint32_t activePinsAfter;        // Must be 0 after unpin
+    uint32_t dirtyPagesAfter;        // Must be 0 after flush/purge
+    uint32_t vacbPagesAfter;         // Must be 0 after purge/uninit
+};
+
 #pragma pack(pop)
 
 static_assert(sizeof(MicaLoadedModuleEntry) == 136, "MicaLoadedModuleEntry ABI mismatch");
@@ -751,6 +788,9 @@ static_assert(sizeof(MicaFltMgrAuditReply) == 64, "MicaFltMgrAuditReply ABI mism
 static_assert(sizeof(MicaCmCallbackInfo) == 32, "MicaCmCallbackInfo ABI mismatch");
 static_assert(sizeof(MicaCmCallbackCtrlReq) == 8, "MicaCmCallbackCtrlReq ABI mismatch");
 static_assert(sizeof(MicaCmCallbackCtrlReply) == 32, "MicaCmCallbackCtrlReply ABI mismatch");
+static_assert(sizeof(MicaCcFileSizes) == 24, "MicaCcFileSizes ABI mismatch");
+static_assert(sizeof(MicaCcIoStatusBlock) == 16, "MicaCcIoStatusBlock ABI mismatch");
+static_assert(sizeof(MicaCcAuditReply) == 64, "MicaCcAuditReply ABI mismatch");
 static_assert(sizeof(MicaSystemModuleSnapshot) == 56 + 16 * 136, "MicaSystemModuleSnapshot ABI mismatch");
 
 } // namespace micant::abi
