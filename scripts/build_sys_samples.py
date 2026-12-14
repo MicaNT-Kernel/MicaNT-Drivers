@@ -34,6 +34,7 @@ SAMPLES = [
     ("prismx_driver.cpp",   "prismx.sys",          True,  True),
     ("ext4fs_driver.cpp",   "ext4fs.sys",          True,  False),
     ("fltmgr_driver.cpp",   "fltmgr.sys",          True,  False),
+    ("tcpip_driver.cpp",    "tcpip.sys",           True,  False),
 ]
 
 

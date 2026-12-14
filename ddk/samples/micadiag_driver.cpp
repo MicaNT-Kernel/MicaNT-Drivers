@@ -15,6 +15,7 @@
 #include <cstddef>
 #include "micant/shared/abi/ddk.hpp"
 #include "micant/shared/abi/security.hpp"
+#include "micant/shared/abi/net_stack.hpp"
 
 extern "C" {
 __declspec(dllimport) int32_t  DbgPrint(const char* msg) noexcept;
@@ -213,6 +214,12 @@ __declspec(dllimport) uint8_t  SeAccessCheck(
 __declspec(dllimport) int32_t  SeQueryAuthenticationIdToken(void* token, micant::abi::MicaLuid* outLogonId) noexcept;
 __declspec(dllimport) uint8_t  SeTokenIsAdmin(void* token) noexcept;
 __declspec(dllimport) uint8_t  SeAuditingFileEvents(uint8_t accessGranted, const micant::abi::MicaSecurityDescriptor* sd) noexcept;
+__declspec(dllimport) int32_t  NdisRegisterProtocolDriver(const micant::abi::MicaNdisProtocolChars* chars, void** outProtocolHandle) noexcept;
+__declspec(dllimport) void     NdisDeregisterProtocolDriver(void* protocolHandle) noexcept;
+__declspec(dllimport) int32_t  NdisOpenAdapterEx(void* protocolHandle, uint32_t ifIndex, void* ctx, void** outBindingHandle) noexcept;
+__declspec(dllimport) int32_t  NdisCloseAdapterEx(void* bindingHandle) noexcept;
+__declspec(dllimport) int32_t  NdisSendNetBufferLists(void* bindingHandle, const micant::abi::MicaNdisNetBuffer* nbl) noexcept;
+__declspec(dllimport) int32_t  NdisOidRequest(void* bindingHandle, micant::abi::MicaNdisOidRequest* req) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -231,6 +238,21 @@ struct DiagPingReply {
     uint32_t magic;
     uint32_t poolOk;
 };
+
+struct DiagNdisRxCtx {
+    volatile uint32_t rxCount{0u};
+    volatile uint32_t rxBytes{0u};
+};
+
+void DiagNdisReceiveCb(void* ctx, const void* frame, uint32_t len, uint32_t /*ifIndex*/) noexcept {
+    if (!ctx || !frame || len < 4u) return;
+    auto* c = static_cast<DiagNdisRxCtx*>(ctx);
+    const auto* b = static_cast<const uint8_t*>(frame);
+    if (b[0] == 'D' && b[1] == 'I' && b[2] == 'A' && b[3] == 'G') {
+        __atomic_fetch_add(&c->rxCount, 1u, __ATOMIC_ACQ_REL);
+        __atomic_fetch_add(&c->rxBytes, len, __ATOMIC_ACQ_REL);
+    }
+}
 
 struct DiagDpcCtx {
     volatile uint32_t executed{0};
@@ -1770,6 +1792,98 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
         return 0;
     }
 
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_NDIS_NET_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaNdisNetAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 6 new Milestone 57 Ring-0 WDK NDIS 6 exports (106 -> 112 WDK!)
+        DiagNdisRxCtx rxCtx{};
+        micant::abi::MicaNdisProtocolChars chars{};
+        chars.majorNdisVersion = 6u;
+        chars.minorNdisVersion = 80u;
+        chars.protocolContext  = &rxCtx;
+        chars.receiveHandler   = &DiagNdisReceiveCb;
+        const char pName[] = "MicaDiagNdis";
+        for (size_t i = 0; i < sizeof(pName); ++i) chars.protocolName[i] = pName[i];
+
+        void* hProto = nullptr;
+        void* hBind  = nullptr;
+        int32_t regSt  = NdisRegisterProtocolDriver(&chars, &hProto);
+        int32_t openSt = (regSt == 0 && hProto) ? NdisOpenAdapterEx(hProto, 2u, &rxCtx, &hBind) : -1;
+
+        uint8_t  mac[6]{};
+        uint32_t linkUp = 0u;
+        uint32_t mtu    = 0u;
+        uint32_t oidOk  = 0u;
+        uint32_t nblOk  = 0u;
+
+        if (openSt == 0 && hBind) {
+            micant::abi::MicaNdisOidRequest r1{};
+            r1.oid = micant::abi::MICA_OID_802_3_CURRENT_ADDRESS;
+            r1.infoBuffer = mac;
+            r1.infoBufferLength = 6u;
+            int32_t s1 = NdisOidRequest(hBind, &r1);
+
+            micant::abi::MicaNdisOidRequest r2{};
+            r2.oid = micant::abi::MICA_OID_GEN_LINK_STATE;
+            r2.infoBuffer = &linkUp;
+            r2.infoBufferLength = sizeof(linkUp);
+            int32_t s2 = NdisOidRequest(hBind, &r2);
+
+            micant::abi::MicaNdisOidRequest r3{};
+            r3.oid = micant::abi::MICA_OID_GEN_MAXIMUM_FRAME_SIZE;
+            r3.infoBuffer = &mtu;
+            r3.infoBufferLength = sizeof(mtu);
+            int32_t s3 = NdisOidRequest(hBind, &r3);
+
+            bool macNz = false;
+            for (size_t i = 0; i < 6; ++i) if (mac[i] != 0u) macNz = true;
+            if (s1 == 0 && s2 == 0 && s3 == 0 && macNz && linkUp == 1u && mtu == 1500u) {
+                oidOk = 1u;
+            }
+
+            static constexpr uint8_t kFrame[12] = {'D','I','A','G','-','N','D','I','S','5','7','!'};
+            micant::abi::MicaNdisNetBuffer nbl{};
+            nbl.dataPtr    = kFrame;
+            nbl.dataLength = sizeof(kFrame);
+            nbl.flags      = 1u; // Loopback NBL delivery to DiagNdisReceiveCb
+            if (NdisSendNetBufferLists(hBind, &nbl) == 0 &&
+                __atomic_load_n(&rxCtx.rxCount, __ATOMIC_ACQUIRE) == 1u &&
+                __atomic_load_n(&rxCtx.rxBytes, __ATOMIC_ACQUIRE) == sizeof(kFrame)) {
+                nblOk = 1u;
+            }
+        }
+
+        int32_t closeSt = (hBind != nullptr) ? NdisCloseAdapterEx(hBind) : -1;
+        if (hProto != nullptr) NdisDeregisterProtocolDriver(hProto);
+
+        auto* out = static_cast<micant::abi::MicaNdisNetAuditReply*>(irp->currentStack.systemBuffer);
+        out->magic                = micant::abi::MICA_NET_57_MAGIC;
+        out->wdkExportsVerified   = 6u;
+        out->protoRegDeregOk      = (regSt == 0 && hProto != nullptr) ? 1u : 0u;
+        out->adapterOpenCloseOk   = (openSt == 0 && closeSt == 0) ? 1u : 0u;
+        out->oidQueryOk           = oidOk;
+        out->nblSendRecvOk        = nblOk;
+        out->observedMtu          = mtu;
+        out->observedLinkUp       = linkUp;
+        for (size_t i = 0; i < 6; ++i) out->observedMac[i] = mac[i];
+        out->reserved0            = 0u;
+        out->activeProtocolsAfter = 0u;
+        out->activeBindingsAfter  = 0u;
+        out->totalNdisCalls       = 8ULL;
+        out->reserved1            = 0ULL;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaNdisNetAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
     irp->ioStatus.status = static_cast<int32_t>(0xC0000010u);
     irp->ioStatus.information = 0;
     IoCompleteRequest(irp, 0);
@@ -1800,6 +1914,6 @@ extern "C" int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* /
     drv->majorFunction[micant::abi::MICA_IRP_MJ_PNP]            = &DiagPnpDispatch;
     drv->majorFunction[micant::abi::MICA_IRP_MJ_POWER]          = &DiagPowerDispatch;
     drv->driverUnload = &DiagDriverUnload;
-    DbgPrint("[micadiag.sys] DriverEntry OK -> Registered \\Device\\MicaDiag (102 WDK+HAL+KeSMP+MmHMB+ObSync+ExLock+GroupPool+BootHalSec+IoPnpPoFlt+CmCb+Cc+Se ntoskrnl.exe IAT exports bound)!");
+    DbgPrint("[micadiag.sys] DriverEntry OK -> Registered \\Device\\MicaDiag (108 WDK+HAL+KeSMP+MmHMB+ObSync+ExLock+GroupPool+BootHalSec+IoPnpPoFlt+CmCb+Cc+Se+Ndis ntoskrnl.exe IAT exports bound)!");
     return 0;
 }

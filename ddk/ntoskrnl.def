@@ -106,3 +106,9 @@ EXPORTS
     SeQueryAuthenticationIdToken
     SeTokenIsAdmin
     SeAuditingFileEvents
+    NdisRegisterProtocolDriver
+    NdisDeregisterProtocolDriver
+    NdisOpenAdapterEx
+    NdisCloseAdapterEx
+    NdisSendNetBufferLists
+    NdisOidRequest

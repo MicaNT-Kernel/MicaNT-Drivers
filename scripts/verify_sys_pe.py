@@ -128,6 +128,7 @@ def main() -> int:
         ("prismx.sys", True),
         ("ext4fs.sys", True),
         ("fltmgr.sys", True),
+        ("tcpip.sys", True),
     ]
 
     all_errors: list[str] = []

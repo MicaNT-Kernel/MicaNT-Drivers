@@ -99,6 +99,8 @@ inline constexpr uint32_t MICA_IOCTL_FLTMGR_AUDIT              = 0x00220068u;
 inline constexpr uint32_t MICA_IOCTL_DIAG_CM_CALLBACK_CTRL     = 0x0022006Cu;
 inline constexpr uint32_t MICA_IOCTL_DIAG_CC_WDK_AUDIT         = 0x00220070u;
 inline constexpr uint32_t MICA_IOCTL_DIAG_SE_LSA_AUDIT         = 0x00220074u;
+inline constexpr uint32_t MICA_IOCTL_TCPIP_AUDIT               = 0x00220078u;
+inline constexpr uint32_t MICA_IOCTL_DIAG_NDIS_NET_AUDIT       = 0x0022007Cu;
 
 // Milestone 55: Authentic Ring-0 Cache Manager (Cc) Pin Flags
 inline constexpr uint32_t MICA_CC_PIN_WAIT                     = 0x00000001u;
@@ -775,6 +777,78 @@ struct MicaSeLsaAuditReply {
     uint64_t totalWdkSeCalls;        // Cumulative Ring-0 WDK Se* API invocations
 };
 
+// Milestone 57: Authentic Ring-0 WDK NDIS 6 Protocol / Adapter / NBL / OID Contracts
+using MicaNdisReceiveNblFn = void (*)(void* protocolBindingContext, const void* frameData, uint32_t frameLen, uint32_t ifIndex) noexcept;
+using MicaNdisFilterInspectFn = uint32_t (*)(void* filterContext, uint8_t isOutbound, uint8_t ipProto, uint32_t dstIpNet, uint16_t dstPortHost) noexcept;
+
+struct MicaNdisProtocolChars {
+    uint32_t             majorNdisVersion;    // 6
+    uint32_t             minorNdisVersion;    // 80
+    void*                protocolContext;
+    MicaNdisReceiveNblFn receiveHandler;
+    char                 protocolName[24];
+};
+
+struct MicaNdisNetBuffer {
+    const void* dataPtr;
+    uint32_t    dataLength;
+    uint32_t    flags;               // Bit 0 = Loopback NBL, Bit 1 = Checksum Offload
+    uint32_t    dstIpNet;
+    uint16_t    dstPortHost;
+    uint8_t     ipProto;
+    uint8_t     reserved0;
+    uint64_t    context;
+};
+
+struct MicaNdisOidRequest {
+    uint32_t oid;
+    uint32_t requestType;            // 0 = Query, 1 = Set
+    void*    infoBuffer;
+    uint32_t infoBufferLength;
+    uint32_t bytesWritten;
+    uint64_t reserved;
+};
+
+struct MicaTcpIpAuditReq {
+    uint32_t action;                 // 0 = query/probe NBL+OID, 1 = arm firewall port block, 2 = disarm firewall
+    uint32_t blockPortHost;          // e.g. 4444
+};
+
+struct MicaTcpIpAuditReply {
+    uint32_t magic;                  // 0x4E543537 ('NT57')
+    uint32_t action;
+    uint32_t protocolRegistered;     // 1 if NdisRegisterProtocolDriver succeeded
+    uint32_t adaptersBound;          // 2 (Loopback + e1000e)
+    uint32_t oidMacOk;               // 1 if OID_802_3_CURRENT_ADDRESS returned real e1000e MAC
+    uint32_t oidLinkUp;              // 1 if OID_GEN_LINK_STATE returned media connected
+    uint32_t oidMtuObserved;         // 1500
+    uint32_t nblLoopbackSent;        // NBLs transmitted via NdisSendNetBufferLists
+    uint32_t nblLoopbackReceived;    // NBLs received via tcpip.sys ReceiveNetBufferLists callback!
+    uint32_t firewallArmed;          // 1 when port block active
+    uint32_t firewallBlockedPort;    // 4444
+    uint32_t firewallBlockedCount;   // Live packets/connects dropped by tcpip.sys filter
+    uint8_t  observedMac[6];
+    uint16_t reserved0;
+    uint64_t driverSelfBaseVa;       // KASLR base VA of tcpip.sys in PML4[501]
+};
+
+struct MicaNdisNetAuditReply {
+    uint32_t magic;                  // 0x4E543537 ('NT57')
+    uint32_t wdkExportsVerified;     // 6 (6 new M57 Ndis* WDK exports -> 112 total!)
+    uint32_t protoRegDeregOk;        // 1 if NdisRegisterProtocolDriver + Deregister succeeded cleanly
+    uint32_t adapterOpenCloseOk;     // 1 if NdisOpenAdapterEx + CloseAdapterEx succeeded cleanly
+    uint32_t oidQueryOk;             // 1 if OID_GEN_LINK_STATE + OID_802_3_CURRENT_ADDRESS + MTU succeeded
+    uint32_t nblSendRecvOk;          // 1 if NdisSendNetBufferLists delivered payload to Receive handler
+    uint32_t observedMtu;            // 1500
+    uint32_t observedLinkUp;         // 1
+    uint8_t  observedMac[6];
+    uint16_t reserved0;
+    uint32_t activeProtocolsAfter;   // Snapshot
+    uint32_t activeBindingsAfter;    // Snapshot
+    uint64_t totalNdisCalls;
+    uint64_t reserved1;
+};
+
 #pragma pack(pop)
 
 static_assert(sizeof(MicaLoadedModuleEntry) == 136, "MicaLoadedModuleEntry ABI mismatch");
@@ -822,6 +896,12 @@ static_assert(sizeof(MicaCcIoStatusBlock) == 16, "MicaCcIoStatusBlock ABI mismat
 static_assert(sizeof(MicaCcAuditReply) == 64, "MicaCcAuditReply ABI mismatch");
 static_assert(sizeof(MicaSeSubjectContext) == 32, "MicaSeSubjectContext ABI mismatch");
 static_assert(sizeof(MicaSeLsaAuditReply) == 64, "MicaSeLsaAuditReply ABI mismatch");
+static_assert(sizeof(MicaNdisProtocolChars) == 48, "MicaNdisProtocolChars ABI mismatch");
+static_assert(sizeof(MicaNdisNetBuffer) == 32, "MicaNdisNetBuffer ABI mismatch");
+static_assert(sizeof(MicaNdisOidRequest) == 32, "MicaNdisOidRequest ABI mismatch");
+static_assert(sizeof(MicaTcpIpAuditReq) == 8, "MicaTcpIpAuditReq ABI mismatch");
+static_assert(sizeof(MicaTcpIpAuditReply) == 64, "MicaTcpIpAuditReply ABI mismatch");
+static_assert(sizeof(MicaNdisNetAuditReply) == 64, "MicaNdisNetAuditReply ABI mismatch");
 static_assert(sizeof(MicaSystemModuleSnapshot) == 56 + 16 * 136, "MicaSystemModuleSnapshot ABI mismatch");
 
 } // namespace micant::abi
