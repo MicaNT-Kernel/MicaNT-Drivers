@@ -130,6 +130,10 @@ def main() -> int:
         ("fltmgr.sys", True),
         ("tcpip.sys", True),
         ("win32k.sys", True),
+        ("storport.sys", True),
+        ("partmgr.sys", True),
+        ("mountmgr.sys", True),
+        ("ntfs.sys", True),
     ]
 
     all_errors: list[str] = []

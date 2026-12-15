@@ -17,6 +17,7 @@
 #include "micant/shared/abi/security.hpp"
 #include "micant/shared/abi/net_stack.hpp"
 #include "micant/shared/abi/win32k_dwm.hpp"
+#include "micant/shared/abi/storage_stack.hpp"
 
 extern "C" {
 __declspec(dllimport) int32_t  DbgPrint(const char* msg) noexcept;
@@ -227,6 +228,12 @@ __declspec(dllimport) int32_t  DxgkCreateAllocation(void* adapterHandle, const m
 __declspec(dllimport) int32_t  DxgkDestroyAllocation(void* allocHandle) noexcept;
 __declspec(dllimport) int32_t  DxgkPresentSurface(void* adapterHandle, void* allocHandle, uint32_t syncInterval) noexcept;
 __declspec(dllimport) int32_t  DxgkQueryDisplayMode(micant::abi::MicaDxgDisplayMode* outMode) noexcept;
+__declspec(dllimport) int32_t  StorPortRegisterMiniport(const micant::abi::MicaStorMiniportDesc* desc, void** outMiniportHandle) noexcept;
+__declspec(dllimport) int32_t  StorPortUnregisterMiniport(void* miniportHandle) noexcept;
+__declspec(dllimport) int32_t  StorPortExecuteSrb(micant::abi::MicaStorSrb* srb) noexcept;
+__declspec(dllimport) int32_t  IoReadPartitionTableEx(uint32_t diskNumber, micant::abi::MicaDdkPartitionSummary* outSum) noexcept;
+__declspec(dllimport) int32_t  IoRegisterVolumeMount(const char* dosAlias, const char* targetNtDevice, uint32_t flags) noexcept;
+__declspec(dllimport) int32_t  IoQueryVolumeInformation(uint32_t volumeIndex, micant::abi::MicaDdkVolumeQuery* outVol) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -1951,6 +1958,74 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
         return 0;
     }
 
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_STOR_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaStorWdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 6 new Milestone 59 Ring-0 WDK Storage Stack exports (118 -> 124 WDK!)
+        micant::abi::MicaStorMiniportDesc mdesc{};
+        mdesc.busType  = micant::abi::MICA_BUS_TYPE_NVME;
+        mdesc.vendorId = 0x1B36u;
+        mdesc.deviceId = 0x0010u;
+        mdesc.maxLuns  = 4u;
+        mdesc.flags    = 1u;
+        const char mName[] = "MicaDiagStor";
+        for (size_t i = 0; i < sizeof(mName); ++i) mdesc.miniportName[i] = mName[i];
+
+        void* hMini = nullptr;
+        int32_t regSt = StorPortRegisterMiniport(&mdesc, &hMini);
+
+        uint8_t capBuf[32]{};
+        micant::abi::MicaStorSrb srb{};
+        srb.diskNumber      = 0u;
+        srb.cdbOp           = micant::abi::MICA_SCSIOP_READ_CAPACITY16;
+        srb.cdbLen          = 16u;
+        srb.dataTransferLen = sizeof(capBuf);
+        srb.dataBuffer      = capBuf;
+        int32_t srbSt = StorPortExecuteSrb(&srb);
+        uint64_t lastLba = 0ULL;
+        for (int i = 0; i < 8; ++i) lastLba = (lastLba << 8) | capBuf[i];
+        uint64_t d0Secs = (srbSt == 0) ? (lastLba + 1ULL) : 0ULL;
+
+        int32_t unSt = (hMini != nullptr) ? StorPortUnregisterMiniport(hMini) : -1;
+
+        micant::abi::MicaDdkPartitionSummary psum{};
+        int32_t ptSt = IoReadPartitionTableEx(0u, &psum);
+
+        int32_t mtAddSt = IoRegisterVolumeMount("DiagVol0:", "\\Device\\HarddiskVolume1", 0u);
+        int32_t mtDelSt = IoRegisterVolumeMount("DiagVol0:", "", micant::abi::MICA_DDD_REMOVE_DEFINITION);
+
+        micant::abi::MicaDdkVolumeQuery vq{};
+        int32_t vqSt = IoQueryVolumeInformation(1u, &vq);
+
+        auto* out = static_cast<micant::abi::MicaStorWdkAuditReply*>(irp->currentStack.systemBuffer);
+        out->magic                = micant::abi::MICA_STORAGE_59_MAGIC;
+        out->wdkExportsVerified   = 6u;
+        out->miniportRegUnregOk   = (regSt == 0 && unSt == 0 && hMini != nullptr) ? 1u : 0u;
+        out->srbExecOk            = (srbSt == 0 && srb.srbStatus == 1u && d0Secs >= 131072ULL) ? 1u : 0u;
+        out->partTableOk          = (ptSt == 0 && psum.partitionStyle == micant::abi::MICA_PART_STYLE_GPT &&
+                                     psum.gptPrimaryCrcOk == 1u && psum.backupGptValid == 1u &&
+                                     psum.part1StartLba == 2048ULL) ? 1u : 0u;
+        out->volMountQueryOk      = (mtAddSt == 0 && mtDelSt == 0 && vqSt == 0 &&
+                                     vq.fsType == micant::abi::MICA_FS_TYPE_NTFS && vq.clusterSize == 4096u) ? 1u : 0u;
+        out->disk0Sectors         = d0Secs;
+        out->part1StartLba        = psum.part1StartLba;
+        out->activeMiniportsAfter = 0u;
+        out->vol1ClusterSize      = vq.clusterSize;
+        out->totalStorWdkCalls    = 7ULL;
+        out->reserved             = 0ULL;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaStorWdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
     irp->ioStatus.status = static_cast<int32_t>(0xC0000010u);
     irp->ioStatus.information = 0;
     IoCompleteRequest(irp, 0);
@@ -1981,6 +2056,6 @@ extern "C" int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* /
     drv->majorFunction[micant::abi::MICA_IRP_MJ_PNP]            = &DiagPnpDispatch;
     drv->majorFunction[micant::abi::MICA_IRP_MJ_POWER]          = &DiagPowerDispatch;
     drv->driverUnload = &DiagDriverUnload;
-    DbgPrint("[micadiag.sys] DriverEntry OK -> Registered \\Device\\MicaDiag (114 WDK+HAL+KeSMP+MmHMB+ObSync+ExLock+GroupPool+BootHalSec+IoPnpPoFlt+CmCb+Cc+Se+Ndis+Dxgk ntoskrnl.exe IAT exports bound)!");
+    DbgPrint("[micadiag.sys] DriverEntry OK -> Registered \\Device\\MicaDiag (120 WDK+HAL+KeSMP+MmHMB+ObSync+ExLock+GroupPool+BootHalSec+IoPnpPoFlt+CmCb+Cc+Se+Ndis+Dxgk+Stor ntoskrnl.exe IAT exports bound)!");
     return 0;
 }

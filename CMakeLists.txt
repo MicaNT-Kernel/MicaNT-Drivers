@@ -132,7 +132,7 @@ else()
     target_compile_options(micant_xhci_noexcept_verify PRIVATE /W4 /WX /wd4201 /wd4100)
 endif()
 
-# 5. Freestanding .sys Sample Driver Compilation Verification (all 10 DDK samples, 0 warnings / 0 errors)
+# 5. Freestanding .sys Sample Driver Compilation Verification (all 14 DDK samples, 0 warnings / 0 errors)
 set(MICANT_SYS_SAMPLE_SOURCES
     ddk/samples/driver_template.cpp
     ddk/samples/null_driver.cpp
@@ -144,6 +144,10 @@ set(MICANT_SYS_SAMPLE_SOURCES
     ddk/samples/fltmgr_driver.cpp
     ddk/samples/tcpip_driver.cpp
     ddk/samples/win32k_driver.cpp
+    ddk/samples/storport_driver.cpp
+    ddk/samples/partmgr_driver.cpp
+    ddk/samples/mountmgr_driver.cpp
+    ddk/samples/ntfs_driver.cpp
 )
 add_library(micant_sys_samples_compile_verify OBJECT ${MICANT_SYS_SAMPLE_SOURCES})
 target_include_directories(micant_sys_samples_compile_verify PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)

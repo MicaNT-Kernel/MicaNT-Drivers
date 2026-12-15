@@ -20,11 +20,13 @@ REQUIRED_CANONICAL_FILES = [
     "include/micant/shared/abi/ddk.hpp",
     "include/micant/shared/abi/net_stack.hpp",
     "include/micant/shared/abi/win32k_dwm.hpp",
+    "include/micant/shared/abi/storage_stack.hpp",
     "include/micant/shared/prismx_rt.hpp",
     "include/micant/shared/ntdef.hpp",
     "include/micant/shared/ntstatus.hpp",
     "include/micant/km/drivers/storage/nvme_baremetal.hpp",
     "include/micant/km/drivers/storage/ahci_baremetal.hpp",
+    "include/micant/km/drivers/storage/storage_stack_baremetal.hpp",
     "include/micant/km/drivers/net/e1000_baremetal.hpp",
     "include/micant/km/drivers/net/ndis_afd_baremetal.hpp",
     "include/micant/km/drivers/usb/xhci_baremetal.hpp",
@@ -41,6 +43,10 @@ REQUIRED_CANONICAL_FILES = [
     "ddk/samples/fltmgr_driver.cpp",
     "ddk/samples/tcpip_driver.cpp",
     "ddk/samples/win32k_driver.cpp",
+    "ddk/samples/storport_driver.cpp",
+    "ddk/samples/partmgr_driver.cpp",
+    "ddk/samples/mountmgr_driver.cpp",
+    "ddk/samples/ntfs_driver.cpp",
 ]
 
 DDK_UPSTREAM_MAP = {
@@ -55,6 +61,10 @@ DDK_UPSTREAM_MAP = {
     "ddk/samples/fltmgr_driver.cpp": "tools/drivers/fltmgr_driver.cpp",
     "ddk/samples/tcpip_driver.cpp": "tools/drivers/tcpip_driver.cpp",
     "ddk/samples/win32k_driver.cpp": "tools/drivers/win32k_driver.cpp",
+    "ddk/samples/storport_driver.cpp": "tools/drivers/storport_driver.cpp",
+    "ddk/samples/partmgr_driver.cpp": "tools/drivers/partmgr_driver.cpp",
+    "ddk/samples/mountmgr_driver.cpp": "tools/drivers/mountmgr_driver.cpp",
+    "ddk/samples/ntfs_driver.cpp": "tools/drivers/ntfs_driver.cpp",
 }
 
 

@@ -36,6 +36,10 @@ SAMPLES = [
     ("fltmgr_driver.cpp",   "fltmgr.sys",          True,  False),
     ("tcpip_driver.cpp",    "tcpip.sys",           True,  False),
     ("win32k_driver.cpp",   "win32k.sys",          True,  False),
+    ("storport_driver.cpp", "storport.sys",        True,  False),
+    ("partmgr_driver.cpp",  "partmgr.sys",         True,  False),
+    ("mountmgr_driver.cpp", "mountmgr.sys",        True,  False),
+    ("ntfs_driver.cpp",     "ntfs.sys",            True,  False),
 ]
 
 

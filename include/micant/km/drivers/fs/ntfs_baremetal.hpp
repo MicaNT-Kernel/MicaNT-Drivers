@@ -1231,9 +1231,56 @@ public:
     [[nodiscard]] const char* getVolumeLabel() const noexcept { return m_volumeLabel; }
     [[nodiscard]] uint64_t getPartitionLba() const noexcept { return m_partitionLba; }
     [[nodiscard]] uint64_t getTotalSectors() const noexcept { return m_totalSectors; }
+    [[nodiscard]] uint32_t getBytesPerSector() const noexcept { return m_bytesPerSector; }
     [[nodiscard]] uint32_t getBytesPerCluster() const noexcept { return m_bytesPerCluster; }
     [[nodiscard]] uint32_t getMftRecordSize() const noexcept { return m_mftRecordSize; }
     [[nodiscard]] uint64_t getMftClusterNumber() const noexcept { return m_mftClusterNumber; }
+    [[nodiscard]] uint64_t getMftMirrClusterNumber() const noexcept { return m_mftMirrClusterNumber; }
+    [[nodiscard]] uint64_t getTotalClusters() const noexcept {
+        return (m_sectorsPerCluster > 0u) ? (m_totalSectors / m_sectorsPerCluster) : 0ULL;
+    }
+    [[nodiscard]] uint64_t countFreeClusters() noexcept {
+        if (!m_mounted || m_sectorsPerCluster == 0u) return 0ULL;
+        uint64_t totalC = m_totalSectors / m_sectorsPerCluster;
+        if (!readMftRecord(MFT_RECORD_BITMAP, s_ntfsMftBuf, sizeof(s_ntfsMftBuf))) return 0ULL;
+        const auto* hdr = reinterpret_cast<const MftRecordHeader*>(s_ntfsMftBuf);
+        size_t off = hdr->firstAttributeOffset;
+        NtfsDataRun bmRuns[8]{};
+        size_t bmRunCnt = 0u;
+        uint64_t bmRealSize = 0ULL;
+        while (off + sizeof(NtfsAttrHeader) <= m_mftRecordSize) {
+            const auto* attr = reinterpret_cast<const NtfsAttrHeader*>(s_ntfsMftBuf + off);
+            if (attr->type == NTFS_ATTR_END || attr->length == 0u || off + attr->length > m_mftRecordSize) break;
+            if (attr->type == NTFS_ATTR_DATA && attr->nameLength == 0u && attr->nonResident != 0u) {
+                const auto* nr = reinterpret_cast<const NtfsNonResidentAttr*>(s_ntfsMftBuf + off);
+                bmRealSize = nr->realSize;
+                bmRunCnt = decodeRunlist(
+                    s_ntfsMftBuf + off + nr->mappingPairsOffset,
+                    attr->length - nr->mappingPairsOffset,
+                    bmRuns, 8u);
+                break;
+            }
+            off += attr->length;
+        }
+        if (bmRunCnt == 0u || bmRuns[0].lcn < 0) return 0ULL;
+        uint64_t bmClusters = bmRuns[0].clusterCount;
+        if (bmClusters * m_bytesPerCluster > sizeof(s_ntfsBitmapBuf)) {
+            bmClusters = sizeof(s_ntfsBitmapBuf) / m_bytesPerCluster;
+        }
+        uint16_t bmSectors = static_cast<uint16_t>(bmClusters * m_sectorsPerCluster);
+        uint64_t bmRelLba = static_cast<uint64_t>(bmRuns[0].lcn) * m_sectorsPerCluster;
+        if (!readPartitionSectors(bmRelLba, bmSectors, s_ntfsBitmapBuf)) return 0ULL;
+        uint64_t limit = totalC;
+        if (bmRealSize > 0ULL && bmRealSize * 8ULL < limit) limit = bmRealSize * 8ULL;
+        if (bmClusters * m_bytesPerCluster * 8ULL < limit) limit = bmClusters * m_bytesPerCluster * 8ULL;
+        uint64_t freeCount = 0ULL;
+        for (uint64_t c = 0ULL; c < limit; ++c) {
+            if ((s_ntfsBitmapBuf[c >> 3] & static_cast<uint8_t>(1u << (c & 7))) == 0u) {
+                ++freeCount;
+            }
+        }
+        return freeCount;
+    }
     [[nodiscard]] uint64_t getMftRecordCount() const noexcept { return m_mftRecordCount; }
     [[nodiscard]] uint64_t getVolumeSerial() const noexcept { return m_volumeSerial; }
     [[nodiscard]] uint8_t  getMajorVersion() const noexcept { return m_majorVersion; }

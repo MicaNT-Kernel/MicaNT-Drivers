@@ -118,3 +118,9 @@ EXPORTS
     DxgkDestroyAllocation
     DxgkPresentSurface
     DxgkQueryDisplayMode
+    StorPortRegisterMiniport
+    StorPortUnregisterMiniport
+    StorPortExecuteSrb
+    IoReadPartitionTableEx
+    IoRegisterVolumeMount
+    IoQueryVolumeInformation

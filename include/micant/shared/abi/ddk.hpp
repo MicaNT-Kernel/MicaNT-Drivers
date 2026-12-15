@@ -103,6 +103,11 @@ inline constexpr uint32_t MICA_IOCTL_TCPIP_AUDIT               = 0x00220078u;
 inline constexpr uint32_t MICA_IOCTL_DIAG_NDIS_NET_AUDIT       = 0x0022007Cu;
 inline constexpr uint32_t MICA_IOCTL_WIN32K_AUDIT              = 0x00220080u;
 inline constexpr uint32_t MICA_IOCTL_DIAG_DXGKRNL_AUDIT        = 0x00220084u;
+inline constexpr uint32_t MICA_IOCTL_STORPORT_AUDIT            = 0x00220088u;
+inline constexpr uint32_t MICA_IOCTL_PARTMGR_AUDIT             = 0x0022008Cu;
+inline constexpr uint32_t MICA_IOCTL_MOUNTMGR_AUDIT            = 0x00220090u;
+inline constexpr uint32_t MICA_IOCTL_NTFS_AUDIT                = 0x00220094u;
+inline constexpr uint32_t MICA_IOCTL_DIAG_STOR_AUDIT           = 0x00220098u;
 
 // Milestone 55: Authentic Ring-0 Cache Manager (Cc) Pin Flags
 inline constexpr uint32_t MICA_CC_PIN_WAIT                     = 0x00000001u;
@@ -918,6 +923,134 @@ struct MicaDxgkAuditReply {
     uint64_t reserved;
 };
 
+// Milestone 59: Authentic Ring-0 WDK Storage Stack (StorPort / PartMgr / MountMgr / NTFS) Contracts
+struct MicaStorMiniportDesc {
+    uint32_t busType;                // 17 = NVMe, 11 = SATA
+    uint32_t vendorId;
+    uint32_t deviceId;
+    uint32_t maxLuns;
+    uint32_t flags;
+    uint32_t reserved;
+    char     miniportName[24];
+};
+
+struct MicaStorSrb {
+    uint32_t diskNumber;             // 0 = NVMe, 1 = AHCI
+    uint8_t  cdbOp;                  // 0x12 INQUIRY, 0x9E READ_CAP16, 0x88 READ16, 0x8A WRITE16, 0x35 SYNC
+    uint8_t  cdbLen;
+    uint8_t  srbStatus;              // 0x01 = SRB_STATUS_SUCCESS
+    uint8_t  scsiStatus;             // 0x00 = GOOD
+    uint32_t dataTransferLen;
+    uint32_t flags;
+    uint64_t lba;
+    uint32_t sectorCount;
+    uint32_t reserved0;
+    void*    dataBuffer;
+    uint8_t  cdb[16];
+    uint64_t senseInfo;
+};
+
+struct MicaDdkPartitionSummary {
+    uint32_t diskNumber;
+    uint32_t partitionStyle;         // 0=MBR, 1=GPT, 2=RAW
+    uint32_t partitionCount;
+    uint32_t gptPrimaryCrcOk;
+    uint32_t gptEntriesCrcOk;
+    uint32_t backupGptValid;
+    uint64_t part1StartLba;
+    uint64_t part1SectorCount;
+    uint64_t totalDiskSectors;
+    uint32_t sectorSize;
+    uint32_t part1FsType;            // 1=NTFS, 2=EXT4
+    uint64_t reserved;
+};
+
+struct MicaDdkVolumeQuery {
+    uint32_t volumeIndex;            // 1 = HarddiskVolume1, 2 = HarddiskVolume2
+    uint32_t diskNumber;
+    uint32_t fsType;
+    uint32_t clusterSize;
+    uint64_t startingLba;
+    uint64_t sectorCount;
+    uint64_t totalClusters;
+    uint64_t freeClusters;
+    char     label[16];
+};
+
+struct MicaStorPortAuditReply {
+    uint32_t magic;                  // 0x53543539 ('ST59')
+    uint32_t miniportRegistered;
+    uint32_t disk0InquiryOk;
+    uint32_t disk0CapOk;
+    uint32_t disk0GptSigOk;          // 1 if SCSI READ16 LBA 1 returned "EFI PART"
+    uint32_t disk1CapOk;
+    uint64_t disk0Sectors;
+    uint64_t disk1Sectors;
+    uint32_t srbExecuted;
+    uint32_t activeMiniportsAfter;
+    uint64_t driverSelfBaseVa;
+    uint64_t reserved;
+};
+
+struct MicaPartMgrAuditReply {
+    uint32_t magic;                  // 0x53543539 ('ST59')
+    uint32_t disk0Style;             // 1 = GPT
+    uint32_t disk0PartCount;         // >= 1
+    uint32_t disk0PrimaryCrcOk;
+    uint32_t disk0EntriesCrcOk;
+    uint32_t disk0BackupGptOk;
+    uint64_t disk0Part1StartLba;     // 2048
+    uint64_t disk0Part1Sectors;      // 128991
+    uint32_t disk1Style;             // 2 = RAW (Ext4 superfloppy)
+    uint32_t disk1Ext4MagicOk;       // 1 if 0xEF53 verified
+    uint64_t driverSelfBaseVa;
+    uint64_t reserved;
+};
+
+struct MicaMountMgrAuditReply {
+    uint32_t magic;                  // 0x53543539 ('ST59')
+    uint32_t vol1FsType;             // 1 = NTFS
+    uint32_t vol2FsType;             // 2 = EXT4
+    uint32_t vol1ClusterSize;        // 4096
+    uint32_t dynamicMountRegOk;      // 1
+    uint32_t dynamicMountQueryOk;    // 1
+    uint64_t vol1Sectors;
+    uint64_t vol2Sectors;
+    uint64_t vol1FreeClusters;
+    uint64_t driverSelfBaseVa;
+    uint64_t reserved;
+};
+
+struct MicaNtfsDriverAuditReply {
+    uint32_t magic;                  // 0x53543539 ('ST59')
+    uint32_t vbrOemNtfsOk;           // 1 ("NTFS    ")
+    uint32_t mft0FileSigOk;          // 1 ("FILE" + USA verified)
+    uint32_t mft3VolumeSigOk;        // 1 ("FILE" + USA + $Volume 3.1 verified)
+    uint32_t bytesPerCluster;        // 4096
+    uint32_t ccBindOk;               // 1
+    uint64_t partStartLba;           // 2048
+    uint64_t mftStartLcn;            // 4
+    uint32_t majorVer;               // 3
+    uint32_t minorVer;               // 1
+    uint64_t driverSelfBaseVa;
+    char     volLabel[8];            // "MicaNT_" prefix
+};
+
+struct MicaStorWdkAuditReply {
+    uint32_t magic;                  // 0x53543539 ('ST59')
+    uint32_t wdkExportsVerified;     // 6 (6 new M59 Storage WDK exports -> 124 total!)
+    uint32_t miniportRegUnregOk;     // 1
+    uint32_t srbExecOk;              // 1
+    uint32_t partTableOk;            // 1
+    uint32_t volMountQueryOk;        // 1
+    uint64_t disk0Sectors;
+    uint64_t part1StartLba;
+    uint32_t activeMiniportsAfter;
+    uint32_t vol1ClusterSize;
+    uint64_t totalStorWdkCalls;
+    uint64_t reserved;
+};
+
 #pragma pack(pop)
 
 static_assert(sizeof(MicaLoadedModuleEntry) == 136, "MicaLoadedModuleEntry ABI mismatch");
@@ -977,6 +1110,15 @@ static_assert(sizeof(MicaDxgSurfaceDesc) == 32, "MicaDxgSurfaceDesc ABI mismatch
 static_assert(sizeof(MicaWin32kDriverAuditReq) == 8, "MicaWin32kDriverAuditReq ABI mismatch");
 static_assert(sizeof(MicaWin32kDriverAuditReply) == 64, "MicaWin32kDriverAuditReply ABI mismatch");
 static_assert(sizeof(MicaDxgkAuditReply) == 64, "MicaDxgkAuditReply ABI mismatch");
+static_assert(sizeof(MicaStorMiniportDesc) == 48, "MicaStorMiniportDesc ABI mismatch");
+static_assert(sizeof(MicaStorSrb) == 64, "MicaStorSrb ABI mismatch");
+static_assert(sizeof(MicaDdkPartitionSummary) == 64, "MicaDdkPartitionSummary ABI mismatch");
+static_assert(sizeof(MicaDdkVolumeQuery) == 64, "MicaDdkVolumeQuery ABI mismatch");
+static_assert(sizeof(MicaStorPortAuditReply) == 64, "MicaStorPortAuditReply ABI mismatch");
+static_assert(sizeof(MicaPartMgrAuditReply) == 64, "MicaPartMgrAuditReply ABI mismatch");
+static_assert(sizeof(MicaMountMgrAuditReply) == 64, "MicaMountMgrAuditReply ABI mismatch");
+static_assert(sizeof(MicaNtfsDriverAuditReply) == 64, "MicaNtfsDriverAuditReply ABI mismatch");
+static_assert(sizeof(MicaStorWdkAuditReply) == 64, "MicaStorWdkAuditReply ABI mismatch");
 static_assert(sizeof(MicaSystemModuleSnapshot) == 56 + 16 * 136, "MicaSystemModuleSnapshot ABI mismatch");
 
 } // namespace micant::abi
