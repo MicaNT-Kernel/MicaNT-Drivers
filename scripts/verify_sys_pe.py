@@ -134,6 +134,9 @@ def main() -> int:
         ("partmgr.sys", True),
         ("mountmgr.sys", True),
         ("ntfs.sys", True),
+        ("hdaudio.sys", True),
+        ("xhci.sys", True),
+        ("usbhub.sys", True),
     ]
 
     all_errors: list[str] = []

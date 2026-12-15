@@ -108,6 +108,10 @@ inline constexpr uint32_t MICA_IOCTL_PARTMGR_AUDIT             = 0x0022008Cu;
 inline constexpr uint32_t MICA_IOCTL_MOUNTMGR_AUDIT            = 0x00220090u;
 inline constexpr uint32_t MICA_IOCTL_NTFS_AUDIT                = 0x00220094u;
 inline constexpr uint32_t MICA_IOCTL_DIAG_STOR_AUDIT           = 0x00220098u;
+inline constexpr uint32_t MICA_IOCTL_HDAUDIO_AUDIT             = 0x002200A4u;
+inline constexpr uint32_t MICA_IOCTL_XHCI_AUDIT                = 0x002200A8u;
+inline constexpr uint32_t MICA_IOCTL_USBHUB_AUDIT              = 0x002200ACu;
+inline constexpr uint32_t MICA_IOCTL_DIAG_AUDIO_USB_AUDIT      = 0x002200B0u;
 
 // Milestone 55: Authentic Ring-0 Cache Manager (Cc) Pin Flags
 inline constexpr uint32_t MICA_CC_PIN_WAIT                     = 0x00000001u;
@@ -1051,6 +1055,64 @@ struct MicaStorWdkAuditReply {
     uint64_t reserved;
 };
 
+// Milestone 61: Audio/PortCls (hdaudio.sys) & USB xHCI/Hub (xhci.sys / usbhub.sys) + 130-Export WDK Audits (64 B each)
+struct MicaHdAudioDriverAuditReply {
+    uint32_t magic;                  // 0x48443631 ('HD61')
+    uint32_t subdevRegOk;            // 1
+    uint32_t subdevId;
+    uint32_t pcmSubmitOk;            // 1
+    uint32_t pcmBytesSubmitted;
+    uint32_t sampleRate;
+    uint64_t driverSelfBaseVa;
+    uint64_t timestampTsc;
+    uint32_t reserved[6];
+};
+
+struct MicaXhciDriverAuditReply {
+    uint32_t magic;                  // 0x58483631 ('XH61')
+    uint32_t hcRegOk;                // 1
+    uint32_t hcId;
+    uint32_t urbSubmitOk;            // 1
+    uint32_t urbBytesReturned;
+    uint16_t dev0VendorId;
+    uint16_t dev0ProductId;
+    uint16_t dev0BcdUsb;
+    uint8_t  dev0DescType;           // 1 = DEVICE
+    uint8_t  dev0MaxPkt0;
+    uint64_t driverSelfBaseVa;
+    uint64_t timestampTsc;
+    uint32_t reserved[5];
+};
+
+struct MicaUsbHubAuditReply {
+    uint32_t magic;                  // 0x55483631 ('UH61')
+    uint32_t portsEnumerated;        // >= 2 (usb-kbd + usb-tablet)
+    uint32_t hidDevicesFound;        // >= 2
+    uint16_t dev0Vid;
+    uint16_t dev0Pid;
+    uint16_t dev1Vid;
+    uint16_t dev1Pid;
+    uint32_t dev0CfgBytes;
+    uint32_t dev1CfgBytes;
+    uint64_t driverSelfBaseVa;
+    uint64_t timestampTsc;
+    uint32_t reserved[5];
+};
+
+struct MicaAudioUsbWdkAuditReply {
+    uint32_t magic;                  // 0x41553631 ('AU61')
+    uint32_t wdkExportsVerified;     // 6 (Pc* x3 + Usb* x3 -> 130 total WDK exports!)
+    uint32_t pcRegUnregOk;           // 1
+    uint32_t pcSubmitOk;             // 1
+    uint32_t usbRegUnregOk;          // 1
+    uint32_t usbUrbOk;               // 1
+    uint32_t pcBytesSubmitted;
+    uint32_t usbUrbBytes;
+    uint16_t usbDev0Vid;
+    uint16_t usbDev0Pid;
+    uint32_t reserved[7];
+};
+
 #pragma pack(pop)
 
 static_assert(sizeof(MicaLoadedModuleEntry) == 136, "MicaLoadedModuleEntry ABI mismatch");
@@ -1119,6 +1181,10 @@ static_assert(sizeof(MicaPartMgrAuditReply) == 64, "MicaPartMgrAuditReply ABI mi
 static_assert(sizeof(MicaMountMgrAuditReply) == 64, "MicaMountMgrAuditReply ABI mismatch");
 static_assert(sizeof(MicaNtfsDriverAuditReply) == 64, "MicaNtfsDriverAuditReply ABI mismatch");
 static_assert(sizeof(MicaStorWdkAuditReply) == 64, "MicaStorWdkAuditReply ABI mismatch");
+static_assert(sizeof(MicaHdAudioDriverAuditReply) == 64, "MicaHdAudioDriverAuditReply ABI mismatch");
+static_assert(sizeof(MicaXhciDriverAuditReply) == 64, "MicaXhciDriverAuditReply ABI mismatch");
+static_assert(sizeof(MicaUsbHubAuditReply) == 64, "MicaUsbHubAuditReply ABI mismatch");
+static_assert(sizeof(MicaAudioUsbWdkAuditReply) == 64, "MicaAudioUsbWdkAuditReply ABI mismatch");
 static_assert(sizeof(MicaSystemModuleSnapshot) == 56 + 16 * 136, "MicaSystemModuleSnapshot ABI mismatch");
 
 } // namespace micant::abi

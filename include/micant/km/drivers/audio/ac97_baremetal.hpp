@@ -27,6 +27,7 @@
 #include <cstdint>
 #include <cstddef>
 #include <cstring>
+#include "micant/km/hal/highhalf.hpp"
 
 namespace micant::km::ac97_baremetal {
 
@@ -317,8 +318,8 @@ public:
             totalBytes = static_cast<uint32_t>(AC97_BDL_ENTRIES * AC97_CHUNK_BYTES);
         }
 
-        // Copy PCM payload into dedicated physical DMA staging buffer (< 4 GB)
-        auto* dmaBuf = reinterpret_cast<uint8_t*>(AC97_DMA_PHYS_BASE);
+        // Copy PCM payload into dedicated physical DMA staging buffer (< 4 GB) via High-Half Direct Physical Map
+        auto* dmaBuf = reinterpret_cast<uint8_t*>(micant::hal::highhalf::toHighCanonical(AC97_DMA_PHYS_BASE));
         std::memcpy(dmaBuf, userPcm, totalBytes);
 
         // Populate Hardware Buffer Descriptor List (BDL) entries
@@ -338,7 +339,9 @@ public:
 
         // Arm Intel ICH AC'97 PCM Out Bus-Master DMA Engine
         resetPcmOutChannel();
-        uint32_t bdlPhys = static_cast<uint32_t>(reinterpret_cast<uint64_t>(s_ac97Bdl) & 0xFFFFFFFFULL);
+        uint32_t bdlPhys = static_cast<uint32_t>(
+            micant::hal::highhalf::toPhysical(reinterpret_cast<uint64_t>(s_ac97Bdl)) & 0xFFFFFFFFULL
+        );
         outl(static_cast<uint16_t>(m_nabmbar + NABM_PO_BDBAR), bdlPhys);
         outb(static_cast<uint16_t>(m_nabmbar + NABM_PO_LVI), static_cast<uint8_t>(descCount - 1u));
         outb(static_cast<uint16_t>(m_nabmbar + NABM_PO_CR), 0x01u); // RPBM = 1 (Run Bus Master DMA!)

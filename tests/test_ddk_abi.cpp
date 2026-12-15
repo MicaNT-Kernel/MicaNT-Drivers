@@ -21,12 +21,14 @@
 #include <array>
 
 #include "micant/shared/abi/ddk.hpp"
+#include "micant/shared/abi/audio_usb.hpp"
 #include "micant/shared/prismx_rt.hpp"
 #include "micant/km/drivers/storage/nvme_baremetal.hpp"
 #include "micant/km/drivers/storage/ahci_baremetal.hpp"
 #include "micant/km/drivers/net/e1000_baremetal.hpp"
 #include "micant/km/drivers/usb/xhci_baremetal.hpp"
 #include "micant/km/drivers/audio/ac97_baremetal.hpp"
+#include "micant/km/drivers/audio/hdaudio_baremetal.hpp"
 #include "micant/km/drivers/fs/ntfs_baremetal.hpp"
 
 static int g_Passed = 0;
@@ -249,6 +251,22 @@ void Test_Hardened_Milestone21_BareMetal_Drivers_ABI() {
         entry.samples = static_cast<uint16_t>(AC97_CHUNK_BYTES / 2u);
         entry.flags = 0x8000u; // IOC
         TEST_ASSERT(entry.samples == 16384u, "AC'97 32 KiB chunk must be 16,384 16-bit samples");
+    }
+
+    // 5b. Intel ICH9 HD Audio & PortCls WaveRT + USB xHCI ABI
+    {
+        using namespace micant::abi;
+        using namespace micant::km::hdaudio_baremetal;
+        TEST_ASSERT(MICA_IOCTL_HDAUDIO_AUDIT == 0x002200A4u &&
+                    MICA_IOCTL_XHCI_AUDIT == 0x002200A8u &&
+                    MICA_IOCTL_USBHUB_AUDIT == 0x002200ACu &&
+                    MICA_IOCTL_DIAG_AUDIO_USB_AUDIT == 0x002200B0u,
+                    "Milestone 61 Audio/USB IOCTL codes mismatch");
+        TEST_ASSERT(sizeof(HdaBdlEntry) == 16u && HDA_REG_GCTL == 0x08u && HDA_REG_CORBLBASE == 0x40u,
+                    "Intel HDA register/BDL ABI mismatch");
+        TEST_ASSERT(sizeof(MicaAudioTelemetry) == 144u && sizeof(MicaUsbTelemetry) == 96u &&
+                    sizeof(MicaUsbDeviceInfo) == 128u,
+                    "Milestone 61 Audio/USB telemetry ABI mismatch");
     }
 
     // 6. On-Disk NTFS 3.1 Freestanding Driver

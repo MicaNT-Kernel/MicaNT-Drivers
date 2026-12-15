@@ -21,6 +21,7 @@ REQUIRED_CANONICAL_FILES = [
     "include/micant/shared/abi/net_stack.hpp",
     "include/micant/shared/abi/win32k_dwm.hpp",
     "include/micant/shared/abi/storage_stack.hpp",
+    "include/micant/shared/abi/audio_usb.hpp",
     "include/micant/shared/prismx_rt.hpp",
     "include/micant/shared/ntdef.hpp",
     "include/micant/shared/ntstatus.hpp",
@@ -31,6 +32,7 @@ REQUIRED_CANONICAL_FILES = [
     "include/micant/km/drivers/net/ndis_afd_baremetal.hpp",
     "include/micant/km/drivers/usb/xhci_baremetal.hpp",
     "include/micant/km/drivers/audio/ac97_baremetal.hpp",
+    "include/micant/km/drivers/audio/hdaudio_baremetal.hpp",
     "include/micant/km/drivers/fs/ntfs_baremetal.hpp",
     "ddk/ntoskrnl.def",
     "ddk/samples/driver_template.cpp",
@@ -47,6 +49,9 @@ REQUIRED_CANONICAL_FILES = [
     "ddk/samples/partmgr_driver.cpp",
     "ddk/samples/mountmgr_driver.cpp",
     "ddk/samples/ntfs_driver.cpp",
+    "ddk/samples/hdaudio_driver.cpp",
+    "ddk/samples/xhci_driver.cpp",
+    "ddk/samples/usbhub_driver.cpp",
 ]
 
 DDK_UPSTREAM_MAP = {
@@ -65,6 +70,9 @@ DDK_UPSTREAM_MAP = {
     "ddk/samples/partmgr_driver.cpp": "tools/drivers/partmgr_driver.cpp",
     "ddk/samples/mountmgr_driver.cpp": "tools/drivers/mountmgr_driver.cpp",
     "ddk/samples/ntfs_driver.cpp": "tools/drivers/ntfs_driver.cpp",
+    "ddk/samples/hdaudio_driver.cpp": "tools/drivers/hdaudio_driver.cpp",
+    "ddk/samples/xhci_driver.cpp": "tools/drivers/xhci_driver.cpp",
+    "ddk/samples/usbhub_driver.cpp": "tools/drivers/usbhub_driver.cpp",
 }
 
 

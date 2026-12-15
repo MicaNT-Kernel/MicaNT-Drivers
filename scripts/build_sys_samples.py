@@ -40,6 +40,9 @@ SAMPLES = [
     ("partmgr_driver.cpp",  "partmgr.sys",         True,  False),
     ("mountmgr_driver.cpp", "mountmgr.sys",        True,  False),
     ("ntfs_driver.cpp",     "ntfs.sys",            True,  False),
+    ("hdaudio_driver.cpp",  "hdaudio.sys",         True,  False),
+    ("xhci_driver.cpp",     "xhci.sys",            True,  False),
+    ("usbhub_driver.cpp",   "usbhub.sys",          True,  False),
 ]
 
 

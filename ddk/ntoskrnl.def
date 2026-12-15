@@ -124,3 +124,9 @@ EXPORTS
     IoReadPartitionTableEx
     IoRegisterVolumeMount
     IoQueryVolumeInformation
+    PcRegisterSubdevice
+    PcUnregisterSubdevice
+    PcSubmitAudioBuffer
+    UsbRegisterHostController
+    UsbUnregisterHostController
+    UsbSubmitUrb

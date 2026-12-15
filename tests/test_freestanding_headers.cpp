@@ -18,20 +18,22 @@
 #include <cstddef>
 
 #include "micant/shared/abi/ddk.hpp"
+#include "micant/shared/abi/audio_usb.hpp"
 #include "micant/shared/prismx_rt.hpp"
 #include "micant/km/drivers/storage/nvme_baremetal.hpp"
 #include "micant/km/drivers/storage/ahci_baremetal.hpp"
 #include "micant/km/drivers/net/e1000_baremetal.hpp"
-#include "micant/km/drivers/audio/ac97_baremetal.hpp"
 #include "micant/km/drivers/fs/ntfs_baremetal.hpp"
 
-// Note: xhci_baremetal.hpp transitively includes hal/boot.hpp (<string>/<vector>),
-// which libstdc++ disables when _GLIBCXX_HOSTED == 0 (-ffreestanding). It is
-// verified under -ffreestanding on Clang/Windows here, and under -fno-exceptions
+// Note: xhci/hdaudio/ac97 baremetal headers transitively include highhalf.hpp -> boot.hpp
+// (<string>/<vector>), which libstdc++ disables when _GLIBCXX_HOSTED == 0 (-ffreestanding).
+// They are verified under -ffreestanding on Clang/Windows here, and under -fno-exceptions
 // -fno-rtti on all compilers (including GCC) via test_xhci_noexcept_verify.cpp.
 #if !defined(__GLIBCXX__) || (defined(_GLIBCXX_HOSTED) && _GLIBCXX_HOSTED)
 #define MICANT_VERIFY_XHCI_FREESTANDING 1
 #include "micant/km/drivers/usb/xhci_baremetal.hpp"
+#include "micant/km/drivers/audio/ac97_baremetal.hpp"
+#include "micant/km/drivers/audio/hdaudio_baremetal.hpp"
 #else
 #define MICANT_VERIFY_XHCI_FREESTANDING 0
 #endif
@@ -70,9 +72,17 @@ static_assert(sizeof(micant::km::e1000_baremetal::DnsHdr) == 12, "DNS header mus
 #if MICANT_VERIFY_XHCI_FREESTANDING
 static_assert(sizeof(micant::km::xhci_baremetal::XhciTrb) == 16, "xHCI TRB must be 16 bytes");
 static_assert(sizeof(micant::km::xhci_baremetal::XhciErstEntry) == 16, "xHCI ERST Entry must be 16 bytes");
+static_assert(sizeof(micant::km::ac97_baremetal::Ac97BdlEntry) == 8, "AC'97 BDL entry must be 8 bytes");
+static_assert(sizeof(micant::km::hdaudio_baremetal::HdaBdlEntry) == 16, "Intel HDA BDL entry must be 16 bytes");
 #endif
 
-static_assert(sizeof(micant::km::ac97_baremetal::Ac97BdlEntry) == 8, "AC'97 BDL entry must be 8 bytes");
+static_assert(sizeof(micant::abi::MicaAudioTelemetry) == 144, "MicaAudioTelemetry must be 144 bytes");
+static_assert(sizeof(micant::abi::MicaUsbTelemetry) == 96, "MicaUsbTelemetry must be 96 bytes");
+static_assert(sizeof(micant::abi::MicaUsbDeviceInfo) == 128, "MicaUsbDeviceInfo must be 128 bytes");
+static_assert(sizeof(micant::abi::MicaHdAudioDriverAuditReply) == 64, "MicaHdAudioDriverAuditReply must be 64 bytes");
+static_assert(sizeof(micant::abi::MicaXhciDriverAuditReply) == 64, "MicaXhciDriverAuditReply must be 64 bytes");
+static_assert(sizeof(micant::abi::MicaUsbHubAuditReply) == 64, "MicaUsbHubAuditReply must be 64 bytes");
+static_assert(sizeof(micant::abi::MicaAudioUsbWdkAuditReply) == 64, "MicaAudioUsbWdkAuditReply must be 64 bytes");
 
 static_assert(sizeof(micant::km::ntfs_baremetal::MbrPartitionEntry) == 16, "MBR entry must be 16 bytes");
 static_assert(sizeof(micant::km::ntfs_baremetal::MbrSector) == 512, "MBR sector must be 512 bytes");

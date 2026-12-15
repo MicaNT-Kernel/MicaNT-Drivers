@@ -132,7 +132,7 @@ else()
     target_compile_options(micant_xhci_noexcept_verify PRIVATE /W4 /WX /wd4201 /wd4100)
 endif()
 
-# 5. Freestanding .sys Sample Driver Compilation Verification (all 14 DDK samples, 0 warnings / 0 errors)
+# 5. Freestanding .sys Sample Driver Compilation Verification (all 17 DDK samples, 0 warnings / 0 errors)
 set(MICANT_SYS_SAMPLE_SOURCES
     ddk/samples/driver_template.cpp
     ddk/samples/null_driver.cpp
@@ -148,6 +148,9 @@ set(MICANT_SYS_SAMPLE_SOURCES
     ddk/samples/partmgr_driver.cpp
     ddk/samples/mountmgr_driver.cpp
     ddk/samples/ntfs_driver.cpp
+    ddk/samples/hdaudio_driver.cpp
+    ddk/samples/xhci_driver.cpp
+    ddk/samples/usbhub_driver.cpp
 )
 add_library(micant_sys_samples_compile_verify OBJECT ${MICANT_SYS_SAMPLE_SOURCES})
 target_include_directories(micant_sys_samples_compile_verify PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -193,6 +196,13 @@ if(Python3_FOUND)
                 "${MICANT_SYS_OUT_DIR}/fltmgr.sys"
                 "${MICANT_SYS_OUT_DIR}/tcpip.sys"
                 "${MICANT_SYS_OUT_DIR}/win32k.sys"
+                "${MICANT_SYS_OUT_DIR}/storport.sys"
+                "${MICANT_SYS_OUT_DIR}/partmgr.sys"
+                "${MICANT_SYS_OUT_DIR}/mountmgr.sys"
+                "${MICANT_SYS_OUT_DIR}/ntfs.sys"
+                "${MICANT_SYS_OUT_DIR}/hdaudio.sys"
+                "${MICANT_SYS_OUT_DIR}/xhci.sys"
+                "${MICANT_SYS_OUT_DIR}/usbhub.sys"
             )
             add_custom_command(
                 OUTPUT ${MICANT_SYS_OUTPUTS}
@@ -204,10 +214,12 @@ if(Python3_FOUND)
                     ${CMAKE_CURRENT_SOURCE_DIR}/include/micant/shared/abi/ddk.hpp
                     ${CMAKE_CURRENT_SOURCE_DIR}/include/micant/shared/abi/net_stack.hpp
                     ${CMAKE_CURRENT_SOURCE_DIR}/include/micant/shared/abi/win32k_dwm.hpp
+                    ${CMAKE_CURRENT_SOURCE_DIR}/include/micant/shared/abi/storage_stack.hpp
+                    ${CMAKE_CURRENT_SOURCE_DIR}/include/micant/shared/abi/audio_usb.hpp
                     ${CMAKE_CURRENT_SOURCE_DIR}/include/micant/shared/prismx_rt.hpp
                     ${CMAKE_CURRENT_SOURCE_DIR}/scripts/build_sys_samples.py
                     ${MICANT_SYS_SAMPLE_SOURCES}
-                COMMENT "Linking 10 freestanding PE32+ IMAGE_SUBSYSTEM_NATIVE .sys drivers with ntoskrnl.exe IAT"
+                COMMENT "Linking 17 freestanding PE32+ IMAGE_SUBSYSTEM_NATIVE .sys drivers with ntoskrnl.exe IAT"
                 VERBATIM
             )
             add_custom_target(micant_pe_sys_drivers ALL DEPENDS ${MICANT_SYS_OUTPUTS})

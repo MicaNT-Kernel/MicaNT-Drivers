@@ -234,6 +234,12 @@ __declspec(dllimport) int32_t  StorPortExecuteSrb(micant::abi::MicaStorSrb* srb)
 __declspec(dllimport) int32_t  IoReadPartitionTableEx(uint32_t diskNumber, micant::abi::MicaDdkPartitionSummary* outSum) noexcept;
 __declspec(dllimport) int32_t  IoRegisterVolumeMount(const char* dosAlias, const char* targetNtDevice, uint32_t flags) noexcept;
 __declspec(dllimport) int32_t  IoQueryVolumeInformation(uint32_t volumeIndex, micant::abi::MicaDdkVolumeQuery* outVol) noexcept;
+__declspec(dllimport) int32_t  PcRegisterSubdevice(const char* name, uint32_t sampleRate, uint16_t channels, uint16_t bits, uint32_t* outId) noexcept;
+__declspec(dllimport) int32_t  PcUnregisterSubdevice(uint32_t subdevId) noexcept;
+__declspec(dllimport) int32_t  PcSubmitAudioBuffer(uint32_t subdevId, const void* pcmBuf, uint32_t byteLen, uint32_t* outWritten) noexcept;
+__declspec(dllimport) int32_t  UsbRegisterHostController(const char* name, uint16_t vid, uint16_t did, uint8_t ports, uint32_t* outId) noexcept;
+__declspec(dllimport) int32_t  UsbUnregisterHostController(uint32_t hcId) noexcept;
+__declspec(dllimport) int32_t  UsbSubmitUrb(uint32_t slotOrIdx, uint8_t descType, uint8_t descIndex, uint8_t* outBuf, uint32_t capBytes, uint32_t* outBytes) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -2026,6 +2032,53 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
         return 0;
     }
 
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_AUDIO_USB_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaAudioUsbWdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 6 new Milestone 61 Ring-0 WDK Audio/PortCls + USB xHCI exports (124 -> 130 WDK!)
+        uint32_t subId = 0u;
+        int32_t pcRegSt = PcRegisterSubdevice("MicaDiagWaveRT", 48000u, 2u, 16u, &subId);
+        int16_t testPcm[256]{};
+        for (uint32_t i = 0; i < 128u; ++i) {
+            testPcm[i * 2u] = 2048;
+            testPcm[i * 2u + 1] = -2048;
+        }
+        uint32_t pcBytes = 0u;
+        int32_t pcSubSt = (subId != 0u) ? PcSubmitAudioBuffer(subId, testPcm, sizeof(testPcm), &pcBytes) : -1;
+        int32_t pcUnSt  = (subId != 0u) ? PcUnregisterSubdevice(subId) : -1;
+
+        uint32_t hcId = 0u;
+        int32_t usbRegSt = UsbRegisterHostController("MicaDiagXhci", 0u, 0u, 0u, &hcId);
+        uint8_t devDesc[32]{};
+        uint32_t urbBytes = 0u;
+        int32_t urbSt = UsbSubmitUrb(0u, 1u, 0u, devDesc, 18u, &urbBytes);
+        int32_t usbUnSt = (hcId != 0u) ? UsbUnregisterHostController(hcId) : -1;
+
+        auto* out = static_cast<micant::abi::MicaAudioUsbWdkAuditReply*>(irp->currentStack.systemBuffer);
+        out->magic              = 0x41553631u; // 'AU61'
+        out->wdkExportsVerified = 6u;
+        out->pcRegUnregOk       = (pcRegSt == 0 && pcUnSt == 0 && subId != 0u) ? 1u : 0u;
+        out->pcSubmitOk         = (pcSubSt == 0 && pcBytes == sizeof(testPcm)) ? 1u : 0u;
+        out->usbRegUnregOk      = (usbRegSt == 0 && usbUnSt == 0 && hcId != 0u) ? 1u : 0u;
+        out->usbUrbOk           = (urbSt == 0 && urbBytes >= 18u && devDesc[1] == 1u) ? 1u : 0u;
+        out->pcBytesSubmitted   = pcBytes;
+        out->usbUrbBytes        = urbBytes;
+        out->usbDev0Vid         = static_cast<uint16_t>(devDesc[8]  | (static_cast<uint16_t>(devDesc[9])  << 8));
+        out->usbDev0Pid         = static_cast<uint16_t>(devDesc[10] | (static_cast<uint16_t>(devDesc[11]) << 8));
+        for (size_t i = 0; i < 7; ++i) out->reserved[i] = 0u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaAudioUsbWdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
     irp->ioStatus.status = static_cast<int32_t>(0xC0000010u);
     irp->ioStatus.information = 0;
     IoCompleteRequest(irp, 0);
@@ -2056,6 +2109,6 @@ extern "C" int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* /
     drv->majorFunction[micant::abi::MICA_IRP_MJ_PNP]            = &DiagPnpDispatch;
     drv->majorFunction[micant::abi::MICA_IRP_MJ_POWER]          = &DiagPowerDispatch;
     drv->driverUnload = &DiagDriverUnload;
-    DbgPrint("[micadiag.sys] DriverEntry OK -> Registered \\Device\\MicaDiag (120 WDK+HAL+KeSMP+MmHMB+ObSync+ExLock+GroupPool+BootHalSec+IoPnpPoFlt+CmCb+Cc+Se+Ndis+Dxgk+Stor ntoskrnl.exe IAT exports bound)!");
+    DbgPrint("[micadiag.sys] DriverEntry OK -> Registered \\Device\\MicaDiag (126 WDK+HAL+KeSMP+MmHMB+ObSync+ExLock+GroupPool+BootHalSec+IoPnpPoFlt+CmCb+Cc+Se+Ndis+Dxgk+Stor+AudioUsb ntoskrnl.exe IAT exports bound)!");
     return 0;
 }
