@@ -23,6 +23,7 @@ REQUIRED_CANONICAL_FILES = [
     "include/micant/shared/abi/storage_stack.hpp",
     "include/micant/shared/abi/audio_usb.hpp",
     "include/micant/shared/abi/dbg_etw.hpp",
+    "include/micant/shared/abi/cng_ci.hpp",
     "include/micant/shared/prismx_rt.hpp",
     "include/micant/shared/ntdef.hpp",
     "include/micant/shared/ntstatus.hpp",
@@ -54,6 +55,8 @@ REQUIRED_CANONICAL_FILES = [
     "ddk/samples/xhci_driver.cpp",
     "ddk/samples/usbhub_driver.cpp",
     "ddk/samples/etwdrv_driver.cpp",
+    "ddk/samples/ksecdd_driver.cpp",
+    "ddk/samples/ci_driver.cpp",
 ]
 
 DDK_UPSTREAM_MAP = {
@@ -76,6 +79,8 @@ DDK_UPSTREAM_MAP = {
     "ddk/samples/xhci_driver.cpp": "tools/drivers/xhci_driver.cpp",
     "ddk/samples/usbhub_driver.cpp": "tools/drivers/usbhub_driver.cpp",
     "ddk/samples/etwdrv_driver.cpp": "tools/drivers/etwdrv_driver.cpp",
+    "ddk/samples/ksecdd_driver.cpp": "tools/drivers/ksecdd_driver.cpp",
+    "ddk/samples/ci_driver.cpp": "tools/drivers/ci_driver.cpp",
 }
 
 

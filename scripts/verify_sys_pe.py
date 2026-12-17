@@ -138,6 +138,8 @@ def main() -> int:
         ("xhci.sys", True),
         ("usbhub.sys", True),
         ("etwdrv.sys", True),
+        ("ksecdd.sys", True),
+        ("ci.sys", True),
     ]
 
     all_errors: list[str] = []

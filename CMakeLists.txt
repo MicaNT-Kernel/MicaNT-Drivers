@@ -132,7 +132,7 @@ else()
     target_compile_options(micant_xhci_noexcept_verify PRIVATE /W4 /WX /wd4201 /wd4100)
 endif()
 
-# 5. Freestanding .sys Sample Driver Compilation Verification (all 17 DDK samples, 0 warnings / 0 errors)
+# 5. Freestanding .sys Sample Driver Compilation Verification (all 20 DDK samples, 0 warnings / 0 errors)
 set(MICANT_SYS_SAMPLE_SOURCES
     ddk/samples/driver_template.cpp
     ddk/samples/null_driver.cpp
@@ -152,6 +152,8 @@ set(MICANT_SYS_SAMPLE_SOURCES
     ddk/samples/xhci_driver.cpp
     ddk/samples/usbhub_driver.cpp
     ddk/samples/etwdrv_driver.cpp
+    ddk/samples/ksecdd_driver.cpp
+    ddk/samples/ci_driver.cpp
 )
 add_library(micant_sys_samples_compile_verify OBJECT ${MICANT_SYS_SAMPLE_SOURCES})
 target_include_directories(micant_sys_samples_compile_verify PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -205,6 +207,8 @@ if(Python3_FOUND)
                 "${MICANT_SYS_OUT_DIR}/xhci.sys"
                 "${MICANT_SYS_OUT_DIR}/usbhub.sys"
                 "${MICANT_SYS_OUT_DIR}/etwdrv.sys"
+                "${MICANT_SYS_OUT_DIR}/ksecdd.sys"
+                "${MICANT_SYS_OUT_DIR}/ci.sys"
             )
             add_custom_command(
                 OUTPUT ${MICANT_SYS_OUTPUTS}
@@ -219,10 +223,11 @@ if(Python3_FOUND)
                     ${CMAKE_CURRENT_SOURCE_DIR}/include/micant/shared/abi/storage_stack.hpp
                     ${CMAKE_CURRENT_SOURCE_DIR}/include/micant/shared/abi/audio_usb.hpp
                     ${CMAKE_CURRENT_SOURCE_DIR}/include/micant/shared/abi/dbg_etw.hpp
+                    ${CMAKE_CURRENT_SOURCE_DIR}/include/micant/shared/abi/cng_ci.hpp
                     ${CMAKE_CURRENT_SOURCE_DIR}/include/micant/shared/prismx_rt.hpp
                     ${CMAKE_CURRENT_SOURCE_DIR}/scripts/build_sys_samples.py
                     ${MICANT_SYS_SAMPLE_SOURCES}
-                COMMENT "Linking 18 freestanding PE32+ IMAGE_SUBSYSTEM_NATIVE .sys drivers with ntoskrnl.exe IAT"
+                COMMENT "Linking 20 freestanding PE32+ IMAGE_SUBSYSTEM_NATIVE .sys drivers with ntoskrnl.exe IAT"
                 VERBATIM
             )
             add_custom_target(micant_pe_sys_drivers ALL DEPENDS ${MICANT_SYS_OUTPUTS})

@@ -23,6 +23,7 @@
 #include "micant/shared/abi/ddk.hpp"
 #include "micant/shared/abi/audio_usb.hpp"
 #include "micant/shared/abi/dbg_etw.hpp"
+#include "micant/shared/abi/cng_ci.hpp"
 #include "micant/shared/prismx_rt.hpp"
 #include "micant/km/drivers/storage/nvme_baremetal.hpp"
 #include "micant/km/drivers/storage/ahci_baremetal.hpp"
@@ -275,6 +276,15 @@ void Test_Hardened_Milestone21_BareMetal_Drivers_ABI() {
                     sizeof(MicaEtwEventRecord) == 128u && sizeof(MicaDebugEvent) == 128u &&
                     sizeof(MicaThreadContext64) == 256u && sizeof(MicaMdmpHeader) == 32u,
                     "Milestone 62 Dbgk/ETW/MDMP ABI mismatch");
+        TEST_ASSERT(MICA_IOCTL_DIAG_CNG_CI_AUDIT == 0x002200BCu &&
+                    MICA_IOCTL_KSECDD_AUDIT == 0x002200C0u &&
+                    MICA_IOCTL_CI_AUDIT == 0x002200C4u,
+                    "Milestone 63 CNG/DPAPI/Ci IOCTL codes mismatch");
+        TEST_ASSERT(sizeof(MicaKsecddAuditReply) == 64u && sizeof(MicaCiAuditReply) == 64u &&
+                    sizeof(MicaCngCiWdkAuditReply) == 64u && sizeof(MicaDpapiBlobHeader) == 64u &&
+                    sizeof(MicaCertInfo) == 256u && sizeof(MicaCiValidateResult) == 96u &&
+                    sizeof(MicaCngCiTelemetry) == 96u,
+                    "Milestone 63 CNG/DPAPI/CertStore/Ci ABI mismatch");
     }
 
     // 6. On-Disk NTFS 3.1 Freestanding Driver

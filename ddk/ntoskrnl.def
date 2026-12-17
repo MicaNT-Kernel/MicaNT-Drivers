@@ -136,3 +136,9 @@ EXPORTS
     PsSetCreateProcessNotifyRoutineEx
     PsSetLoadImageNotifyRoutine
     PsRemoveLoadImageNotifyRoutine
+    BCryptOpenAlgorithmProvider
+    BCryptCloseAlgorithmProvider
+    BCryptHash
+    BCryptEncrypt
+    BCryptDecrypt
+    CiValidateImageHash

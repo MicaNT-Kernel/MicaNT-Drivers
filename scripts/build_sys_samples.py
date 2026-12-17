@@ -44,6 +44,8 @@ SAMPLES = [
     ("xhci_driver.cpp",     "xhci.sys",            True,  False),
     ("usbhub_driver.cpp",   "usbhub.sys",          True,  False),
     ("etwdrv_driver.cpp",   "etwdrv.sys",          True,  False),
+    ("ksecdd_driver.cpp",   "ksecdd.sys",          True,  False),
+    ("ci_driver.cpp",       "ci.sys",              True,  False),
 ]
 
 

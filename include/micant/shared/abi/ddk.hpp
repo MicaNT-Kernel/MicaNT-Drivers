@@ -114,6 +114,9 @@ inline constexpr uint32_t MICA_IOCTL_USBHUB_AUDIT              = 0x002200ACu;
 inline constexpr uint32_t MICA_IOCTL_DIAG_AUDIO_USB_AUDIT      = 0x002200B0u;
 inline constexpr uint32_t MICA_IOCTL_DIAG_DBG_ETW_AUDIT        = 0x002200B4u;
 inline constexpr uint32_t MICA_IOCTL_ETWDRV_AUDIT              = 0x002200B8u;
+inline constexpr uint32_t MICA_IOCTL_DIAG_CNG_CI_AUDIT         = 0x002200BCu;
+inline constexpr uint32_t MICA_IOCTL_KSECDD_AUDIT              = 0x002200C0u;
+inline constexpr uint32_t MICA_IOCTL_CI_AUDIT                  = 0x002200C4u;
 
 // Milestone 55: Authentic Ring-0 Cache Manager (Cc) Pin Flags
 inline constexpr uint32_t MICA_CC_PIN_WAIT                     = 0x00000001u;
@@ -1144,6 +1147,43 @@ struct MicaDbgEtwWdkAuditReply {
     uint32_t reserved[7];
 };
 
+// Milestone 63: Dynamic Ring-0 ksecdd.sys, ci.sys & 142-Export WDK CNG/Ci Audit Replies (64 bytes each)
+struct MicaKsecddAuditReply {
+    uint32_t magic;                  // 0x4B533633 ('KS63')
+    uint32_t sha256VectorOk;         // 1 if Ring-0 BCryptHash("abc") matched FIPS 180-4
+    uint32_t aesGcmRoundTripOk;      // 1 if Ring-0 BCryptEncrypt+BCryptDecrypt matched plaintext
+    uint32_t aesGcmTamperRejectOk;   // 1 if 1-bit flipped ciphertext returned STATUS_AUTH_TAG_MISMATCH
+    uint32_t algCloseOk;             // 1 if all algorithm handles closed cleanly
+    uint32_t sha256PrefixWord;       // First 4 bytes big-endian (0xBA7816BF)
+    uint64_t timestampTsc;
+    uint32_t reserved[8];
+};
+
+struct MicaCiAuditReply {
+    uint32_t magic;                  // 0x43493633 ('CI63')
+    uint32_t kernelImageVerified;    // 1 if \Windows\System32\ntoskrnl.exe + .sig verified
+    uint32_t tamperRejected;         // 1 if 1-byte tampered buffer returned 0xC0000428
+    uint32_t trustedRootMatched;     // 1
+    uint32_t kernelFileSize;
+    uint32_t sha256PrefixWord;       // First 4 bytes of ntoskrnl.exe SHA-256
+    uint64_t timestampTsc;
+    uint32_t reserved[8];
+};
+
+struct MicaCngCiWdkAuditReply {
+    uint32_t magic;                  // 0x434E3633 ('CN63')
+    uint32_t wdkExportsVerified;     // 6 (BCrypt* x5 + CiValidateImageHash x1 -> 142 total WDK exports!)
+    uint32_t bcryptOpenCloseOk;      // 1
+    uint32_t bcryptHashOk;           // 1
+    uint32_t bcryptEncryptOk;        // 1
+    uint32_t bcryptDecryptOk;        // 1
+    uint32_t bcryptTamperRejectOk;   // 1
+    uint32_t ciValidateOk;           // 1
+    uint32_t activeAlgAfter;         // 0
+    uint32_t activeKeyAfter;         // 0
+    uint32_t reserved[6];
+};
+
 #pragma pack(pop)
 
 static_assert(sizeof(MicaLoadedModuleEntry) == 136, "MicaLoadedModuleEntry ABI mismatch");
@@ -1218,6 +1258,9 @@ static_assert(sizeof(MicaUsbHubAuditReply) == 64, "MicaUsbHubAuditReply ABI mism
 static_assert(sizeof(MicaAudioUsbWdkAuditReply) == 64, "MicaAudioUsbWdkAuditReply ABI mismatch");
 static_assert(sizeof(MicaEtwDrvAuditReply) == 64, "MicaEtwDrvAuditReply ABI mismatch");
 static_assert(sizeof(MicaDbgEtwWdkAuditReply) == 64, "MicaDbgEtwWdkAuditReply ABI mismatch");
+static_assert(sizeof(MicaKsecddAuditReply) == 64, "MicaKsecddAuditReply ABI mismatch");
+static_assert(sizeof(MicaCiAuditReply) == 64, "MicaCiAuditReply ABI mismatch");
+static_assert(sizeof(MicaCngCiWdkAuditReply) == 64, "MicaCngCiWdkAuditReply ABI mismatch");
 static_assert(sizeof(MicaSystemModuleSnapshot) == 56 + 16 * 136, "MicaSystemModuleSnapshot ABI mismatch");
 
 } // namespace micant::abi

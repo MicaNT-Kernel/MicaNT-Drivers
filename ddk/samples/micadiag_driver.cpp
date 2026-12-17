@@ -15,6 +15,7 @@
 #include <cstddef>
 #include "micant/shared/abi/ddk.hpp"
 #include "micant/shared/abi/dbg_etw.hpp"
+#include "micant/shared/abi/cng_ci.hpp"
 #include "micant/shared/abi/security.hpp"
 #include "micant/shared/abi/net_stack.hpp"
 #include "micant/shared/abi/win32k_dwm.hpp"
@@ -247,6 +248,27 @@ __declspec(dllimport) int32_t  EtwWrite(uint64_t regHandle, const micant::abi::M
 __declspec(dllimport) int32_t  PsSetCreateProcessNotifyRoutineEx(micant::abi::MicaPsCreateProcessNotifyExFn routine, uint8_t remove) noexcept;
 __declspec(dllimport) int32_t  PsSetLoadImageNotifyRoutine(micant::abi::MicaPsLoadImageNotifyFn routine) noexcept;
 __declspec(dllimport) int32_t  PsRemoveLoadImageNotifyRoutine(micant::abi::MicaPsLoadImageNotifyFn routine) noexcept;
+__declspec(dllimport) int32_t  BCryptOpenAlgorithmProvider(void** outAlgHandle, uint32_t algId, uint32_t flags) noexcept;
+__declspec(dllimport) int32_t  BCryptCloseAlgorithmProvider(void* algHandle, uint32_t flags) noexcept;
+__declspec(dllimport) int32_t  BCryptHash(
+    void* algHandle, const uint8_t* secret, uint32_t secretLen,
+    const uint8_t* input, uint32_t inputLen, uint8_t* output, uint32_t outputLen
+) noexcept;
+__declspec(dllimport) int32_t  BCryptEncrypt(
+    void* algHandle, const uint8_t* key32, const uint8_t* iv12,
+    const uint8_t* aad, uint32_t aadLen, const uint8_t* pt, uint32_t ptLen,
+    uint8_t* ct, uint8_t outTag16[16]
+) noexcept;
+__declspec(dllimport) int32_t  BCryptDecrypt(
+    void* algHandle, const uint8_t* key32, const uint8_t* iv12,
+    const uint8_t* aad, uint32_t aadLen, const uint8_t* ct, uint32_t ctLen,
+    const uint8_t tag16[16], uint8_t* pt
+) noexcept;
+__declspec(dllimport) int32_t  CiValidateImageHash(
+    const char* imagePath, const char* sigPath,
+    const uint8_t* rawBuf, uint32_t rawLen,
+    micant::abi::MicaCiValidateResult* outResult
+) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -2135,6 +2157,72 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
         return 0;
     }
 
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_CNG_CI_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaCngCiWdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 6 new Milestone 63 Ring-0 WDK CNG + Code Integrity exports (136 -> 142 WDK!)
+        void* hSha = nullptr;
+        void* hAes = nullptr;
+        int32_t stOpenSha = BCryptOpenAlgorithmProvider(&hSha, micant::abi::MICA_CNG_ALG_SHA256, 0u);
+        int32_t stOpenAes = BCryptOpenAlgorithmProvider(&hAes, micant::abi::MICA_CNG_ALG_AES_GCM, 0u);
+
+        uint8_t digest[32]{};
+        const uint8_t msg[3] = {'a', 'b', 'c'};
+        int32_t stHash = (stOpenSha == 0) ? BCryptHash(hSha, nullptr, 0u, msg, 3u, digest, 32u) : -1;
+        bool hashOk = (stHash == 0 && digest[0] == 0xBAu && digest[1] == 0x78u && digest[2] == 0x16u && digest[3] == 0xBFu);
+
+        uint8_t key32[32]{};
+        for (uint32_t i = 0; i < 32u; ++i) key32[i] = static_cast<uint8_t>(0xA5u ^ i);
+        const uint8_t iv12[12] = {1,2,3,4,5,6,7,8,9,10,11,12};
+        const uint8_t aad[4]   = {'W','D','K','6'};
+        const uint8_t pt[16]   = {'M','i','c','a','N','T','-','W','D','K','-','1','4','2','!','!'};
+        uint8_t ct[16]{};
+        uint8_t dec[16]{};
+        uint8_t tag[16]{};
+        int32_t stEnc = (stOpenAes == 0) ? BCryptEncrypt(hAes, key32, iv12, aad, 4u, pt, 16u, ct, tag) : -1;
+        int32_t stDec = (stEnc == 0) ? BCryptDecrypt(hAes, key32, iv12, aad, 4u, ct, 16u, tag, dec) : -1;
+        bool decOk = (stDec == 0);
+        for (int i = 0; i < 16 && decOk; ++i) { if (dec[i] != pt[i]) decOk = false; }
+
+        ct[0] ^= 0x80u;
+        uint8_t badPt[16]{};
+        int32_t stTamper = (stOpenAes == 0) ? BCryptDecrypt(hAes, key32, iv12, aad, 4u, ct, 16u, tag, badPt) : 0;
+
+        int32_t stCl1 = hSha ? BCryptCloseAlgorithmProvider(hSha, 0u) : -1;
+        int32_t stCl2 = hAes ? BCryptCloseAlgorithmProvider(hAes, 0u) : -1;
+
+        micant::abi::MicaCiValidateResult ciRes{};
+        int32_t stCi = CiValidateImageHash(
+            "\\Windows\\System32\\ntoskrnl.exe",
+            "\\Windows\\System32\\ntoskrnl.sig",
+            nullptr, 0u, &ciRes
+        );
+
+        auto* out = static_cast<micant::abi::MicaCngCiWdkAuditReply*>(irp->currentStack.systemBuffer);
+        out->magic                = 0x434E3633u; // 'CN63'
+        out->wdkExportsVerified   = 6u;
+        out->bcryptOpenCloseOk    = (stOpenSha == 0 && stOpenAes == 0 && stCl1 == 0 && stCl2 == 0) ? 1u : 0u;
+        out->bcryptHashOk         = hashOk ? 1u : 0u;
+        out->bcryptEncryptOk      = (stEnc == 0) ? 1u : 0u;
+        out->bcryptDecryptOk      = decOk ? 1u : 0u;
+        out->bcryptTamperRejectOk = (stTamper == micant::abi::MICA_STATUS_AUTH_TAG_MISMATCH) ? 1u : 0u;
+        out->ciValidateOk         = (stCi == 0 && ciRes.hasValidEd25519Sig == 1u && ciRes.trustedRootMatched == 1u) ? 1u : 0u;
+        out->activeAlgAfter       = 0u;
+        out->activeKeyAfter       = 0u;
+        for (size_t i = 0; i < 6; ++i) out->reserved[i] = 0u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaCngCiWdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
     irp->ioStatus.status = static_cast<int32_t>(0xC0000010u);
     irp->ioStatus.information = 0;
     IoCompleteRequest(irp, 0);
@@ -2165,6 +2253,6 @@ extern "C" int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* /
     drv->majorFunction[micant::abi::MICA_IRP_MJ_PNP]            = &DiagPnpDispatch;
     drv->majorFunction[micant::abi::MICA_IRP_MJ_POWER]          = &DiagPowerDispatch;
     drv->driverUnload = &DiagDriverUnload;
-    DbgPrint("[micadiag.sys] DriverEntry OK -> Registered \\Device\\MicaDiag (132 WDK+HAL+KeSMP+MmHMB+ObSync+ExLock+GroupPool+BootHalSec+IoPnpPoFlt+CmCb+Cc+Se+Ndis+Dxgk+Stor+AudioUsb+DbgEtw ntoskrnl.exe IAT exports bound)!");
+    DbgPrint("[micadiag.sys] DriverEntry OK -> Registered \\Device\\MicaDiag (138 WDK+HAL+KeSMP+MmHMB+ObSync+ExLock+GroupPool+BootHalSec+IoPnpPoFlt+CmCb+Cc+Se+Ndis+Dxgk+Stor+AudioUsb+DbgEtw+CngCi ntoskrnl.exe IAT exports bound)!");
     return 0;
 }
