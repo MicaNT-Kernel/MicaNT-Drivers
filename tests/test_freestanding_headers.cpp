@@ -19,6 +19,7 @@
 
 #include "micant/shared/abi/ddk.hpp"
 #include "micant/shared/abi/audio_usb.hpp"
+#include "micant/shared/abi/dbg_etw.hpp"
 #include "micant/shared/prismx_rt.hpp"
 #include "micant/km/drivers/storage/nvme_baremetal.hpp"
 #include "micant/km/drivers/storage/ahci_baremetal.hpp"
@@ -83,6 +84,12 @@ static_assert(sizeof(micant::abi::MicaHdAudioDriverAuditReply) == 64, "MicaHdAud
 static_assert(sizeof(micant::abi::MicaXhciDriverAuditReply) == 64, "MicaXhciDriverAuditReply must be 64 bytes");
 static_assert(sizeof(micant::abi::MicaUsbHubAuditReply) == 64, "MicaUsbHubAuditReply must be 64 bytes");
 static_assert(sizeof(micant::abi::MicaAudioUsbWdkAuditReply) == 64, "MicaAudioUsbWdkAuditReply must be 64 bytes");
+static_assert(sizeof(micant::abi::MicaEtwDrvAuditReply) == 64, "MicaEtwDrvAuditReply must be 64 bytes");
+static_assert(sizeof(micant::abi::MicaDbgEtwWdkAuditReply) == 64, "MicaDbgEtwWdkAuditReply must be 64 bytes");
+static_assert(sizeof(micant::abi::MicaEtwEventRecord) == 128, "MicaEtwEventRecord must be 128 bytes");
+static_assert(sizeof(micant::abi::MicaDebugEvent) == 128, "MicaDebugEvent must be 128 bytes");
+static_assert(sizeof(micant::abi::MicaThreadContext64) == 256, "MicaThreadContext64 must be 256 bytes");
+static_assert(sizeof(micant::abi::MicaMdmpHeader) == 32, "MicaMdmpHeader must be 32 bytes");
 
 static_assert(sizeof(micant::km::ntfs_baremetal::MbrPartitionEntry) == 16, "MBR entry must be 16 bytes");
 static_assert(sizeof(micant::km::ntfs_baremetal::MbrSector) == 512, "MBR sector must be 512 bytes");

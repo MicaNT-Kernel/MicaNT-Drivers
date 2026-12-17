@@ -43,6 +43,7 @@ SAMPLES = [
     ("hdaudio_driver.cpp",  "hdaudio.sys",         True,  False),
     ("xhci_driver.cpp",     "xhci.sys",            True,  False),
     ("usbhub_driver.cpp",   "usbhub.sys",          True,  False),
+    ("etwdrv_driver.cpp",   "etwdrv.sys",          True,  False),
 ]
 
 

@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <cstddef>
 #include "micant/shared/abi/ddk.hpp"
+#include "micant/shared/abi/dbg_etw.hpp"
 #include "micant/shared/abi/security.hpp"
 #include "micant/shared/abi/net_stack.hpp"
 #include "micant/shared/abi/win32k_dwm.hpp"
@@ -240,6 +241,12 @@ __declspec(dllimport) int32_t  PcSubmitAudioBuffer(uint32_t subdevId, const void
 __declspec(dllimport) int32_t  UsbRegisterHostController(const char* name, uint16_t vid, uint16_t did, uint8_t ports, uint32_t* outId) noexcept;
 __declspec(dllimport) int32_t  UsbUnregisterHostController(uint32_t hcId) noexcept;
 __declspec(dllimport) int32_t  UsbSubmitUrb(uint32_t slotOrIdx, uint8_t descType, uint8_t descIndex, uint8_t* outBuf, uint32_t capBytes, uint32_t* outBytes) noexcept;
+__declspec(dllimport) int32_t  EtwRegister(const micant::abi::MicaGuid* providerId, void* enableCb, void* cbCtx, uint64_t* outRegHandle) noexcept;
+__declspec(dllimport) int32_t  EtwUnregister(uint64_t regHandle) noexcept;
+__declspec(dllimport) int32_t  EtwWrite(uint64_t regHandle, const micant::abi::MicaEtwEventDescriptor* desc, const void* payload, uint32_t payloadLen) noexcept;
+__declspec(dllimport) int32_t  PsSetCreateProcessNotifyRoutineEx(micant::abi::MicaPsCreateProcessNotifyExFn routine, uint8_t remove) noexcept;
+__declspec(dllimport) int32_t  PsSetLoadImageNotifyRoutine(micant::abi::MicaPsLoadImageNotifyFn routine) noexcept;
+__declspec(dllimport) int32_t  PsRemoveLoadImageNotifyRoutine(micant::abi::MicaPsLoadImageNotifyFn routine) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -2079,6 +2086,55 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
         return 0;
     }
 
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_DBG_ETW_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaDbgEtwWdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 6 new Milestone 62 Ring-0 WDK ETW + PsNotify exports (130 -> 136 WDK!)
+        const micant::abi::MicaGuid diagProvGuid {
+            0xD1A60062u, 0x4D49u, 0x4341u, { 0x4Eu, 0x54u, 0x44u, 0x49u, 0x41u, 0x47u, 0x36u, 0x32u }
+        };
+        uint64_t regH = 0ULL;
+        int32_t regSt = EtwRegister(&diagProvGuid, nullptr, nullptr, &regH);
+        micant::abi::MicaEtwEventDescriptor evDesc{};
+        evDesc.id = 620u;
+        evDesc.version = 1u;
+        evDesc.level = micant::abi::MICA_TRACE_LEVEL_INFORMATION;
+        evDesc.keyword = 1ULL;
+        uint32_t diagPayload = 0xDE620001u;
+        int32_t wrSt  = (regH != 0ULL) ? EtwWrite(regH, &evDesc, &diagPayload, sizeof(diagPayload)) : -1;
+        int32_t unSt  = (regH != 0ULL) ? EtwUnregister(regH) : -1;
+
+        auto dummyPsCb = +[](micant::abi::MicaPsCreateNotifyInfo*) noexcept {};
+        auto dummyImgCb = +[](const micant::abi::MicaPsImageInfo*) noexcept {};
+        int32_t psAddSt  = PsSetCreateProcessNotifyRoutineEx(dummyPsCb, 0u);
+        int32_t psRemSt  = PsSetCreateProcessNotifyRoutineEx(dummyPsCb, 1u);
+        int32_t imgAddSt = PsSetLoadImageNotifyRoutine(dummyImgCb);
+        int32_t imgRemSt = PsRemoveLoadImageNotifyRoutine(dummyImgCb);
+
+        auto* out = static_cast<micant::abi::MicaDbgEtwWdkAuditReply*>(irp->currentStack.systemBuffer);
+        out->magic                = 0x44453632u; // 'DE62'
+        out->wdkExportsVerified   = 6u;
+        out->etwRegUnregOk        = (regSt == 0 && unSt == 0 && regH != 0ULL) ? 1u : 0u;
+        out->etwWriteOk           = (wrSt == 0) ? 1u : 0u;
+        out->psProcCbOk           = (psAddSt == 0 && psRemSt == 0) ? 1u : 0u;
+        out->psImgCbOk            = (imgAddSt == 0 && imgRemSt == 0) ? 1u : 0u;
+        out->activeProvidersAfter = 0u;
+        out->activePsCbsAfter     = 0u;
+        out->activeImgCbsAfter    = 0u;
+        for (size_t i = 0; i < 7; ++i) out->reserved[i] = 0u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaDbgEtwWdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
     irp->ioStatus.status = static_cast<int32_t>(0xC0000010u);
     irp->ioStatus.information = 0;
     IoCompleteRequest(irp, 0);
@@ -2109,6 +2165,6 @@ extern "C" int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* /
     drv->majorFunction[micant::abi::MICA_IRP_MJ_PNP]            = &DiagPnpDispatch;
     drv->majorFunction[micant::abi::MICA_IRP_MJ_POWER]          = &DiagPowerDispatch;
     drv->driverUnload = &DiagDriverUnload;
-    DbgPrint("[micadiag.sys] DriverEntry OK -> Registered \\Device\\MicaDiag (126 WDK+HAL+KeSMP+MmHMB+ObSync+ExLock+GroupPool+BootHalSec+IoPnpPoFlt+CmCb+Cc+Se+Ndis+Dxgk+Stor+AudioUsb ntoskrnl.exe IAT exports bound)!");
+    DbgPrint("[micadiag.sys] DriverEntry OK -> Registered \\Device\\MicaDiag (132 WDK+HAL+KeSMP+MmHMB+ObSync+ExLock+GroupPool+BootHalSec+IoPnpPoFlt+CmCb+Cc+Se+Ndis+Dxgk+Stor+AudioUsb+DbgEtw ntoskrnl.exe IAT exports bound)!");
     return 0;
 }

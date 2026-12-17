@@ -22,6 +22,7 @@
 
 #include "micant/shared/abi/ddk.hpp"
 #include "micant/shared/abi/audio_usb.hpp"
+#include "micant/shared/abi/dbg_etw.hpp"
 #include "micant/shared/prismx_rt.hpp"
 #include "micant/km/drivers/storage/nvme_baremetal.hpp"
 #include "micant/km/drivers/storage/ahci_baremetal.hpp"
@@ -267,6 +268,13 @@ void Test_Hardened_Milestone21_BareMetal_Drivers_ABI() {
         TEST_ASSERT(sizeof(MicaAudioTelemetry) == 144u && sizeof(MicaUsbTelemetry) == 96u &&
                     sizeof(MicaUsbDeviceInfo) == 128u,
                     "Milestone 61 Audio/USB telemetry ABI mismatch");
+        TEST_ASSERT(MICA_IOCTL_DIAG_DBG_ETW_AUDIT == 0x002200B4u &&
+                    MICA_IOCTL_ETWDRV_AUDIT == 0x002200B8u,
+                    "Milestone 62 Dbgk/ETW IOCTL codes mismatch");
+        TEST_ASSERT(sizeof(MicaEtwDrvAuditReply) == 64u && sizeof(MicaDbgEtwWdkAuditReply) == 64u &&
+                    sizeof(MicaEtwEventRecord) == 128u && sizeof(MicaDebugEvent) == 128u &&
+                    sizeof(MicaThreadContext64) == 256u && sizeof(MicaMdmpHeader) == 32u,
+                    "Milestone 62 Dbgk/ETW/MDMP ABI mismatch");
     }
 
     // 6. On-Disk NTFS 3.1 Freestanding Driver

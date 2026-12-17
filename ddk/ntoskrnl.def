@@ -130,3 +130,9 @@ EXPORTS
     UsbRegisterHostController
     UsbUnregisterHostController
     UsbSubmitUrb
+    EtwRegister
+    EtwUnregister
+    EtwWrite
+    PsSetCreateProcessNotifyRoutineEx
+    PsSetLoadImageNotifyRoutine
+    PsRemoveLoadImageNotifyRoutine

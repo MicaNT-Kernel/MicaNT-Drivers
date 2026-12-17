@@ -112,6 +112,8 @@ inline constexpr uint32_t MICA_IOCTL_HDAUDIO_AUDIT             = 0x002200A4u;
 inline constexpr uint32_t MICA_IOCTL_XHCI_AUDIT                = 0x002200A8u;
 inline constexpr uint32_t MICA_IOCTL_USBHUB_AUDIT              = 0x002200ACu;
 inline constexpr uint32_t MICA_IOCTL_DIAG_AUDIO_USB_AUDIT      = 0x002200B0u;
+inline constexpr uint32_t MICA_IOCTL_DIAG_DBG_ETW_AUDIT        = 0x002200B4u;
+inline constexpr uint32_t MICA_IOCTL_ETWDRV_AUDIT              = 0x002200B8u;
 
 // Milestone 55: Authentic Ring-0 Cache Manager (Cc) Pin Flags
 inline constexpr uint32_t MICA_CC_PIN_WAIT                     = 0x00000001u;
@@ -1113,6 +1115,35 @@ struct MicaAudioUsbWdkAuditReply {
     uint32_t reserved[7];
 };
 
+// Milestone 62: Dynamic etwdrv.sys & 136-Export WDK (ETW + PsNotify) Audit Replies
+struct MicaEtwDrvAuditReply {
+    uint32_t magic;                  // 0x45573632 ('EW62')
+    uint32_t providerRegOk;          // 1
+    uint32_t psNotifyRegOk;          // 1
+    uint32_t imgNotifyRegOk;         // 1
+    uint32_t procCreateCallbacks;
+    uint32_t procExitCallbacks;
+    uint32_t imageLoadCallbacks;
+    uint32_t etwEventsEmitted;
+    uint64_t providerHandle;
+    uint64_t driverSelfBaseVa;
+    uint64_t timestampTsc;
+    uint32_t reserved[2];
+};
+
+struct MicaDbgEtwWdkAuditReply {
+    uint32_t magic;                  // 0x44453632 ('DE62')
+    uint32_t wdkExportsVerified;     // 6 (Etw* x3 + PsSet*/Remove* x3 -> 136 total WDK exports!)
+    uint32_t etwRegUnregOk;          // 1
+    uint32_t etwWriteOk;             // 1
+    uint32_t psProcCbOk;             // 1
+    uint32_t psImgCbOk;              // 1
+    uint32_t activeProvidersAfter;
+    uint32_t activePsCbsAfter;
+    uint32_t activeImgCbsAfter;
+    uint32_t reserved[7];
+};
+
 #pragma pack(pop)
 
 static_assert(sizeof(MicaLoadedModuleEntry) == 136, "MicaLoadedModuleEntry ABI mismatch");
@@ -1185,6 +1216,8 @@ static_assert(sizeof(MicaHdAudioDriverAuditReply) == 64, "MicaHdAudioDriverAudit
 static_assert(sizeof(MicaXhciDriverAuditReply) == 64, "MicaXhciDriverAuditReply ABI mismatch");
 static_assert(sizeof(MicaUsbHubAuditReply) == 64, "MicaUsbHubAuditReply ABI mismatch");
 static_assert(sizeof(MicaAudioUsbWdkAuditReply) == 64, "MicaAudioUsbWdkAuditReply ABI mismatch");
+static_assert(sizeof(MicaEtwDrvAuditReply) == 64, "MicaEtwDrvAuditReply ABI mismatch");
+static_assert(sizeof(MicaDbgEtwWdkAuditReply) == 64, "MicaDbgEtwWdkAuditReply ABI mismatch");
 static_assert(sizeof(MicaSystemModuleSnapshot) == 56 + 16 * 136, "MicaSystemModuleSnapshot ABI mismatch");
 
 } // namespace micant::abi

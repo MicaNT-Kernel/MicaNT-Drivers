@@ -137,6 +137,7 @@ def main() -> int:
         ("hdaudio.sys", True),
         ("xhci.sys", True),
         ("usbhub.sys", True),
+        ("etwdrv.sys", True),
     ]
 
     all_errors: list[str] = []
