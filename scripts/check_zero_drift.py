@@ -24,6 +24,7 @@ REQUIRED_CANONICAL_FILES = [
     "include/micant/shared/abi/audio_usb.hpp",
     "include/micant/shared/abi/dbg_etw.hpp",
     "include/micant/shared/abi/cng_ci.hpp",
+    "include/micant/shared/abi/apiset.hpp",
     "include/micant/shared/prismx_rt.hpp",
     "include/micant/shared/ntdef.hpp",
     "include/micant/shared/ntstatus.hpp",

@@ -142,3 +142,11 @@ EXPORTS
     BCryptEncrypt
     BCryptDecrypt
     CiValidateImageHash
+    PsCreateSystemThread
+    PsTerminateSystemThread
+    ExInitializeNPagedLookasideList
+    ExDeleteNPagedLookasideList
+    ExAllocateFromNPagedLookasideList
+    ExFreeToNPagedLookasideList
+    IoAllocateMdl
+    IoFreeMdl

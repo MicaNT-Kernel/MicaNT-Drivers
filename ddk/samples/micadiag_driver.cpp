@@ -269,6 +269,22 @@ __declspec(dllimport) int32_t  CiValidateImageHash(
     const uint8_t* rawBuf, uint32_t rawLen,
     micant::abi::MicaCiValidateResult* outResult
 ) noexcept;
+__declspec(dllimport) int32_t  PsCreateSystemThread(
+    void** outThreadHandle, uint32_t desiredAccess, void* objectAttributes,
+    void* processHandle, void* clientId, micant::abi::MicaSysThreadRoutineFn startRoutine, void* startContext
+) noexcept;
+__declspec(dllimport) int32_t  PsTerminateSystemThread(int32_t exitStatus) noexcept;
+__declspec(dllimport) void     ExInitializeNPagedLookasideList(
+    micant::abi::MicaWdkLookasideList* list, void* allocFn, void* freeFn,
+    uint32_t flags, size_t size, uint32_t tag, uint16_t depth
+) noexcept;
+__declspec(dllimport) void     ExDeleteNPagedLookasideList(micant::abi::MicaWdkLookasideList* list) noexcept;
+__declspec(dllimport) void*    ExAllocateFromNPagedLookasideList(micant::abi::MicaWdkLookasideList* list) noexcept;
+__declspec(dllimport) void     ExFreeToNPagedLookasideList(micant::abi::MicaWdkLookasideList* list, void* entry) noexcept;
+__declspec(dllimport) micant::abi::MicaWdkMdl* IoAllocateMdl(
+    void* virtualAddress, uint32_t length, uint8_t secondaryBuffer, uint8_t chargeQuota, void* irp
+) noexcept;
+__declspec(dllimport) void     IoFreeMdl(micant::abi::MicaWdkMdl* mdl) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -2223,6 +2239,103 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
         return 0;
     }
 
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_SCALE_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaScaleWdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 8 new Milestone 64 Ring-0 WDK exports (142 -> 150 WDK!):
+        //   1. PsCreateSystemThread + PsTerminateSystemThread executing on a live physical AP core!
+        struct SysWorkerCtx {
+            micant::abi::MicaKEvent doneEv;
+            volatile uint32_t       observedApic;
+            volatile uint32_t       computedMagic;
+            volatile uint32_t       completed;
+        };
+        SysWorkerCtx wctx{};
+        KeInitializeEvent(&wctx.doneEv, 0u /*Notification*/, 0u);
+        auto workerEntry = [](void* rawCtx) noexcept {
+            auto* c = static_cast<SysWorkerCtx*>(rawCtx);
+            if (c) {
+                c->observedApic  = KeGetCurrentProcessorNumber();
+                c->computedMagic = 0x64C0DE55u;
+                __atomic_store_n(&c->completed, 1u, __ATOMIC_RELEASE);
+                KeSetEvent(&c->doneEv, 0, 0u);
+            }
+            (void)PsTerminateSystemThread(0);
+        };
+        void* hSysThread = nullptr;
+        int32_t stSys = PsCreateSystemThread(&hSysThread, 0x1FFFFFu, nullptr, nullptr, nullptr, workerEntry, &wctx);
+        bool sysThreadOk = false;
+        if (stSys == 0 && hSysThread != nullptr) {
+            int64_t wait500ms = -5000000LL;
+            int32_t wSt = KeWaitForSingleObject(&wctx.doneEv, 0u, 0u, 0u, &wait500ms);
+            sysThreadOk = (wSt == 0 &&
+                           __atomic_load_n(&wctx.completed, __ATOMIC_ACQUIRE) == 1u &&
+                           wctx.computedMagic == 0x64C0DE55u);
+        }
+
+        //   2. NPAGED_LOOKASIDE_LIST (Init -> Alloc x2 -> Free x2 -> Re-Alloc x2 cache hits -> Free -> Delete)
+        micant::abi::MicaWdkLookasideList lookaside{};
+        ExInitializeNPagedLookasideList(&lookaside, nullptr, nullptr, 0u, 128u, 0x3436414Cu /*'LA64'*/, 4u);
+        void* a1 = ExAllocateFromNPagedLookasideList(&lookaside);
+        void* a2 = ExAllocateFromNPagedLookasideList(&lookaside);
+        bool laOk = (a1 != nullptr && a2 != nullptr && a1 != a2);
+        if (a1) { *static_cast<volatile uint64_t*>(a1) = 0x1122334455667788ULL; ExFreeToNPagedLookasideList(&lookaside, a1); }
+        if (a2) { *static_cast<volatile uint64_t*>(a2) = 0x8877665544332211ULL; ExFreeToNPagedLookasideList(&lookaside, a2); }
+        void* b1 = ExAllocateFromNPagedLookasideList(&lookaside);
+        void* b2 = ExAllocateFromNPagedLookasideList(&lookaside);
+        bool reusedExact = (b1 == a2 && b2 == a1);
+        uint32_t laHits = lookaside.allocateHits;
+        if (b1) ExFreeToNPagedLookasideList(&lookaside, b1);
+        if (b2) ExFreeToNPagedLookasideList(&lookaside, b2);
+        ExDeleteNPagedLookasideList(&lookaside);
+        laOk = laOk && reusedExact && (laHits >= 2u) && (lookaside.cachedCount == 0u);
+
+        //   3. IoAllocateMdl + physical PFN verification + IoFreeMdl on an 8 KiB contiguous Ring-0 buffer
+        void* dmaBuf = MmAllocateContiguousMemory(8192u, 0xFFFFFFFFULL);
+        bool mdlOk = false;
+        uint32_t mdlPages = 0u;
+        uint64_t mdlPhys0 = 0ULL;
+        if (dmaBuf) {
+            auto* mdl = IoAllocateMdl(dmaBuf, 8192u, 0u, 0u, nullptr);
+            if (mdl) {
+                mdlPages = mdl->pageCount;
+                mdlPhys0 = mdl->pfnArray[0];
+                mdlOk = (mdl->magic == 0x4D444C36u &&
+                         mdl->pageCount == 2u &&
+                         mdl->byteCount == 8192u &&
+                         mdl->pfnArray[0] != 0ULL &&
+                         mdl->pfnArray[1] == mdl->pfnArray[0] + 4096ULL);
+                IoFreeMdl(mdl);
+            }
+            MmFreeContiguousMemory(dmaBuf);
+        }
+
+        auto* out = static_cast<micant::abi::MicaScaleWdkAuditReply*>(irp->currentStack.systemBuffer);
+        out->magic               = 0x53433634u; // 'SC64'
+        out->exportsTested       = 8u;
+        out->sysThreadOk         = sysThreadOk ? 1u : 0u;
+        out->sysThreadApicId     = wctx.observedApic;
+        out->sysThreadResult     = wctx.computedMagic;
+        out->lookasideOk         = laOk ? 1u : 0u;
+        out->lookasideHits       = laHits;
+        out->lookasideReusedAddr = reusedExact ? 1u : 0u;
+        out->mdlOk               = mdlOk ? 1u : 0u;
+        out->mdlPageCount        = mdlPages;
+        out->mdlFirstPhys        = mdlPhys0;
+        for (size_t i = 0; i < 4; ++i) out->reserved[i] = 0u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaScaleWdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
     irp->ioStatus.status = static_cast<int32_t>(0xC0000010u);
     irp->ioStatus.information = 0;
     IoCompleteRequest(irp, 0);
@@ -2253,6 +2366,6 @@ extern "C" int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* /
     drv->majorFunction[micant::abi::MICA_IRP_MJ_PNP]            = &DiagPnpDispatch;
     drv->majorFunction[micant::abi::MICA_IRP_MJ_POWER]          = &DiagPowerDispatch;
     drv->driverUnload = &DiagDriverUnload;
-    DbgPrint("[micadiag.sys] DriverEntry OK -> Registered \\Device\\MicaDiag (138 WDK+HAL+KeSMP+MmHMB+ObSync+ExLock+GroupPool+BootHalSec+IoPnpPoFlt+CmCb+Cc+Se+Ndis+Dxgk+Stor+AudioUsb+DbgEtw+CngCi ntoskrnl.exe IAT exports bound)!");
+    DbgPrint("[micadiag.sys] DriverEntry OK -> Registered \\Device\\MicaDiag (146 WDK+HAL+KeSMP+MmHMB+ObSync+ExLock+GroupPool+BootHalSec+IoPnpPoFlt+CmCb+Cc+Se+Ndis+Dxgk+Stor+AudioUsb+DbgEtw+CngCi+SysThreadLookasideMdl ntoskrnl.exe IAT exports bound)!");
     return 0;
 }

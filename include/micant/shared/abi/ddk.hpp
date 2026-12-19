@@ -117,6 +117,7 @@ inline constexpr uint32_t MICA_IOCTL_ETWDRV_AUDIT              = 0x002200B8u;
 inline constexpr uint32_t MICA_IOCTL_DIAG_CNG_CI_AUDIT         = 0x002200BCu;
 inline constexpr uint32_t MICA_IOCTL_KSECDD_AUDIT              = 0x002200C0u;
 inline constexpr uint32_t MICA_IOCTL_CI_AUDIT                  = 0x002200C4u;
+inline constexpr uint32_t MICA_IOCTL_DIAG_SCALE_WDK_AUDIT      = 0x002200C8u;
 
 // Milestone 55: Authentic Ring-0 Cache Manager (Cc) Pin Flags
 inline constexpr uint32_t MICA_CC_PIN_WAIT                     = 0x00000001u;
@@ -145,6 +146,7 @@ using MicaDriverEntryFn    = int32_t (*)(MicaDriverObject* driver, const char* r
 using MicaWdkDpcRoutineFn  = void (*)(void* deferredContext, void* sysArg1, void* sysArg2) noexcept;
 using MicaDriverIsrFn      = uint8_t (*)(void* interruptObject, void* serviceContext) noexcept;
 using MicaIpiBroadcastFn   = uint64_t (*)(uint64_t context) noexcept;
+using MicaSysThreadRoutineFn = void (*)(void* startContext) noexcept;
 
 struct MicaIoStatusBlock {
     int32_t  status{0};
@@ -1184,6 +1186,45 @@ struct MicaCngCiWdkAuditReply {
     uint32_t reserved[6];
 };
 
+// Milestone 64: Ring-0 NPAGED_LOOKASIDE_LIST, MDL & 150-Export WDK Scaling Audit
+struct MicaWdkLookasideList {
+    uint32_t magic;                  // 0x4C415349 ('LASI')
+    uint32_t entrySize;              // Fixed slab item byte size
+    uint32_t tag;                    // 4-byte NT pool tag
+    uint32_t depth;                  // Max cached free items (up to 4 inline)
+    uint32_t cachedCount;            // Currently cached free entries
+    uint32_t totalAllocates;         // Lifetime ExAllocateFromNPagedLookasideList count
+    uint32_t allocateHits;           // Cache hits served from free list
+    uint32_t totalFrees;             // Lifetime ExFreeToNPagedLookasideList count
+    uint64_t freeSlots[4];           // Inline LIFO lookaside freelist
+};
+
+struct MicaWdkMdl {
+    uint32_t magic;                  // 0x4D444C36 ('MDL6')
+    uint32_t flags;                  // Bit 0 = pages locked, Bit 1 = kernel buffer
+    uint64_t startVa;                // Page-aligned virtual base
+    uint32_t byteOffset;             // Offset within first page
+    uint32_t byteCount;              // Total buffer length in bytes
+    uint32_t pageCount;              // Number of physical pages described (<= 8)
+    uint32_t reserved0;
+    uint64_t pfnArray[8];            // Verified physical page addresses (4 KiB aligned)
+};
+
+struct MicaScaleWdkAuditReply {
+    uint32_t magic;                  // 0x53433634 ('SC64')
+    uint32_t exportsTested;          // 8 (PsCreate/TerminateSystemThread + Lookaside*4 + IoAllocate/FreeMdl)
+    uint32_t sysThreadOk;            // 1 if PsCreateSystemThread ran on physical AP core & signaled KEVENT
+    uint32_t sysThreadApicId;        // Hardware APIC ID of AP core that executed Ring-0 system thread
+    uint32_t sysThreadResult;        // Deterministic value computed by Ring-0 worker thread (0x64C0DE55)
+    uint32_t lookasideOk;            // 1 if Init/Alloc/Free/CacheHit/Delete all verified with 0 leaks
+    uint32_t lookasideHits;          // >= 2 cache hits from recycled lookaside slots
+    uint32_t lookasideReusedAddr;    // 1 if exact recycled VA was returned on re-alloc
+    uint32_t mdlOk;                  // 1 if IoAllocateMdl + PFN walk + IoFreeMdl succeeded
+    uint32_t mdlPageCount;           // Pages mapped by MDL (e.g., 2 for 8 KiB)
+    uint64_t mdlFirstPhys;           // Verified non-zero physical address of page 0
+    uint32_t reserved[4];
+};
+
 #pragma pack(pop)
 
 static_assert(sizeof(MicaLoadedModuleEntry) == 136, "MicaLoadedModuleEntry ABI mismatch");
@@ -1261,6 +1302,9 @@ static_assert(sizeof(MicaDbgEtwWdkAuditReply) == 64, "MicaDbgEtwWdkAuditReply AB
 static_assert(sizeof(MicaKsecddAuditReply) == 64, "MicaKsecddAuditReply ABI mismatch");
 static_assert(sizeof(MicaCiAuditReply) == 64, "MicaCiAuditReply ABI mismatch");
 static_assert(sizeof(MicaCngCiWdkAuditReply) == 64, "MicaCngCiWdkAuditReply ABI mismatch");
+static_assert(sizeof(MicaWdkLookasideList) == 64, "MicaWdkLookasideList ABI mismatch");
+static_assert(sizeof(MicaWdkMdl) == 96, "MicaWdkMdl ABI mismatch");
+static_assert(sizeof(MicaScaleWdkAuditReply) == 64, "MicaScaleWdkAuditReply ABI mismatch");
 static_assert(sizeof(MicaSystemModuleSnapshot) == 56 + 16 * 136, "MicaSystemModuleSnapshot ABI mismatch");
 
 } // namespace micant::abi

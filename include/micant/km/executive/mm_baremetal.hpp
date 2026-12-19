@@ -879,7 +879,7 @@ public:
      * @brief Allocate `pageCount` physically contiguous 4 KiB pages (< 4 GiB) for HAL DMA Common Buffers / Big-Pool.
      */
     uint64_t allocateContiguousPages(size_t pageCount) noexcept {
-        if (pageCount == 0 || pageCount > 512) return 0;
+        if (pageCount == 0 || pageCount > 4096) return 0;
         uint64_t flags = lockIrqSave();
         drainFreeAndZeroedListsLocked();
         size_t runStart = 0;

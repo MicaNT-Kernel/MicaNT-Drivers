@@ -1,0 +1,446 @@
+// ============================================================================
+// MicaNT: Canonical Windows 10/11 API-Set Schema v6 (PEB+0x68 ApiSetMap) &
+//         Unmodified Win32 Scaling/Compatibility Telemetry ABI
+// (include/micant/shared/abi/apiset.hpp)
+//
+// Description:
+//   Zero-STL freestanding ABI shared across Ring-0 ntoskrnl.exe, Ring-3
+//   ntdll.dll, kernel32.dll, ucrtbase.dll, vcruntime140.dll, and native
+//   Win32 applications:
+//     - Binary-exact Windows 10/11 API_SET_NAMESPACE v6 (Version = 6) mapped
+//       into every process's PEB+0x68 (ApiSetMap) at PEB+0x4000 (16 KiB)
+//     - Freestanding v6 namespace serializer & case-insensitive prefix/version
+//       resolver mapping api-ms-win-crt-*, api-ms-win-core-*,
+//       api-ms-win-security-*, api-ms-win-service-*, api-ms-win-eventing-*,
+//       and api-ms-win-shcore-* directly to live MicaNT System32 host DLLs
+//     - Canonical MicaScalingCompatTelemetry (96 B) for SSN 0xF4
+//
+// Clean-Room ISO C++23. Zero host STL, zero proprietary headers.
+// ============================================================================
+
+#pragma once
+
+#include <cstdint>
+#include <cstddef>
+
+namespace micant::abi {
+
+// ============================================================================
+// 1. Binary-Exact Windows 10/11 API-Set Schema v6 Structures (PEB+0x68)
+// ============================================================================
+
+inline constexpr uint32_t MICA_APISET_SCHEMA_VERSION_6 = 6u;
+inline constexpr uint32_t MICA_APISET_ENTRY_SEALED     = 0x00000001u;
+
+#pragma pack(push, 1)
+
+struct MicaApiSetNamespaceV6 {
+    uint32_t version;       // 6 (Windows 10/11 API-Set Schema v6)
+    uint32_t size;          // Total serialized byte length of the namespace
+    uint32_t flags;         // Namespace flags (0x01 = sealed)
+    uint32_t count;         // Number of MicaApiSetNamespaceEntryV6 records
+    uint32_t entryOffset;   // Byte offset from start of namespace to entries[]
+    uint32_t hashOffset;    // Byte offset from start of namespace to hashes[]
+    uint32_t hashFactor;    // Canonical Windows v6 hash multiplier (31)
+};
+static_assert(sizeof(MicaApiSetNamespaceV6) == 28, "API_SET_NAMESPACE v6 must be 28 bytes");
+
+struct MicaApiSetNamespaceEntryV6 {
+    uint32_t flags;         // Bit 0 = sealed
+    uint32_t nameOffset;    // Offset to UTF-16LE contract name (without ".dll")
+    uint32_t nameLength;    // Byte length of UTF-16LE contract name
+    uint32_t hashedLength;  // Byte length up to last '-' (used for prefix hash/match)
+    uint32_t valueOffset;   // Offset to MicaApiSetValueEntryV6[]
+    uint32_t valueCount;    // Number of host mappings (1 for default host)
+};
+static_assert(sizeof(MicaApiSetNamespaceEntryV6) == 24, "API_SET_NAMESPACE_ENTRY v6 must be 24 bytes");
+
+struct MicaApiSetValueEntryV6 {
+    uint32_t flags;         // 0
+    uint32_t nameOffset;    // Optional caller-alias override offset (0 = default)
+    uint32_t nameLength;    // 0 for default mapping
+    uint32_t valueOffset;   // Offset to UTF-16LE host DLL name (e.g., "ucrtbase.dll")
+    uint32_t valueLength;   // Byte length of UTF-16LE host DLL name
+};
+static_assert(sizeof(MicaApiSetValueEntryV6) == 20, "API_SET_VALUE_ENTRY v6 must be 20 bytes");
+
+struct MicaApiSetHashEntryV6 {
+    uint32_t hash;          // Lowercase polynomial hash (factor=31) over hashedLength/2 chars
+    uint32_t index;         // Index into entries[]
+};
+static_assert(sizeof(MicaApiSetHashEntryV6) == 8, "API_SET_HASH_ENTRY v6 must be 8 bytes");
+
+// ============================================================================
+// 2. Milestone 64 Scaling & Compatibility Telemetry (SSN 0xF4)
+// ============================================================================
+
+struct MicaScalingCompatTelemetry {
+    uint32_t maxProcs;              // 32
+    uint32_t maxPebLdrModules;      // 32
+    uint32_t maxLowExeBytes;        // 1.5 MiB
+    uint32_t maxLargeExeBytes;      // 16 MiB
+    uint32_t maxDllArenaBytes;      // 8 MiB
+    uint32_t apiSetVersion;         // 6
+    uint32_t apiSetContractCount;   // 35
+    uint32_t apiSetResolvesTotal;   // Cumulative API-Set contract resolutions
+    uint32_t largeExeLoadsTotal;    // Cumulative EXEs > 256 KiB loaded cleanly
+    uint32_t activeProcesses;       // Live CR3 processes
+    uint32_t sysThreadsCreated;     // Total Ring-0 PsCreateSystemThread spawns
+    uint32_t sysThreadsCompleted;   // Total Ring-0 system threads completed cleanly
+    uint32_t sysThreadsActive;      // Currently active Ring-0 system threads
+    uint32_t lookasideAllocs;       // Total ExAllocateFromNPagedLookasideList calls
+    uint32_t lookasideFrees;        // Total ExFreeToNPagedLookasideList calls
+    uint32_t mdlsAllocated;         // Total IoAllocateMdl calls
+    uint32_t mdlsFreed;             // Total IoFreeMdl calls
+    uint32_t wdkExportCount;        // 150
+    uint32_t contextStructSize;     // 1232 (0x4D0 exact Win64 CONTEXT)
+    uint32_t reserved[5];
+};
+static_assert(sizeof(MicaScalingCompatTelemetry) == 96, "MicaScalingCompatTelemetry must be 96 bytes");
+
+#pragma pack(pop)
+
+// ============================================================================
+// 3. Canonical Windows 10/11 API-Set Contract Table (35 Contracts)
+// ============================================================================
+
+struct MicaApiSetStaticMapping {
+    const char* contractName; // lowercase, without ".dll"
+    const char* hostDll;      // lowercase, with ".dll"
+};
+
+inline constexpr MicaApiSetStaticMapping kMicaApiSetContracts[] = {
+    // Universal C Runtime (UCRT) API-Sets -> ucrtbase.dll
+    { "api-ms-win-crt-conio-l1-1-0",               "ucrtbase.dll" },
+    { "api-ms-win-crt-convert-l1-1-0",             "ucrtbase.dll" },
+    { "api-ms-win-crt-environment-l1-1-0",         "ucrtbase.dll" },
+    { "api-ms-win-crt-filesystem-l1-1-0",          "ucrtbase.dll" },
+    { "api-ms-win-crt-heap-l1-1-0",                "ucrtbase.dll" },
+    { "api-ms-win-crt-locale-l1-1-0",              "ucrtbase.dll" },
+    { "api-ms-win-crt-math-l1-1-0",                "ucrtbase.dll" },
+    { "api-ms-win-crt-multibyte-l1-1-0",           "ucrtbase.dll" },
+    { "api-ms-win-crt-private-l1-1-0",             "ucrtbase.dll" },
+    { "api-ms-win-crt-process-l1-1-0",             "ucrtbase.dll" },
+    { "api-ms-win-crt-runtime-l1-1-0",             "ucrtbase.dll" },
+    { "api-ms-win-crt-stdio-l1-1-0",               "ucrtbase.dll" },
+    { "api-ms-win-crt-string-l1-1-0",              "ucrtbase.dll" },
+    { "api-ms-win-crt-time-l1-1-0",                "ucrtbase.dll" },
+    { "api-ms-win-crt-utility-l1-1-0",             "ucrtbase.dll" },
+
+    // Core Win32 Kernel/Base API-Sets -> kernel32.dll / ntdll.dll
+    { "api-ms-win-core-console-l1-1-0",            "kernel32.dll" },
+    { "api-ms-win-core-debug-l1-1-0",              "kernel32.dll" },
+    { "api-ms-win-core-errorhandling-l1-1-0",      "kernel32.dll" },
+    { "api-ms-win-core-file-l1-2-0",               "kernel32.dll" },
+    { "api-ms-win-core-handle-l1-1-0",             "kernel32.dll" },
+    { "api-ms-win-core-heap-l1-2-0",               "kernel32.dll" },
+    { "api-ms-win-core-interlocked-l1-1-0",        "kernel32.dll" },
+    { "api-ms-win-core-libraryloader-l1-2-0",      "kernel32.dll" },
+    { "api-ms-win-core-localization-l1-2-0",       "kernel32.dll" },
+    { "api-ms-win-core-memory-l1-1-0",             "kernel32.dll" },
+    { "api-ms-win-core-processthreads-l1-1-0",     "kernel32.dll" },
+    { "api-ms-win-core-profile-l1-1-0",            "kernel32.dll" },
+    { "api-ms-win-core-rtlsupport-l1-1-0",         "ntdll.dll"    },
+    { "api-ms-win-core-string-l1-1-0",             "kernel32.dll" },
+    { "api-ms-win-core-synch-l1-2-0",              "kernel32.dll" },
+    { "api-ms-win-core-sysinfo-l1-1-0",            "kernel32.dll" },
+    { "api-ms-win-core-util-l1-1-0",               "kernel32.dll" },
+
+    // Security, Service, Eventing & Shell API-Sets -> advapi32.dll / shlwapi.dll
+    { "api-ms-win-eventing-provider-l1-1-0",       "advapi32.dll" },
+    { "api-ms-win-security-base-l1-1-0",           "advapi32.dll" },
+    { "api-ms-win-service-management-l1-1-0",      "advapi32.dll" },
+    { "api-ms-win-shcore-path-l1-1-0",             "shlwapi.dll"  },
+};
+
+inline constexpr uint32_t MICA_APISET_CONTRACT_COUNT =
+    static_cast<uint32_t>(sizeof(kMicaApiSetContracts) / sizeof(kMicaApiSetContracts[0]));
+
+// ============================================================================
+// 4. Freestanding Binary v6 Serializer & Resolver Helpers
+// ============================================================================
+
+inline char apiSetLowerAscii(char c) noexcept {
+    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+}
+
+inline size_t apiSetStrLen(const char* s) noexcept {
+    size_t n = 0;
+    while (s && s[n] != '\0') ++n;
+    return n;
+}
+
+inline bool apiSetStartsWithIgnoreCase(const char* s, const char* prefix) noexcept {
+    if (!s || !prefix) return false;
+    while (*prefix) {
+        if (*s == '\0' || apiSetLowerAscii(*s) != apiSetLowerAscii(*prefix)) return false;
+        ++s;
+        ++prefix;
+    }
+    return true;
+}
+
+inline bool isApiSetContractName(const char* dllName) noexcept {
+    return apiSetStartsWithIgnoreCase(dllName, "api-ms-win-") ||
+           apiSetStartsWithIgnoreCase(dllName, "ext-ms-win-");
+}
+
+// Compute canonical Windows v6 hashed character count (everything before the final '-').
+inline size_t apiSetHashedCharCount(const char* name, size_t len) noexcept {
+    size_t lastDash = len;
+    for (size_t i = len; i > 0; --i) {
+        if (name[i - 1] == '-') {
+            lastDash = i - 1;
+            break;
+        }
+    }
+    return lastDash;
+}
+
+inline uint32_t apiSetHashAscii(const char* name, size_t charCount, uint32_t factor = 31u) noexcept {
+    uint32_t h = 0u;
+    for (size_t i = 0; i < charCount; ++i) {
+        uint32_t c = static_cast<uint32_t>(static_cast<unsigned char>(apiSetLowerAscii(name[i])));
+        h = h * factor + c;
+    }
+    return h;
+}
+
+/**
+ * @brief Serialize a genuine Windows 10/11 API_SET_NAMESPACE v6 binary table
+ *        into a Ring-3 PEB buffer (e.g. PEB+0x4000, 16 KiB).
+ * @return Total bytes written (0 on failure).
+ */
+inline uint32_t buildApiSetNamespaceV6(uint8_t* dstBuf, size_t dstCap) noexcept {
+    if (!dstBuf || dstCap < 4096u) return 0u;
+    constexpr uint32_t count = MICA_APISET_CONTRACT_COUNT;
+    constexpr uint32_t hashFactor = 31u;
+
+    const uint32_t entryOff = sizeof(MicaApiSetNamespaceV6);
+    const uint32_t valOff   = entryOff + count * sizeof(MicaApiSetNamespaceEntryV6);
+    const uint32_t hashOff  = valOff   + count * sizeof(MicaApiSetValueEntryV6);
+    uint32_t strCursor      = (hashOff + count * sizeof(MicaApiSetHashEntryV6) + 3u) & ~3u;
+    if (strCursor >= dstCap) return 0u;
+
+    for (size_t i = 0; i < dstCap; ++i) dstBuf[i] = 0u;
+
+    auto* hdr     = reinterpret_cast<MicaApiSetNamespaceV6*>(dstBuf);
+    auto* entries = reinterpret_cast<MicaApiSetNamespaceEntryV6*>(dstBuf + entryOff);
+    auto* values  = reinterpret_cast<MicaApiSetValueEntryV6*>(dstBuf + valOff);
+    auto* hashes  = reinterpret_cast<MicaApiSetHashEntryV6*>(dstBuf + hashOff);
+
+    hdr->version     = MICA_APISET_SCHEMA_VERSION_6;
+    hdr->flags       = MICA_APISET_ENTRY_SEALED;
+    hdr->count       = count;
+    hdr->entryOffset = entryOff;
+    hdr->hashOffset  = hashOff;
+    hdr->hashFactor  = hashFactor;
+
+    for (uint32_t i = 0; i < count; ++i) {
+        const char* cname = kMicaApiSetContracts[i].contractName;
+        const char* hname = kMicaApiSetContracts[i].hostDll;
+        const size_t cLen = apiSetStrLen(cname);
+        const size_t hLen = apiSetStrLen(hname);
+        const size_t cBytes = cLen * 2u;
+        const size_t hBytes = hLen * 2u;
+
+        if (strCursor + cBytes + 4u + hBytes + 4u > dstCap) return 0u;
+
+        const uint32_t cOff = strCursor;
+        auto* cDst = reinterpret_cast<uint16_t*>(dstBuf + cOff);
+        for (size_t k = 0; k < cLen; ++k) {
+            cDst[k] = static_cast<uint16_t>(static_cast<unsigned char>(cname[k]));
+        }
+        strCursor = (cOff + static_cast<uint32_t>(cBytes) + 2u + 3u) & ~3u;
+
+        const uint32_t hOff = strCursor;
+        auto* hDst = reinterpret_cast<uint16_t*>(dstBuf + hOff);
+        for (size_t k = 0; k < hLen; ++k) {
+            hDst[k] = static_cast<uint16_t>(static_cast<unsigned char>(hname[k]));
+        }
+        strCursor = (hOff + static_cast<uint32_t>(hBytes) + 2u + 3u) & ~3u;
+
+        const size_t hashedChars = apiSetHashedCharCount(cname, cLen);
+        entries[i].flags        = MICA_APISET_ENTRY_SEALED;
+        entries[i].nameOffset   = cOff;
+        entries[i].nameLength   = static_cast<uint32_t>(cBytes);
+        entries[i].hashedLength = static_cast<uint32_t>(hashedChars * 2u);
+        entries[i].valueOffset  = valOff + i * sizeof(MicaApiSetValueEntryV6);
+        entries[i].valueCount   = 1u;
+
+        values[i].flags       = 0u;
+        values[i].nameOffset  = 0u;
+        values[i].nameLength  = 0u;
+        values[i].valueOffset = hOff;
+        values[i].valueLength = static_cast<uint32_t>(hBytes);
+
+        hashes[i].hash  = apiSetHashAscii(cname, hashedChars, hashFactor);
+        hashes[i].index = i;
+    }
+
+    // Sort hash table ascending by hash for binary-search compatibility with Windows ntdll!
+    for (uint32_t i = 1; i < count; ++i) {
+        MicaApiSetHashEntryV6 key = hashes[i];
+        uint32_t j = i;
+        while (j > 0 && hashes[j - 1].hash > key.hash) {
+            hashes[j] = hashes[j - 1];
+            --j;
+        }
+        hashes[j] = key;
+    }
+
+    hdr->size = strCursor;
+    return strCursor;
+}
+
+/**
+ * @brief Resolve an API-Set DLL name directly against a serialized binary v6
+ *        API_SET_NAMESPACE (e.g., mapped at PEB+0x68).
+ */
+inline bool resolveApiSetV6InNamespace(
+    const uint8_t* nsBase,
+    const char* dllNameAscii,
+    char* outHostDll,
+    size_t outCap
+) noexcept {
+    if (!nsBase || !dllNameAscii || !outHostDll || outCap < 8u) return false;
+    if (!isApiSetContractName(dllNameAscii)) return false;
+
+    const auto* hdr = reinterpret_cast<const MicaApiSetNamespaceV6*>(nsBase);
+    if (hdr->version != MICA_APISET_SCHEMA_VERSION_6 || hdr->count == 0u || hdr->size < sizeof(MicaApiSetNamespaceV6)) {
+        return false;
+    }
+
+    // Strip optional ".dll" suffix
+    size_t rawLen = apiSetStrLen(dllNameAscii);
+    if (rawLen >= 4u &&
+        dllNameAscii[rawLen - 4] == '.' &&
+        apiSetLowerAscii(dllNameAscii[rawLen - 3]) == 'd' &&
+        apiSetLowerAscii(dllNameAscii[rawLen - 2]) == 'l' &&
+        apiSetLowerAscii(dllNameAscii[rawLen - 1]) == 'l') {
+        rawLen -= 4u;
+    }
+
+    const size_t queryHashedChars = apiSetHashedCharCount(dllNameAscii, rawLen);
+    const uint32_t queryHash = apiSetHashAscii(dllNameAscii, queryHashedChars, hdr->hashFactor ? hdr->hashFactor : 31u);
+
+    const auto* entries = reinterpret_cast<const MicaApiSetNamespaceEntryV6*>(nsBase + hdr->entryOffset);
+    const auto* hashes  = reinterpret_cast<const MicaApiSetHashEntryV6*>(nsBase + hdr->hashOffset);
+
+    // Binary search in sorted hash table (matching Windows ntdll ApiSetpSearchForApiSet)
+    uint32_t lo = 0u, hi = hdr->count;
+    while (lo < hi) {
+        uint32_t mid = lo + ((hi - lo) >> 1);
+        if (hashes[mid].hash < queryHash) lo = mid + 1u;
+        else hi = mid;
+    }
+
+    for (uint32_t pos = lo; pos < hdr->count && hashes[pos].hash == queryHash; ++pos) {
+        uint32_t idx = hashes[pos].index;
+        if (idx >= hdr->count) continue;
+        const auto& ent = entries[idx];
+        if (ent.hashedLength != queryHashedChars * 2u || ent.valueCount == 0u) continue;
+        if (ent.nameOffset + ent.hashedLength > hdr->size) continue;
+
+        const auto* entName = reinterpret_cast<const uint16_t*>(nsBase + ent.nameOffset);
+        bool match = true;
+        for (size_t k = 0; k < queryHashedChars; ++k) {
+            char ec = apiSetLowerAscii(static_cast<char>(entName[k] & 0xFFu));
+            char qc = apiSetLowerAscii(dllNameAscii[k]);
+            if (ec != qc) { match = false; break; }
+        }
+        if (!match) continue;
+
+        if (ent.valueOffset + sizeof(MicaApiSetValueEntryV6) > hdr->size) return false;
+        const auto* val = reinterpret_cast<const MicaApiSetValueEntryV6*>(nsBase + ent.valueOffset);
+        if (val->valueOffset + val->valueLength > hdr->size) return false;
+
+        const size_t hostChars = val->valueLength / 2u;
+        if (hostChars + 1u > outCap) return false;
+        const auto* hostW = reinterpret_cast<const uint16_t*>(nsBase + val->valueOffset);
+        for (size_t k = 0; k < hostChars; ++k) {
+            outHostDll[k] = static_cast<char>(hostW[k] & 0xFFu);
+        }
+        outHostDll[hostChars] = '\0';
+        return true;
+    }
+    return false;
+}
+
+/**
+ * @brief Fast freestanding API-Set contract resolver (exact v6 contract table +
+ *        family prefix fallback for newer Windows 10/11 minor revisions).
+ */
+inline bool resolveApiSetHostAscii(
+    const char* dllNameAscii,
+    char* outHostDll,
+    size_t outCap
+) noexcept {
+    if (!dllNameAscii || !outHostDll || outCap < 16u) return false;
+    if (!isApiSetContractName(dllNameAscii)) return false;
+
+    size_t rawLen = apiSetStrLen(dllNameAscii);
+    if (rawLen >= 4u &&
+        dllNameAscii[rawLen - 4] == '.' &&
+        apiSetLowerAscii(dllNameAscii[rawLen - 3]) == 'd' &&
+        apiSetLowerAscii(dllNameAscii[rawLen - 2]) == 'l' &&
+        apiSetLowerAscii(dllNameAscii[rawLen - 1]) == 'l') {
+        rawLen -= 4u;
+    }
+
+    const size_t qPrefixLen = apiSetHashedCharCount(dllNameAscii, rawLen);
+    const char* resolvedHost = nullptr;
+
+    // 1. Check exact/prefix-matched canonical v6 contracts
+    for (uint32_t i = 0; i < MICA_APISET_CONTRACT_COUNT; ++i) {
+        const char* cname = kMicaApiSetContracts[i].contractName;
+        const size_t cLen = apiSetStrLen(cname);
+        const size_t cPrefixLen = apiSetHashedCharCount(cname, cLen);
+        if (cPrefixLen == qPrefixLen) {
+            bool eq = true;
+            for (size_t k = 0; k < qPrefixLen; ++k) {
+                if (apiSetLowerAscii(cname[k]) != apiSetLowerAscii(dllNameAscii[k])) {
+                    eq = false;
+                    break;
+                }
+            }
+            if (eq) {
+                resolvedHost = kMicaApiSetContracts[i].hostDll;
+                break;
+            }
+        }
+    }
+
+    // 2. Family-level fallback matching Windows 10/11 standard API-Set umbrellas
+    if (!resolvedHost) {
+        if (apiSetStartsWithIgnoreCase(dllNameAscii, "api-ms-win-crt-")) {
+            resolvedHost = "ucrtbase.dll";
+        } else if (apiSetStartsWithIgnoreCase(dllNameAscii, "api-ms-win-core-rtlsupport-")) {
+            resolvedHost = "ntdll.dll";
+        } else if (apiSetStartsWithIgnoreCase(dllNameAscii, "api-ms-win-core-")) {
+            resolvedHost = "kernel32.dll";
+        } else if (apiSetStartsWithIgnoreCase(dllNameAscii, "api-ms-win-security-") ||
+                   apiSetStartsWithIgnoreCase(dllNameAscii, "api-ms-win-service-") ||
+                   apiSetStartsWithIgnoreCase(dllNameAscii, "api-ms-win-eventing-")) {
+            resolvedHost = "advapi32.dll";
+        } else if (apiSetStartsWithIgnoreCase(dllNameAscii, "api-ms-win-shcore-")) {
+            resolvedHost = "shlwapi.dll";
+        } else if (apiSetStartsWithIgnoreCase(dllNameAscii, "api-ms-win-gdi-")) {
+            resolvedHost = "gdi32.dll";
+        } else if (apiSetStartsWithIgnoreCase(dllNameAscii, "api-ms-win-ntuser-")) {
+            resolvedHost = "user32.dll";
+        } else if (apiSetStartsWithIgnoreCase(dllNameAscii, "api-ms-win-mm-")) {
+            resolvedHost = "winmm.dll";
+        } else {
+            return false;
+        }
+    }
+
+    size_t hLen = apiSetStrLen(resolvedHost);
+    if (hLen + 1u > outCap) return false;
+    for (size_t k = 0; k < hLen; ++k) outHostDll[k] = resolvedHost[k];
+    outHostDll[hLen] = '\0';
+    return true;
+}
+
+} // namespace micant::abi

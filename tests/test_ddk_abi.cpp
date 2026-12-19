@@ -24,6 +24,7 @@
 #include "micant/shared/abi/audio_usb.hpp"
 #include "micant/shared/abi/dbg_etw.hpp"
 #include "micant/shared/abi/cng_ci.hpp"
+#include "micant/shared/abi/apiset.hpp"
 #include "micant/shared/prismx_rt.hpp"
 #include "micant/km/drivers/storage/nvme_baremetal.hpp"
 #include "micant/km/drivers/storage/ahci_baremetal.hpp"
@@ -285,6 +286,15 @@ void Test_Hardened_Milestone21_BareMetal_Drivers_ABI() {
                     sizeof(MicaCertInfo) == 256u && sizeof(MicaCiValidateResult) == 96u &&
                     sizeof(MicaCngCiTelemetry) == 96u,
                     "Milestone 63 CNG/DPAPI/CertStore/Ci ABI mismatch");
+        TEST_ASSERT(MICA_IOCTL_DIAG_SCALE_WDK_AUDIT == 0x002200C8u &&
+                    sizeof(MicaWdkLookasideList) == 64u && sizeof(MicaWdkMdl) == 96u &&
+                    sizeof(MicaScaleWdkAuditReply) == 64u && sizeof(MicaApiSetNamespaceV6) == 28u &&
+                    sizeof(MicaScalingCompatTelemetry) == 96u,
+                    "Milestone 64 Scaling/API-Set v6/150-WDK ABI mismatch");
+        char resolvedHost[64]{};
+        TEST_ASSERT(resolveApiSetHostAscii("api-ms-win-crt-stdio-l1-1-0.dll", resolvedHost, sizeof(resolvedHost)) &&
+                    std::strcmp(resolvedHost, "ucrtbase.dll") == 0,
+                    "Milestone 64 API-Set v6 CRT resolution mismatch");
     }
 
     // 6. On-Disk NTFS 3.1 Freestanding Driver
