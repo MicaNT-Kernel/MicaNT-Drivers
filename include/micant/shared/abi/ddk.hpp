@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <cstddef>
+#include "micant/shared/abi/wow64.hpp"
 
 namespace micant::abi {
 
@@ -118,6 +119,7 @@ inline constexpr uint32_t MICA_IOCTL_DIAG_CNG_CI_AUDIT         = 0x002200BCu;
 inline constexpr uint32_t MICA_IOCTL_KSECDD_AUDIT              = 0x002200C0u;
 inline constexpr uint32_t MICA_IOCTL_CI_AUDIT                  = 0x002200C4u;
 inline constexpr uint32_t MICA_IOCTL_DIAG_SCALE_WDK_AUDIT      = 0x002200C8u;
+// MICA_IOCTL_DIAG_WOW64_WDK_AUDIT (0x002200CCu) & MicaWow64WdkAuditReply are defined in wow64.hpp (arch-neutral)
 
 // Milestone 55: Authentic Ring-0 Cache Manager (Cc) Pin Flags
 inline constexpr uint32_t MICA_CC_PIN_WAIT                     = 0x00000001u;
@@ -1302,9 +1304,36 @@ static_assert(sizeof(MicaDbgEtwWdkAuditReply) == 64, "MicaDbgEtwWdkAuditReply AB
 static_assert(sizeof(MicaKsecddAuditReply) == 64, "MicaKsecddAuditReply ABI mismatch");
 static_assert(sizeof(MicaCiAuditReply) == 64, "MicaCiAuditReply ABI mismatch");
 static_assert(sizeof(MicaCngCiWdkAuditReply) == 64, "MicaCngCiWdkAuditReply ABI mismatch");
+// Milestone 65: Authentic Ring-0 WDK IoWorkItem, KeTimer & IoIs32bitProcess (158-Export WDK)
+using MicaIoWorkItemRoutineFn = void (*)(MicaDeviceObject* deviceObject, void* context) noexcept;
+
+struct MicaIoWorkItem {
+    uint32_t magic;             // 0x57524B49 ('WRKI')
+    uint32_t state;             // 0=Idle, 1=Queued, 2=Running, 3=Completed
+    uint64_t deviceObjectPtr;
+    uint64_t routinePtr;
+    uint64_t contextPtr;
+    uint32_t queueType;         // 0=CriticalWorkQueue, 1=DelayedWorkQueue
+    uint32_t executedApicId;
+    uint64_t reserved[3];
+};
+
+struct MicaKTimer {
+    uint32_t magic;             // 0x4B544D52 ('KTMR')
+    uint32_t signaled;          // 0=NotSignaled, 1=Signaled
+    uint32_t armed;             // 0=Disarmed, 1=Armed
+    uint32_t periodMs;
+    uint64_t dueTimeHpetTicks;  // Absolute HPET counter ticks when timer expires
+    uint64_t dpcRoutinePtr;     // Optional KDPC callback fired on expiry
+    uint64_t dpcContextPtr;
+    uint64_t reserved[3];
+};
+
 static_assert(sizeof(MicaWdkLookasideList) == 64, "MicaWdkLookasideList ABI mismatch");
 static_assert(sizeof(MicaWdkMdl) == 96, "MicaWdkMdl ABI mismatch");
 static_assert(sizeof(MicaScaleWdkAuditReply) == 64, "MicaScaleWdkAuditReply ABI mismatch");
+static_assert(sizeof(MicaIoWorkItem) == 64, "MicaIoWorkItem ABI mismatch");
+static_assert(sizeof(MicaKTimer) == 64, "MicaKTimer ABI mismatch");
 static_assert(sizeof(MicaSystemModuleSnapshot) == 56 + 16 * 136, "MicaSystemModuleSnapshot ABI mismatch");
 
 } // namespace micant::abi

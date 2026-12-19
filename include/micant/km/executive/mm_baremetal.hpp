@@ -1858,6 +1858,171 @@ public:
         return reclaimed;
     }
 
+    // ========================================================================
+    // Milestone 65: Private <4 GiB WoW64 PDPT0 Page-Table Primitives (uPml4[0])
+    // ========================================================================
+
+    static uint64_t createWow64LowPdpt0(uint64_t kusdPte, size_t& outTablePages) noexcept {
+        outTablePages = 0;
+        auto& pfn = BareMetalPfnAllocator::get();
+        uint64_t pdpt0Phys = pfn.allocatePage();
+        if (pdpt0Phys == 0) return 0;
+        outTablePages++;
+
+        // Seed canonical Read-Only KUSER_SHARED_DATA @ 0x7FFE0000 into private WoW64 PDPT0
+        if ((kusdPte & PTE_PRESENT) != 0) {
+            constexpr uint32_t kusdVa = 0x7FFE0000u;
+            uint64_t pdptIdx = (static_cast<uint64_t>(kusdVa) >> 30) & 0x1FFULL; // 1
+            uint64_t pdIdx   = (static_cast<uint64_t>(kusdVa) >> 21) & 0x1FFULL; // 511
+            uint64_t ptIdx   = (static_cast<uint64_t>(kusdVa) >> 12) & 0x1FFULL; // 480
+            uint64_t pdPhys  = pfn.allocatePage();
+            uint64_t ptPhys  = pfn.allocatePage();
+            if (pdPhys == 0 || ptPhys == 0) {
+                if (ptPhys) pfn.freePage(ptPhys);
+                if (pdPhys) pfn.freePage(pdPhys);
+                pfn.freePage(pdpt0Phys);
+                outTablePages = 0;
+                return 0;
+            }
+            outTablePages += 2;
+            auto* pdpt = reinterpret_cast<uint64_t*>(pdpt0Phys);
+            auto* pd   = reinterpret_cast<uint64_t*>(pdPhys);
+            auto* pt   = reinterpret_cast<uint64_t*>(ptPhys);
+            pt[ptIdx]    = kusdPte;
+            pd[pdIdx]    = (ptPhys & PTE_PHYS_MASK) | PTE_PRESENT | PTE_WRITABLE | PTE_USER;
+            pdpt[pdptIdx]= (pdPhys & PTE_PHYS_MASK) | PTE_PRESENT | PTE_WRITABLE | PTE_USER;
+        }
+        return pdpt0Phys;
+    }
+
+    static bool mapWow64LowPage(uint64_t pdpt0Phys, uint32_t va32, uint64_t leafPhys, uint64_t flags, size_t& outTablePages) noexcept {
+        if (pdpt0Phys == 0 || leafPhys == 0) return false;
+        // Never allow overwriting canonical KUSER_SHARED_DATA @ 0x7FFE0000
+        if (va32 >= 0x7FFE0000u && va32 < 0x7FFF0000u) return false;
+        auto& pfn = BareMetalPfnAllocator::get();
+
+        uint64_t va = static_cast<uint64_t>(va32) & ~PAGE_MASK_4KB;
+        uint64_t pdptIdx = (va >> 30) & 0x3ULL;
+        uint64_t pdIdx   = (va >> 21) & 0x1FFULL;
+        uint64_t ptIdx   = (va >> 12) & 0x1FFULL;
+
+        auto* pdpt = reinterpret_cast<uint64_t*>(pdpt0Phys & PTE_PHYS_MASK);
+        if (!(pdpt[pdptIdx] & PTE_PRESENT)) {
+            uint64_t pdPhys = pfn.allocatePage();
+            if (pdPhys == 0) return false;
+            pdpt[pdptIdx] = (pdPhys & PTE_PHYS_MASK) | PTE_PRESENT | PTE_WRITABLE | PTE_USER;
+            outTablePages++;
+        }
+        auto* pd = reinterpret_cast<uint64_t*>(pdpt[pdptIdx] & PTE_PHYS_MASK);
+        if (!(pd[pdIdx] & PTE_PRESENT)) {
+            uint64_t ptPhys = pfn.allocatePage();
+            if (ptPhys == 0) return false;
+            pd[pdIdx] = (ptPhys & PTE_PHYS_MASK) | PTE_PRESENT | PTE_WRITABLE | PTE_USER;
+            outTablePages++;
+        }
+        auto* pt = reinterpret_cast<uint64_t*>(pd[pdIdx] & PTE_PHYS_MASK);
+        pt[ptIdx] = (leafPhys & PTE_PHYS_MASK) | (flags | PTE_PRESENT | PTE_USER);
+        return true;
+    }
+
+    static uint64_t getWow64LowPte(uint64_t pdpt0Phys, uint32_t va32) noexcept {
+        if (pdpt0Phys == 0) return 0;
+        uint64_t va = static_cast<uint64_t>(va32) & ~PAGE_MASK_4KB;
+        const auto* pdpt = reinterpret_cast<const uint64_t*>(pdpt0Phys & PTE_PHYS_MASK);
+        uint64_t e1 = pdpt[(va >> 30) & 0x3ULL];
+        if (!(e1 & PTE_PRESENT) || (e1 & PTE_LARGE_PAGE)) return 0;
+        const auto* pd = reinterpret_cast<const uint64_t*>(e1 & PTE_PHYS_MASK);
+        uint64_t e2 = pd[(va >> 21) & 0x1FFULL];
+        if (!(e2 & PTE_PRESENT) || (e2 & PTE_LARGE_PAGE)) return 0;
+        const auto* pt = reinterpret_cast<const uint64_t*>(e2 & PTE_PHYS_MASK);
+        return pt[(va >> 12) & 0x1FFULL];
+    }
+
+    static bool protectWow64LowPage(uint64_t pdpt0Phys, uint32_t va32, uint32_t newWin32Prot, uint32_t& outOldProt) noexcept {
+        if (pdpt0Phys == 0 || (va32 >= 0x7FFE0000u && va32 < 0x7FFF0000u)) return false;
+        uint64_t va = static_cast<uint64_t>(va32) & ~PAGE_MASK_4KB;
+        auto* pdpt = reinterpret_cast<uint64_t*>(pdpt0Phys & PTE_PHYS_MASK);
+        uint64_t e1 = pdpt[(va >> 30) & 0x3ULL];
+        if (!(e1 & PTE_PRESENT) || (e1 & PTE_LARGE_PAGE)) return false;
+        auto* pd = reinterpret_cast<uint64_t*>(e1 & PTE_PHYS_MASK);
+        uint64_t e2 = pd[(va >> 21) & 0x1FFULL];
+        if (!(e2 & PTE_PRESENT) || (e2 & PTE_LARGE_PAGE)) return false;
+        auto* pt = reinterpret_cast<uint64_t*>(e2 & PTE_PHYS_MASK);
+        uint64_t cur = pt[(va >> 12) & 0x1FFULL];
+        if (!(cur & PTE_PRESENT)) return false;
+
+        bool wasW = (cur & PTE_WRITABLE) != 0;
+        bool wasX = (cur & PTE_NO_EXECUTE) == 0;
+        outOldProt = wasX ? (wasW ? PAGE_EXECUTE_READWRITE : PAGE_EXECUTE_READ)
+                          : (wasW ? PAGE_READWRITE : PAGE_READONLY);
+
+        uint64_t next = (cur & PTE_PHYS_MASK) | PTE_PRESENT | PTE_USER;
+        if (newWin32Prot == PAGE_READWRITE || newWin32Prot == PAGE_EXECUTE_READWRITE) next |= PTE_WRITABLE;
+        if (newWin32Prot == PAGE_READONLY || newWin32Prot == PAGE_READWRITE || newWin32Prot == PAGE_NOACCESS) next |= PTE_NO_EXECUTE;
+        if (newWin32Prot == PAGE_NOACCESS) next &= ~PTE_PRESENT;
+        pt[(va >> 12) & 0x1FFULL] = next;
+        return true;
+    }
+
+    static bool unmapAndFreeWow64LowPage(uint64_t pdpt0Phys, uint32_t va32, uint64_t kusdPhys) noexcept {
+        if (pdpt0Phys == 0 || (va32 >= 0x7FFE0000u && va32 < 0x7FFF0000u)) return false;
+        uint64_t va = static_cast<uint64_t>(va32) & ~PAGE_MASK_4KB;
+        auto* pdpt = reinterpret_cast<uint64_t*>(pdpt0Phys & PTE_PHYS_MASK);
+        uint64_t e1 = pdpt[(va >> 30) & 0x3ULL];
+        if (!(e1 & PTE_PRESENT) || (e1 & PTE_LARGE_PAGE)) return false;
+        auto* pd = reinterpret_cast<uint64_t*>(e1 & PTE_PHYS_MASK);
+        uint64_t e2 = pd[(va >> 21) & 0x1FFULL];
+        if (!(e2 & PTE_PRESENT) || (e2 & PTE_LARGE_PAGE)) return false;
+        auto* pt = reinterpret_cast<uint64_t*>(e2 & PTE_PHYS_MASK);
+        uint64_t idx = (va >> 12) & 0x1FFULL;
+        uint64_t cur = pt[idx];
+        if (cur == 0) return false;
+        pt[idx] = 0;
+        uint64_t leafPhys = cur & PTE_PHYS_MASK;
+        if (leafPhys >= PFN_POOL_PHYS_BASE && leafPhys != kusdPhys && !(cur & PTE_SHARED_SECTION)) {
+            BareMetalPfnAllocator::get().freePage(leafPhys);
+            return true;
+        }
+        return false;
+    }
+
+    static size_t destroyWow64LowPdpt0(uint64_t pdpt0Phys, uint64_t kusdPhys) noexcept {
+        if (pdpt0Phys == 0) return 0;
+        auto& pfn = BareMetalPfnAllocator::get();
+        size_t reclaimed = 0;
+        auto* pdpt = reinterpret_cast<uint64_t*>(pdpt0Phys & PTE_PHYS_MASK);
+        for (size_t i = 0; i < 4; ++i) {
+            if (!(pdpt[i] & PTE_PRESENT) || (pdpt[i] & PTE_LARGE_PAGE)) continue;
+            uint64_t pdPhys = pdpt[i] & PTE_PHYS_MASK;
+            auto* pd = reinterpret_cast<uint64_t*>(pdPhys);
+            for (size_t j = 0; j < 512; ++j) {
+                if (!(pd[j] & PTE_PRESENT) || (pd[j] & PTE_LARGE_PAGE)) continue;
+                uint64_t ptPhys = pd[j] & PTE_PHYS_MASK;
+                auto* pt = reinterpret_cast<uint64_t*>(ptPhys);
+                for (size_t k = 0; k < 512; ++k) {
+                    uint64_t entry = pt[k];
+                    if (entry != 0) {
+                        pt[k] = 0;
+                        uint64_t leafPhys = entry & PTE_PHYS_MASK;
+                        if (leafPhys >= PFN_POOL_PHYS_BASE && leafPhys != kusdPhys && !(entry & PTE_SHARED_SECTION)) {
+                            pfn.freePage(leafPhys);
+                            reclaimed++;
+                        }
+                    }
+                }
+                pd[j] = 0;
+                pfn.freePage(ptPhys);
+                reclaimed++;
+            }
+            pdpt[i] = 0;
+            pfn.freePage(pdPhys);
+            reclaimed++;
+        }
+        pfn.freePage(pdpt0Phys & PTE_PHYS_MASK);
+        reclaimed++;
+        return reclaimed;
+    }
+
     /**
      * @brief Allocate distinct physical PFN pages and map [vaBase, vaBase + sizeBytes)
      *        into the target process's private CR3 page table.

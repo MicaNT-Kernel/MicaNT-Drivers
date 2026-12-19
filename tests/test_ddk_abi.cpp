@@ -295,6 +295,12 @@ void Test_Hardened_Milestone21_BareMetal_Drivers_ABI() {
         TEST_ASSERT(resolveApiSetHostAscii("api-ms-win-crt-stdio-l1-1-0.dll", resolvedHost, sizeof(resolvedHost)) &&
                     std::strcmp(resolvedHost, "ucrtbase.dll") == 0,
                     "Milestone 64 API-Set v6 CRT resolution mismatch");
+        TEST_ASSERT(MICA_IOCTL_DIAG_WOW64_WDK_AUDIT == 0x002200CCu &&
+                    sizeof(MicaWow64CallFrame) == 72u && sizeof(MicaMemoryBasicInfo32) == 28u &&
+                    sizeof(MicaWow64MemReq) == 112u && sizeof(MicaWow64Telemetry) == 96u &&
+                    sizeof(MicaWow64WdkAuditReply) == 64u && sizeof(MicaIoWorkItem) == 64u &&
+                    sizeof(MicaKTimer) == 64u,
+                    "Milestone 65 Hardware WoW64 & 158-WDK ABI mismatch");
     }
 
     // 6. On-Disk NTFS 3.1 Freestanding Driver

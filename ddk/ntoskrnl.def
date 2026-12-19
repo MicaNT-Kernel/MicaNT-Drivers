@@ -150,3 +150,11 @@ EXPORTS
     ExFreeToNPagedLookasideList
     IoAllocateMdl
     IoFreeMdl
+    IoIs32bitProcess
+    IoAllocateWorkItem
+    IoFreeWorkItem
+    IoQueueWorkItem
+    KeInitializeTimer
+    KeSetTimer
+    KeCancelTimer
+    KeReadStateTimer

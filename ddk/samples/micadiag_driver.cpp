@@ -285,6 +285,16 @@ __declspec(dllimport) micant::abi::MicaWdkMdl* IoAllocateMdl(
     void* virtualAddress, uint32_t length, uint8_t secondaryBuffer, uint8_t chargeQuota, void* irp
 ) noexcept;
 __declspec(dllimport) void     IoFreeMdl(micant::abi::MicaWdkMdl* mdl) noexcept;
+__declspec(dllimport) uint8_t  IoIs32bitProcess(void* irp) noexcept;
+__declspec(dllimport) micant::abi::MicaIoWorkItem* IoAllocateWorkItem(micant::abi::MicaDeviceObject* deviceObject) noexcept;
+__declspec(dllimport) void     IoFreeWorkItem(micant::abi::MicaIoWorkItem* workItem) noexcept;
+__declspec(dllimport) void     IoQueueWorkItem(
+    micant::abi::MicaIoWorkItem* workItem, micant::abi::MicaIoWorkItemRoutineFn routine, uint32_t queueType, void* context
+) noexcept;
+__declspec(dllimport) void     KeInitializeTimer(micant::abi::MicaKTimer* timer) noexcept;
+__declspec(dllimport) uint8_t  KeSetTimer(micant::abi::MicaKTimer* timer, int64_t dueTime100ns, void* dpcRoutine, void* dpcContext) noexcept;
+__declspec(dllimport) uint8_t  KeCancelTimer(micant::abi::MicaKTimer* timer) noexcept;
+__declspec(dllimport) uint8_t  KeReadStateTimer(micant::abi::MicaKTimer* timer) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -2336,6 +2346,89 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
         return 0;
     }
 
+    // Milestone 65: 158-Export WDK Audit (IoIs32bitProcess, IoWorkItem on AP, KeTimer + DPC + Cancel)
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_WOW64_WDK_AUDIT &&
+        irp->currentStack.systemBuffer &&
+        irp->currentStack.outputLength >= sizeof(micant::abi::MicaWow64WdkAuditReply)) {
+        // 1. IoIs32bitProcess(irp): 0 from x64, 1 from WoW64!
+        uint8_t is32 = IoIs32bitProcess(irp);
+
+        // 2. IoAllocateWorkItem + IoQueueWorkItem (executes on physical AP core!) + IoFreeWorkItem
+        struct WiCtx {
+            micant::abi::MicaKEvent doneEv;
+            volatile uint32_t apicId;
+            volatile uint32_t magic;
+            volatile uint32_t done;
+        };
+        WiCtx wctx{};
+        KeInitializeEvent(&wctx.doneEv, 0u, 0u);
+        auto wiRoutine = [](micant::abi::MicaDeviceObject* /*d*/, void* ctx) noexcept {
+            auto* c = static_cast<WiCtx*>(ctx);
+            if (c) {
+                c->apicId = KeGetCurrentProcessorNumber();
+                c->magic  = 0x65C0DE55u;
+                __atomic_store_n(&c->done, 1u, __ATOMIC_RELEASE);
+                KeSetEvent(&c->doneEv, 0, 0u);
+            }
+        };
+        bool wiOk = false;
+        if (auto* wi = IoAllocateWorkItem(dev)) {
+            IoQueueWorkItem(wi, wiRoutine, 0u, &wctx);
+            int64_t wait500ms = -5000000LL;
+            int32_t ws = KeWaitForSingleObject(&wctx.doneEv, 0u, 0u, 0u, &wait500ms);
+            for (uint32_t sp = 0; sp < 5000000u; ++sp) {
+                if (__atomic_load_n(&wi->state, __ATOMIC_ACQUIRE) == 3u) break;
+                __asm__ __volatile__("pause" ::: "memory");
+            }
+            wiOk = (ws == 0 && wctx.done == 1u && wctx.magic == 0x65C0DE55u && wi->state == 3u);
+            IoFreeWorkItem(wi);
+        }
+
+        // 3. KeInitializeTimer + KeSetTimer (3 ms + DPC callback) + KeReadStateTimer + KeCancelTimer
+        volatile uint32_t dpcFired = 0u;
+        auto tmrDpc = [](void* ctx, void*, void*) noexcept {
+            if (ctx) __atomic_store_n(static_cast<volatile uint32_t*>(ctx), 1u, __ATOMIC_RELEASE);
+        };
+        micant::abi::MicaKTimer tmr1{}, tmr2{};
+        KeInitializeTimer(&tmr1);
+        KeInitializeTimer(&tmr2);
+        uint64_t freq = 0ULL;
+        uint64_t t0 = KeQueryPerformanceCounter(&freq);
+        (void)KeSetTimer(&tmr1, -30000LL /* 3 ms */, reinterpret_cast<void*>(static_cast<void(*)(void*,void*,void*) noexcept>(tmrDpc)), const_cast<uint32_t*>(&dpcFired));
+        bool preFire = (KeReadStateTimer(&tmr1) == 0u);
+        for (uint32_t sp = 0; sp < 50000000u; ++sp) {
+            if (KeReadStateTimer(&tmr1) != 0u) break;
+            __asm__ __volatile__("pause" ::: "memory");
+        }
+        uint64_t t1 = KeQueryPerformanceCounter(nullptr);
+        uint64_t elapsedUs = (freq > 0ULL) ? (((t1 - t0) * 1000000ULL) / freq) : 0ULL;
+        bool tmrFireOk = preFire && (KeReadStateTimer(&tmr1) == 1u) && (dpcFired == 1u);
+
+        (void)KeSetTimer(&tmr2, -5000000LL /* 500 ms */, nullptr, nullptr);
+        uint8_t wasArmed = KeCancelTimer(&tmr2);
+        bool tmrCancelOk = (wasArmed == 1u && KeReadStateTimer(&tmr2) == 0u && KeCancelTimer(&tmr2) == 0u);
+
+        auto* out = static_cast<micant::abi::MicaWow64WdkAuditReply*>(irp->currentStack.systemBuffer);
+        out->magic           = 0x57363544u; // 'W65D'
+        out->exportsTested   = 8u;
+        out->callerIs32Bit   = is32;
+        out->workItemOk      = wiOk ? 1u : 0u;
+        out->workItemApicId  = wctx.apicId;
+        out->workItemMagic   = wctx.magic;
+        out->timerFireOk     = tmrFireOk ? 1u : 0u;
+        out->timerCancelOk   = tmrCancelOk ? 1u : 0u;
+        out->timerDpcFired   = dpcFired;
+        out->wdkTotalExports = 158u;
+        out->timerElapsedUs  = elapsedUs;
+        out->reserved[0]     = 0ULL;
+        out->reserved[1]     = 0ULL;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaWow64WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
     irp->ioStatus.status = static_cast<int32_t>(0xC0000010u);
     irp->ioStatus.information = 0;
     IoCompleteRequest(irp, 0);
@@ -2366,6 +2459,6 @@ extern "C" int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* /
     drv->majorFunction[micant::abi::MICA_IRP_MJ_PNP]            = &DiagPnpDispatch;
     drv->majorFunction[micant::abi::MICA_IRP_MJ_POWER]          = &DiagPowerDispatch;
     drv->driverUnload = &DiagDriverUnload;
-    DbgPrint("[micadiag.sys] DriverEntry OK -> Registered \\Device\\MicaDiag (146 WDK+HAL+KeSMP+MmHMB+ObSync+ExLock+GroupPool+BootHalSec+IoPnpPoFlt+CmCb+Cc+Se+Ndis+Dxgk+Stor+AudioUsb+DbgEtw+CngCi+SysThreadLookasideMdl ntoskrnl.exe IAT exports bound)!");
+    DbgPrint("[micadiag.sys] DriverEntry OK -> Registered \\Device\\MicaDiag (154 WDK+HAL+KeSMP+MmHMB+ObSync+ExLock+GroupPool+BootHalSec+IoPnpPoFlt+CmCb+Cc+Se+Ndis+Dxgk+Stor+AudioUsb+DbgEtw+CngCi+SysThreadLookasideMdl+WoW64WorkItemTimer ntoskrnl.exe IAT exports bound)!");
     return 0;
 }
