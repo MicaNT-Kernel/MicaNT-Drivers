@@ -25,6 +25,7 @@
 #include "micant/shared/abi/dbg_etw.hpp"
 #include "micant/shared/abi/cng_ci.hpp"
 #include "micant/shared/abi/apiset.hpp"
+#include "micant/shared/abi/threadpool.hpp"
 #include "micant/shared/prismx_rt.hpp"
 #include "micant/km/drivers/storage/nvme_baremetal.hpp"
 #include "micant/km/drivers/storage/ahci_baremetal.hpp"
@@ -356,6 +357,17 @@ void Test_Freestanding_PrismX_Driver_Core() {
     TEST_ASSERT(st.pixelsShaded > 200u, "PrismX must shade >200 pixels on 64x64 viewport");
 }
 
+void Test_Milestone66_MtThreadpool_Wdk_ABI() {
+    using namespace micant::abi;
+    TEST_ASSERT(MICA_MT_TELEMETRY_MAGIC == 0x4D543636u, "MT66 magic mismatch");
+    TEST_ASSERT(MICA_MAX_SMP_THREAD_SLOTS == 32u, "SMP thread slots must be 32");
+    TEST_ASSERT(MICA_IOCTL_DIAG_MT_WDK_AUDIT == 0x002200D0u, "M66 IOCTL code mismatch");
+    TEST_ASSERT(sizeof(MicaMtThreadTelemetry) == 96u, "MicaMtThreadTelemetry must be 96 bytes");
+    TEST_ASSERT(sizeof(MicaMtWdkAuditReply) == 64u, "MicaMtWdkAuditReply must be 64 bytes");
+    TEST_ASSERT(sizeof(MicaDdkUnicodeString) == 16u, "MicaDdkUnicodeString must be 16 bytes");
+    TEST_ASSERT(sizeof(MicaKDpc) == 64u, "MicaKDpc must be 64 bytes");
+}
+
 } // namespace
 
 int main() {
@@ -366,6 +378,7 @@ int main() {
     RUN_TEST(Test_Canonical_DDK_ABI_And_IRP_Lifecycle);
     RUN_TEST(Test_Hardened_Milestone21_BareMetal_Drivers_ABI);
     RUN_TEST(Test_Freestanding_PrismX_Driver_Core);
+    RUN_TEST(Test_Milestone66_MtThreadpool_Wdk_ABI);
 
     std::cout << "\n------------------------------------------------------------------------\n";
     std::cout << "Summary: " << g_Passed << " Passed, " << g_Failed << " Failed\n";

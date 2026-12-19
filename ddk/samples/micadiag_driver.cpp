@@ -295,6 +295,14 @@ __declspec(dllimport) void     KeInitializeTimer(micant::abi::MicaKTimer* timer)
 __declspec(dllimport) uint8_t  KeSetTimer(micant::abi::MicaKTimer* timer, int64_t dueTime100ns, void* dpcRoutine, void* dpcContext) noexcept;
 __declspec(dllimport) uint8_t  KeCancelTimer(micant::abi::MicaKTimer* timer) noexcept;
 __declspec(dllimport) uint8_t  KeReadStateTimer(micant::abi::MicaKTimer* timer) noexcept;
+__declspec(dllimport) void     KeInitializeSpinLock(uint64_t* spinLock) noexcept;
+__declspec(dllimport) void     KeInitializeDpc(micant::abi::MicaKDpc* dpc, void* deferredRoutine, void* deferredContext) noexcept;
+__declspec(dllimport) void*    IoGetCurrentProcess() noexcept;
+__declspec(dllimport) void*    PsGetCurrentProcessId() noexcept;
+__declspec(dllimport) void*    PsGetCurrentThreadId() noexcept;
+__declspec(dllimport) void     RtlInitUnicodeString(micant::abi::MicaDdkUnicodeString* dest, const uint16_t* sourceString) noexcept;
+__declspec(dllimport) int32_t  RtlCompareUnicodeString(const micant::abi::MicaDdkUnicodeString* s1, const micant::abi::MicaDdkUnicodeString* s2, uint8_t caseInSensitive) noexcept;
+__declspec(dllimport) uint8_t  RtlEqualMemory(const void* src1, const void* src2, size_t length) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -2418,13 +2426,92 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
         out->timerFireOk     = tmrFireOk ? 1u : 0u;
         out->timerCancelOk   = tmrCancelOk ? 1u : 0u;
         out->timerDpcFired   = dpcFired;
-        out->wdkTotalExports = 158u;
+        out->wdkTotalExports = 166u;
         out->timerElapsedUs  = elapsedUs;
         out->reserved[0]     = 0ULL;
         out->reserved[1]     = 0ULL;
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaWow64WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    // Milestone 66: 166-Export WDK Audit (KeInitializeSpinLock/KeInitializeDpc/IoGetCurrentProcess/PsGetCurrentPid/Tid/RtlUnicode/RtlEqualMemory)
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_MT_WDK_AUDIT &&
+        irp->currentStack.systemBuffer &&
+        irp->currentStack.outputLength >= sizeof(micant::abi::MicaMtWdkAuditReply)) {
+        // 1. KeInitializeSpinLock + acquire/release
+        uint64_t kSpin = 0xDEADBEEFULL;
+        KeInitializeSpinLock(&kSpin);
+        bool spinOk = (kSpin == 0ULL);
+        uint8_t oldIrql = KeAcquireSpinLockRaiseToDpc(&kSpin);
+        spinOk = spinOk && (KeGetCurrentIrql() == 2u);
+        KeReleaseSpinLock(&kSpin, oldIrql);
+        spinOk = spinOk && (KeGetCurrentIrql() == 0u);
+
+        // 2. KeInitializeDpc -> fire via KeSetTargetProcessorDpc on AP Core 2
+        struct MtDpcCtx { volatile uint32_t ran{0}; volatile uint32_t apic{0xFFFFFFFFu}; };
+        MtDpcCtx dctx{};
+        auto mtDpcFn = [](void* ctx, void*, void*) noexcept {
+            if (auto* c = static_cast<MtDpcCtx*>(ctx)) {
+                c->apic = KeGetCurrentProcessorNumber();
+                __atomic_store_n(&c->ran, 1u, __ATOMIC_RELEASE);
+            }
+        };
+        micant::abi::MicaKDpc kdpc{};
+        KeInitializeDpc(&kdpc, reinterpret_cast<void*>(static_cast<void(*)(void*,void*,void*) noexcept>(mtDpcFn)), &dctx);
+        bool dpcOk = (kdpc.magic == 0x4B445043u && kdpc.deferredRoutine != 0ULL);
+        if (dpcOk && KeSetTargetProcessorDpc(
+                reinterpret_cast<void(*)(void*,void*,void*) noexcept>(kdpc.deferredRoutine),
+                reinterpret_cast<void*>(kdpc.deferredContext), nullptr, nullptr, 2u) != 0) {
+            for (uint32_t sp = 0; sp < 10000000u; ++sp) {
+                if (__atomic_load_n(&dctx.ran, __ATOMIC_ACQUIRE) != 0u) break;
+                __asm__ __volatile__("pause" ::: "memory");
+            }
+        }
+        dpcOk = dpcOk && (dctx.ran == 1u) && (dctx.apic == 2u);
+
+        // 3. IoGetCurrentProcess / PsGetCurrentProcessId / PsGetCurrentThreadId
+        void* curProc = IoGetCurrentProcess();
+        uint32_t curPid = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(PsGetCurrentProcessId()));
+        uint32_t curTid = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(PsGetCurrentThreadId()));
+
+        // 4. RtlInitUnicodeString + RtlCompareUnicodeString (case-sensitive & case-insensitive)
+        static constexpr uint16_t sA[] = { 'M','i','c','a','N','T', 0 };
+        static constexpr uint16_t sB[] = { 'm','i','c','a','n','t', 0 };
+        static constexpr uint16_t sC[] = { 'W','i','n','N','T', 0 };
+        micant::abi::MicaDdkUnicodeString uA{}, uB{}, uC{};
+        RtlInitUnicodeString(&uA, sA);
+        RtlInitUnicodeString(&uB, sB);
+        RtlInitUnicodeString(&uC, sC);
+        bool uniOk = (uA.length == 12u && uA.maximumLength == 14u) &&
+                     (RtlCompareUnicodeString(&uA, &uB, 0u) != 0) &&
+                     (RtlCompareUnicodeString(&uA, &uB, 1u) == 0) &&
+                     (RtlCompareUnicodeString(&uA, &uC, 1u) < 0);
+
+        // 5. RtlEqualMemory
+        static constexpr uint8_t m1[8] = { 0x4D, 0x69, 0x63, 0x61, 0x36, 0x36, 0xAA, 0x55 };
+        static constexpr uint8_t m2[8] = { 0x4D, 0x69, 0x63, 0x61, 0x36, 0x36, 0xAA, 0x55 };
+        static constexpr uint8_t m3[8] = { 0x4D, 0x69, 0x63, 0x61, 0x36, 0x36, 0xAA, 0x54 };
+        bool eqOk = (RtlEqualMemory(m1, m2, 8u) == 1u) && (RtlEqualMemory(m1, m3, 8u) == 0u);
+
+        auto* out = static_cast<micant::abi::MicaMtWdkAuditReply*>(irp->currentStack.systemBuffer);
+        out->magic              = micant::abi::MICA_MT_TELEMETRY_MAGIC;
+        out->exportsTested      = 8u;
+        out->spinLockOk         = spinOk ? 1u : 0u;
+        out->dpcInitAndFireOk   = dpcOk ? 1u : 0u;
+        out->dpcFiredApicId     = dctx.apic;
+        out->callerPidObserved  = curPid;
+        out->callerTidObserved  = curTid;
+        out->currentProcNonNull = (curProc != nullptr) ? 1u : 0u;
+        out->rtlUnicodeOk       = uniOk ? 1u : 0u;
+        out->rtlEqualMemoryOk   = eqOk ? 1u : 0u;
+        out->wdkTotalExports    = 166u;
+        for (size_t i = 0; i < 5; ++i) out->reserved[i] = 0u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaMtWdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }
@@ -2459,6 +2546,6 @@ extern "C" int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* /
     drv->majorFunction[micant::abi::MICA_IRP_MJ_PNP]            = &DiagPnpDispatch;
     drv->majorFunction[micant::abi::MICA_IRP_MJ_POWER]          = &DiagPowerDispatch;
     drv->driverUnload = &DiagDriverUnload;
-    DbgPrint("[micadiag.sys] DriverEntry OK -> Registered \\Device\\MicaDiag (154 WDK+HAL+KeSMP+MmHMB+ObSync+ExLock+GroupPool+BootHalSec+IoPnpPoFlt+CmCb+Cc+Se+Ndis+Dxgk+Stor+AudioUsb+DbgEtw+CngCi+SysThreadLookasideMdl+WoW64WorkItemTimer ntoskrnl.exe IAT exports bound)!");
+    DbgPrint("[micadiag.sys] DriverEntry OK -> Registered \\Device\\MicaDiag (162 WDK+HAL+KeSMP+MmHMB+ObSync+ExLock+GroupPool+BootHalSec+IoPnpPoFlt+CmCb+Cc+Se+Ndis+Dxgk+Stor+AudioUsb+DbgEtw+CngCi+SysThreadLookasideMdl+WoW64WorkItemTimer+MtDpcRtlUnicode ntoskrnl.exe IAT exports bound)!");
     return 0;
 }

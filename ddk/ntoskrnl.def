@@ -158,3 +158,11 @@ EXPORTS
     KeSetTimer
     KeCancelTimer
     KeReadStateTimer
+    KeInitializeSpinLock
+    KeInitializeDpc
+    IoGetCurrentProcess
+    PsGetCurrentProcessId
+    PsGetCurrentThreadId
+    RtlInitUnicodeString
+    RtlCompareUnicodeString
+    RtlEqualMemory

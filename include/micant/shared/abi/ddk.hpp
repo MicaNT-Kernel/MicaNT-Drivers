@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstddef>
 #include "micant/shared/abi/wow64.hpp"
+#include "micant/shared/abi/threadpool.hpp"
 
 namespace micant::abi {
 
@@ -1305,7 +1306,25 @@ static_assert(sizeof(MicaKsecddAuditReply) == 64, "MicaKsecddAuditReply ABI mism
 static_assert(sizeof(MicaCiAuditReply) == 64, "MicaCiAuditReply ABI mismatch");
 static_assert(sizeof(MicaCngCiWdkAuditReply) == 64, "MicaCngCiWdkAuditReply ABI mismatch");
 // Milestone 65: Authentic Ring-0 WDK IoWorkItem, KeTimer & IoIs32bitProcess (158-Export WDK)
+// Milestone 66: Authentic Ring-0 WDK UNICODE_STRING, KDPC, KSPIN_LOCK, & Ps/Io Current Process/Thread (166-Export WDK)
 using MicaIoWorkItemRoutineFn = void (*)(MicaDeviceObject* deviceObject, void* context) noexcept;
+
+struct MicaDdkUnicodeString {
+    uint16_t  length;
+    uint16_t  maximumLength;
+    uint32_t  reserved;
+    uint16_t* buffer;
+};
+
+struct MicaKDpc {
+    uint32_t magic;             // 0x4B445043 ('KDPC')
+    uint32_t targetCore;        // 0xFFFFFFFF = any AP
+    uint64_t deferredRoutine;   // void(*)(void* ctx, void* arg1, void* arg2)
+    uint64_t deferredContext;
+    uint64_t systemArgument1;
+    uint64_t systemArgument2;
+    uint64_t reserved[3];
+};
 
 struct MicaIoWorkItem {
     uint32_t magic;             // 0x57524B49 ('WRKI')
@@ -1334,6 +1353,8 @@ static_assert(sizeof(MicaWdkMdl) == 96, "MicaWdkMdl ABI mismatch");
 static_assert(sizeof(MicaScaleWdkAuditReply) == 64, "MicaScaleWdkAuditReply ABI mismatch");
 static_assert(sizeof(MicaIoWorkItem) == 64, "MicaIoWorkItem ABI mismatch");
 static_assert(sizeof(MicaKTimer) == 64, "MicaKTimer ABI mismatch");
+static_assert(sizeof(MicaDdkUnicodeString) == 16, "MicaDdkUnicodeString ABI mismatch");
+static_assert(sizeof(MicaKDpc) == 64, "MicaKDpc ABI mismatch");
 static_assert(sizeof(MicaSystemModuleSnapshot) == 56 + 16 * 136, "MicaSystemModuleSnapshot ABI mismatch");
 
 } // namespace micant::abi
