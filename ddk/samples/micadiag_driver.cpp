@@ -317,6 +317,12 @@ __declspec(dllimport) int32_t  WskCaptureProviderNPI(micant::abi::MicaWskRegistr
 __declspec(dllimport) void     WskReleaseProviderNPI(micant::abi::MicaWskRegistration* reg) noexcept;
 __declspec(dllimport) int32_t  NdisAllocateNetBufferAndNetBufferList(void* poolHandle, uint32_t contextSize, uint32_t dataCapacity, micant::abi::MicaWdkNetBufferList** outNbl) noexcept;
 __declspec(dllimport) void     NdisFreeNetBufferList(micant::abi::MicaWdkNetBufferList* nbl) noexcept;
+__declspec(dllimport) uint32_t KeQueryMaximumProcessorCountEx(uint16_t groupNumber) noexcept;
+__declspec(dllimport) uint64_t PsGetProcessId(void* process) noexcept;
+__declspec(dllimport) const char* PsGetProcessImageFileName(void* process) noexcept;
+__declspec(dllimport) int32_t  PsLookupProcessByProcessId(uint64_t processId, void** outProcess) noexcept;
+__declspec(dllimport) void     ObDereferenceObject(void* object) noexcept;
+__declspec(dllimport) int32_t  RtlGetVersion(void* lpVersionInformation) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -2595,7 +2601,7 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
         out->timeFieldsDay     = static_cast<uint16_t>(liveTf.day);
         out->timeFieldsWeekday = static_cast<uint16_t>(liveTf.weekday);
         out->timeFieldsOk      = tfOk ? 1u : 0u;
-        out->wdkTotalExports   = 180u;
+        out->wdkTotalExports   = 186u;
         for (size_t i = 0; i < 6; ++i) out->reserved[i] = 0u;
 
         irp->ioStatus.status      = 0;
@@ -2649,11 +2655,60 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
         out->nblAllocAndDataOk  = nblDataOk ? 1u : 0u;
         out->nblBytesVerified   = nblBytes;
         out->nblFreeOk          = (stNbl == 0 && nblDataOk) ? 1u : 0u;
-        out->wdkTotalExports    = 180u;
+        out->wdkTotalExports    = 186u;
         for (size_t i = 0; i < 6; ++i) out->reserved[i] = 0u;
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaNet68WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    // Milestone 69: 186-Export WDK Audit (KeQueryMaximumProcessorCountEx, PsGetProcessId,
+    // PsGetProcessImageFileName, PsLookupProcessByProcessId, ObDereferenceObject, RtlGetVersion)
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_SYSINFO69_WDK_AUDIT &&
+        irp->currentStack.systemBuffer &&
+        irp->currentStack.outputLength >= sizeof(micant::abi::MicaSysInfo69WdkAuditReply)) {
+        uint32_t maxProcs = KeQueryMaximumProcessorCountEx(0xFFFFu);
+        void* curProc     = IoGetCurrentProcess();
+        uint64_t pid      = PsGetProcessId(curProc);
+        const char* img   = PsGetProcessImageFileName(curProc);
+
+        void* lookedUp = nullptr;
+        int32_t stLk   = PsLookupProcessByProcessId(pid, &lookedUp);
+        bool lkOk      = (stLk == 0 && lookedUp != nullptr && lookedUp == curProc);
+        bool derefOk   = false;
+        if (lookedUp) {
+            ObDereferenceObject(lookedUp);
+            derefOk = true;
+        }
+
+        struct RtlVerW {
+            uint32_t cb, maj, min, build, plat;
+            uint16_t csd[128];
+        } rv{};
+        rv.cb = sizeof(rv);
+        int32_t stRv = RtlGetVersion(&rv);
+
+        auto* out = static_cast<micant::abi::MicaSysInfo69WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic           = micant::abi::MICA_SYSINFO69_MAGIC;
+        out->exportsTested   = 6u;
+        out->maxProcessors   = maxProcs;
+        out->callerPid       = static_cast<uint32_t>(pid);
+        out->lookupPidOk     = lkOk ? 1u : 0u;
+        out->derefOk         = derefOk ? 1u : 0u;
+        out->rtlVerBuild     = (stRv == 0 && rv.maj == 10u && rv.min == 0u && rv.plat == 2u) ? rv.build : 0u;
+        out->wdkTotalExports = 186u;
+        if (img && img[0]) {
+            out->imageNameOk = 1u;
+            size_t i = 0u;
+            while (img[i] && i + 1u < sizeof(out->imageName)) { out->imageName[i] = img[i]; ++i; }
+            out->imageName[i] = '\0';
+        }
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaSysInfo69WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }

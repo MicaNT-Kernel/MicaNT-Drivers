@@ -14,6 +14,7 @@
 #include "micant/shared/abi/hal_full.hpp"
 #include "micant/shared/abi/fs_notify.hpp"
 #include "micant/shared/abi/net_ext.hpp"
+#include "micant/shared/abi/sysinfo_ext.hpp"
 
 namespace micant::abi {
 

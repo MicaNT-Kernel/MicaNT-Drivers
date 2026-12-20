@@ -27,6 +27,7 @@
 #include "micant/shared/abi/hal_full.hpp"
 #include "micant/shared/abi/fs_notify.hpp"
 #include "micant/shared/abi/net_ext.hpp"
+#include "micant/shared/abi/sysinfo_ext.hpp"
 #include "micant/shared/prismx_rt.hpp"
 #include "micant/km/drivers/storage/nvme_baremetal.hpp"
 #include "micant/km/drivers/storage/ahci_baremetal.hpp"
@@ -132,6 +133,16 @@ static_assert(sizeof(micant::abi::MicaWskProviderNpi) == 40, "MicaWskProviderNpi
 static_assert(sizeof(micant::abi::MicaWdkNetBufferList) == 64, "MicaWdkNetBufferList must be 64 bytes");
 static_assert(sizeof(micant::abi::MicaNet68Telemetry) == 96, "MicaNet68Telemetry must be 96 bytes");
 static_assert(sizeof(micant::abi::MicaNet68WdkAuditReply) == 64, "MicaNet68WdkAuditReply must be 64 bytes");
+static_assert(sizeof(micant::abi::MicaSystemBasicInfo) == 64, "MicaSystemBasicInfo must be 64 bytes");
+static_assert(sizeof(micant::abi::MicaSystemTimeOfDayInfo) == 48, "MicaSystemTimeOfDayInfo must be 48 bytes");
+static_assert(sizeof(micant::abi::MicaSystemHandleSnapshot) == 64, "MicaSystemHandleSnapshot must be 64 bytes");
+static_assert(sizeof(micant::abi::MicaProcessMemCounters) == 80, "MicaProcessMemCounters must be 80 bytes");
+static_assert(sizeof(micant::abi::MicaPerformanceInfo) == 104, "MicaPerformanceInfo must be 104 bytes");
+static_assert(sizeof(micant::abi::MicaProcSnapEntry) == 96, "MicaProcSnapEntry must be 96 bytes");
+static_assert(sizeof(micant::abi::MicaThreadSnapEntry) == 32, "MicaThreadSnapEntry must be 32 bytes");
+static_assert(sizeof(micant::abi::MicaProcModuleEntry) == 96, "MicaProcModuleEntry must be 96 bytes");
+static_assert(sizeof(micant::abi::MicaSysInfo69Telemetry) == 96, "MicaSysInfo69Telemetry must be 96 bytes");
+static_assert(sizeof(micant::abi::MicaSysInfo69WdkAuditReply) == 64, "MicaSysInfo69WdkAuditReply must be 64 bytes");
 
 static_assert(sizeof(micant::km::ntfs_baremetal::MbrPartitionEntry) == 16, "MBR entry must be 16 bytes");
 static_assert(sizeof(micant::km::ntfs_baremetal::MbrSector) == 512, "MBR sector must be 512 bytes");

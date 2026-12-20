@@ -29,6 +29,7 @@
 #include "micant/shared/abi/hal_full.hpp"
 #include "micant/shared/abi/fs_notify.hpp"
 #include "micant/shared/abi/net_ext.hpp"
+#include "micant/shared/abi/sysinfo_ext.hpp"
 #include "micant/shared/prismx_rt.hpp"
 #include "micant/km/drivers/storage/nvme_baremetal.hpp"
 #include "micant/km/drivers/storage/ahci_baremetal.hpp"
@@ -400,6 +401,31 @@ void Test_Milestone68_MultiCoreNet_And_180Wdk_ABI() {
     TEST_ASSERT(sizeof(MicaNet68WdkAuditReply) == 64u, "MicaNet68WdkAuditReply must be 64 bytes");
 }
 
+void Test_Milestone69_SysInfo_Toolhelp_Psapi_186Wdk_ABI() {
+    using namespace micant::abi;
+    TEST_ASSERT(MICA_SYSINFO69_MAGIC == 0x53493639u, "SI69 magic mismatch");
+    TEST_ASSERT(MICA_IOCTL_DIAG_SYSINFO69_WDK_AUDIT == 0x002200DCu, "M69 IOCTL code mismatch");
+    TEST_ASSERT(MICA_SYSINFO_BASIC == 0x00u, "SystemBasicInformation class mismatch");
+    TEST_ASSERT(MICA_SYSINFO_TIMEOFDAY == 0x03u, "SystemTimeOfDayInformation class mismatch");
+    TEST_ASSERT(MICA_SYSINFO_HANDLE_INFO == 0x10u, "SystemHandleInformation class mismatch");
+    TEST_ASSERT(MICA_SYSINFO_PERF_COUNTERS == 0x4Bu, "PerfCounters class mismatch");
+    TEST_ASSERT(MICA_SYSINFO_PROCESS_LIST == 0x4Cu, "ProcessList class mismatch");
+    TEST_ASSERT(MICA_SYSINFO_THREAD_LIST == 0x4Du, "ThreadList class mismatch");
+    TEST_ASSERT(MICA_PROCESS_INFO_VM_COUNTERS == 0x03u, "ProcessVmCounters class mismatch");
+    TEST_ASSERT(MICA_PROCESS_INFO_IMAGE_FILENAME == 0x1Bu, "ProcessImageFileName class mismatch");
+    TEST_ASSERT(MICA_PROCESS_INFO_MODULES == 0x4Du, "ProcessModules class mismatch");
+    TEST_ASSERT(sizeof(MicaSystemBasicInfo) == 64u, "MicaSystemBasicInfo must be 64 bytes");
+    TEST_ASSERT(sizeof(MicaSystemTimeOfDayInfo) == 48u, "MicaSystemTimeOfDayInfo must be 48 bytes");
+    TEST_ASSERT(sizeof(MicaSystemHandleSnapshot) == 64u, "MicaSystemHandleSnapshot must be 64 bytes");
+    TEST_ASSERT(sizeof(MicaProcessMemCounters) == 80u, "MicaProcessMemCounters must be 80 bytes");
+    TEST_ASSERT(sizeof(MicaPerformanceInfo) == 104u, "MicaPerformanceInfo must be 104 bytes");
+    TEST_ASSERT(sizeof(MicaProcSnapEntry) == 96u, "MicaProcSnapEntry must be 96 bytes");
+    TEST_ASSERT(sizeof(MicaThreadSnapEntry) == 32u, "MicaThreadSnapEntry must be 32 bytes");
+    TEST_ASSERT(sizeof(MicaProcModuleEntry) == 96u, "MicaProcModuleEntry must be 96 bytes");
+    TEST_ASSERT(sizeof(MicaSysInfo69Telemetry) == 96u, "MicaSysInfo69Telemetry must be 96 bytes");
+    TEST_ASSERT(sizeof(MicaSysInfo69WdkAuditReply) == 64u, "MicaSysInfo69WdkAuditReply must be 64 bytes");
+}
+
 } // namespace
 
 int main() {
@@ -413,6 +439,7 @@ int main() {
     RUN_TEST(Test_Milestone66_MtThreadpool_Wdk_ABI);
     RUN_TEST(Test_Milestone67_FsNotify_And_174Wdk_ABI);
     RUN_TEST(Test_Milestone68_MultiCoreNet_And_180Wdk_ABI);
+    RUN_TEST(Test_Milestone69_SysInfo_Toolhelp_Psapi_186Wdk_ABI);
 
     std::cout << "\n------------------------------------------------------------------------\n";
     std::cout << "Summary: " << g_Passed << " Passed, " << g_Failed << " Failed\n";

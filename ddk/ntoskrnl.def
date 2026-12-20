@@ -180,3 +180,9 @@ EXPORTS
     WskReleaseProviderNPI
     NdisAllocateNetBufferAndNetBufferList
     NdisFreeNetBufferList
+    KeQueryMaximumProcessorCountEx
+    PsGetProcessId
+    PsGetProcessImageFileName
+    PsLookupProcessByProcessId
+    ObDereferenceObject
+    RtlGetVersion
