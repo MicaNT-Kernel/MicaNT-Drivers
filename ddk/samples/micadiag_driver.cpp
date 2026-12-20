@@ -323,6 +323,22 @@ __declspec(dllimport) const char* PsGetProcessImageFileName(void* process) noexc
 __declspec(dllimport) int32_t  PsLookupProcessByProcessId(uint64_t processId, void** outProcess) noexcept;
 __declspec(dllimport) void     ObDereferenceObject(void* object) noexcept;
 __declspec(dllimport) int32_t  RtlGetVersion(void* lpVersionInformation) noexcept;
+__declspec(dllimport) uint8_t  KeRegisterBugCheckCallback(
+    micant::abi::MicaBugCheckCallbackRecord* callbackRecord,
+    micant::abi::MicaBugCheckCallbackFn callbackRoutine,
+    void* buffer, uint32_t length, const char* component
+) noexcept;
+__declspec(dllimport) uint8_t  KeDeregisterBugCheckCallback(
+    micant::abi::MicaBugCheckCallbackRecord* callbackRecord
+) noexcept;
+__declspec(dllimport) uint16_t RtlCaptureStackBackTrace(
+    uint32_t framesToSkip, uint32_t framesToCapture, void** backTrace, uint32_t* backTraceHash
+) noexcept;
+__declspec(dllimport) int32_t  ZwQuerySystemInformation(
+    uint32_t infoClass, void* buf, uint32_t len, uint32_t* retLen
+) noexcept;
+__declspec(dllimport) uint8_t  ExGetPreviousMode() noexcept;
+__declspec(dllimport) uint8_t  MmIsAddressValid(void* virtualAddress) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -2601,7 +2617,7 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
         out->timeFieldsDay     = static_cast<uint16_t>(liveTf.day);
         out->timeFieldsWeekday = static_cast<uint16_t>(liveTf.weekday);
         out->timeFieldsOk      = tfOk ? 1u : 0u;
-        out->wdkTotalExports   = 186u;
+        out->wdkTotalExports   = 192u;
         for (size_t i = 0; i < 6; ++i) out->reserved[i] = 0u;
 
         irp->ioStatus.status      = 0;
@@ -2655,7 +2671,7 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
         out->nblAllocAndDataOk  = nblDataOk ? 1u : 0u;
         out->nblBytesVerified   = nblBytes;
         out->nblFreeOk          = (stNbl == 0 && nblDataOk) ? 1u : 0u;
-        out->wdkTotalExports    = 186u;
+        out->wdkTotalExports    = 192u;
         for (size_t i = 0; i < 6; ++i) out->reserved[i] = 0u;
 
         irp->ioStatus.status      = 0;
@@ -2699,7 +2715,7 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
         out->lookupPidOk     = lkOk ? 1u : 0u;
         out->derefOk         = derefOk ? 1u : 0u;
         out->rtlVerBuild     = (stRv == 0 && rv.maj == 10u && rv.min == 0u && rv.plat == 2u) ? rv.build : 0u;
-        out->wdkTotalExports = 186u;
+        out->wdkTotalExports = 192u;
         if (img && img[0]) {
             out->imageNameOk = 1u;
             size_t i = 0u;
@@ -2709,6 +2725,53 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaSysInfo69WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    // Milestone 70: Landmark 192-Export WDK Audit (KeRegisterBugCheckCallback,
+    // KeDeregisterBugCheckCallback, RtlCaptureStackBackTrace, ZwQuerySystemInformation,
+    // ExGetPreviousMode, MmIsAddressValid)
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_DIAG70_WDK_AUDIT &&
+        irp->currentStack.systemBuffer &&
+        irp->currentStack.outputLength >= sizeof(micant::abi::MicaDiag70WdkAuditReply)) {
+        static uint8_t s_bcBuf[64]{};
+        auto bcCb = +[](void* b, uint32_t l) noexcept {
+            if (b && l >= 4u) *static_cast<uint32_t*>(b) = micant::abi::MICA_DIAG70_MAGIC;
+        };
+        micant::abi::MicaBugCheckCallbackRecord bcRec{};
+        uint8_t regOk   = KeRegisterBugCheckCallback(&bcRec, bcCb, s_bcBuf, sizeof(s_bcBuf), "MicaDiag70");
+        uint8_t deregOk = regOk ? KeDeregisterBugCheckCallback(&bcRec) : 0u;
+
+        void* frames[8]{};
+        uint32_t btHash = 0u;
+        uint16_t nFrames = RtlCaptureStackBackTrace(0u, 8u, frames, &btHash);
+
+        micant::abi::MicaSystemBasicInfo bi{};
+        uint32_t biRet = 0u;
+        int32_t stZw = ZwQuerySystemInformation(micant::abi::MICA_SYSINFO_BASIC, &bi, sizeof(bi), &biRet);
+
+        uint8_t prevMode = ExGetPreviousMode();
+        uint8_t validSelf = MmIsAddressValid(reinterpret_cast<void*>(&s_bcBuf[0]));
+        uint8_t validNull = MmIsAddressValid(nullptr);
+        uint8_t validBad  = MmIsAddressValid(reinterpret_cast<void*>(0x0000DEAD00000000ULL));
+
+        auto* out = static_cast<micant::abi::MicaDiag70WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic               = micant::abi::MICA_DIAG70_MAGIC;
+        out->exportsTested       = 6u;
+        out->bugCheckRegOk       = regOk;
+        out->bugCheckDeregOk     = (deregOk && bcRec.state == 0u) ? 1u : 0u;
+        out->stackFramesCaptured = nFrames;
+        out->stackBackTraceHash  = btHash;
+        out->zwSysBasicCpus      = (stZw == 0) ? static_cast<uint32_t>(bi.numberOfProcessors) : 0u;
+        out->prevModeOk          = (prevMode <= 1u) ? 1u : 0u;
+        out->validAddrOk         = (validSelf == 1u && validNull == 0u && validBad == 0u) ? 1u : 0u;
+        out->wdkTotalExports     = 192u;
+        out->firstCapturedRip    = (nFrames > 0u) ? reinterpret_cast<uint64_t>(frames[0]) : 0ULL;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaDiag70WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }

@@ -186,3 +186,9 @@ EXPORTS
     PsLookupProcessByProcessId
     ObDereferenceObject
     RtlGetVersion
+    KeRegisterBugCheckCallback
+    KeDeregisterBugCheckCallback
+    RtlCaptureStackBackTrace
+    ZwQuerySystemInformation
+    ExGetPreviousMode
+    MmIsAddressValid

@@ -426,6 +426,25 @@ void Test_Milestone69_SysInfo_Toolhelp_Psapi_186Wdk_ABI() {
     TEST_ASSERT(sizeof(MicaSysInfo69WdkAuditReply) == 64u, "MicaSysInfo69WdkAuditReply must be 64 bytes");
 }
 
+void Test_Milestone70_Scm_Diag_And_192Wdk_ABI() {
+    using namespace micant::abi;
+    TEST_ASSERT(MICA_DIAG70_MAGIC == 0x44473730u, "DG70 magic mismatch");
+    TEST_ASSERT(MICA_IOCTL_DIAG_DIAG70_WDK_AUDIT == 0x002200E0u, "M70 IOCTL code mismatch");
+    TEST_ASSERT(MICA_SCM_HANDLE_TAG == 0x56000000ULL, "SCM handle tag mismatch");
+    TEST_ASSERT(MICA_SVC_HANDLE_TAG == 0x58000000ULL, "SVC handle tag mismatch");
+    TEST_ASSERT(MICA_SCM_OP_OPEN_MANAGER == 1u, "SCM OPEN_MANAGER op mismatch");
+    TEST_ASSERT(MICA_SCM_OP_ENUM_SERVICES_EX == 11u, "SCM ENUM_SERVICES_EX op mismatch");
+    TEST_ASSERT(MICA_SCM_OP_SET_STATUS == 12u, "SCM SET_STATUS op mismatch");
+    TEST_ASSERT(MICA_SERVICE_RUNNING == 4u, "SERVICE_RUNNING mismatch");
+    TEST_ASSERT(MICA_SERVICE_PAUSED == 7u, "SERVICE_PAUSED mismatch");
+    TEST_ASSERT(sizeof(MicaServiceStatusProcess) == 36u, "MicaServiceStatusProcess must be 36 bytes");
+    TEST_ASSERT(sizeof(MicaScmServiceRecord) == 256u, "MicaScmServiceRecord must be 256 bytes");
+    TEST_ASSERT(sizeof(MicaScmOpReq) == 320u, "MicaScmOpReq must be 320 bytes");
+    TEST_ASSERT(sizeof(MicaBugCheckCallbackRecord) == 64u, "MicaBugCheckCallbackRecord must be 64 bytes");
+    TEST_ASSERT(sizeof(MicaDiag70Telemetry) == 96u, "MicaDiag70Telemetry must be 96 bytes");
+    TEST_ASSERT(sizeof(MicaDiag70WdkAuditReply) == 64u, "MicaDiag70WdkAuditReply must be 64 bytes");
+}
+
 } // namespace
 
 int main() {
@@ -440,6 +459,7 @@ int main() {
     RUN_TEST(Test_Milestone67_FsNotify_And_174Wdk_ABI);
     RUN_TEST(Test_Milestone68_MultiCoreNet_And_180Wdk_ABI);
     RUN_TEST(Test_Milestone69_SysInfo_Toolhelp_Psapi_186Wdk_ABI);
+    RUN_TEST(Test_Milestone70_Scm_Diag_And_192Wdk_ABI);
 
     std::cout << "\n------------------------------------------------------------------------\n";
     std::cout << "Summary: " << g_Passed << " Passed, " << g_Failed << " Failed\n";
