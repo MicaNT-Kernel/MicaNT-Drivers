@@ -26,6 +26,8 @@
 #include "micant/shared/abi/cng_ci.hpp"
 #include "micant/shared/abi/apiset.hpp"
 #include "micant/shared/abi/threadpool.hpp"
+#include "micant/shared/abi/hal_full.hpp"
+#include "micant/shared/abi/fs_notify.hpp"
 #include "micant/shared/prismx_rt.hpp"
 #include "micant/km/drivers/storage/nvme_baremetal.hpp"
 #include "micant/km/drivers/storage/ahci_baremetal.hpp"
@@ -368,6 +370,19 @@ void Test_Milestone66_MtThreadpool_Wdk_ABI() {
     TEST_ASSERT(sizeof(MicaKDpc) == 64u, "MicaKDpc must be 64 bytes");
 }
 
+void Test_Milestone67_FsNotify_And_174Wdk_ABI() {
+    using namespace micant::abi;
+    TEST_ASSERT(MICA_FS67_MAGIC == 0x46533637u, "FS67 magic mismatch");
+    TEST_ASSERT(MICA_IOCTL_DIAG_FS67_WDK_AUDIT == 0x002200D4u, "M67 IOCTL code mismatch");
+    TEST_ASSERT(MICA_IO_REPARSE_TAG_SYMLINK == 0xA000000Cu, "Symlink reparse tag mismatch");
+    TEST_ASSERT(MICA_FSCTL_GET_REPARSE_POINT == 0x000900A8u, "FSCTL_GET_REPARSE_POINT mismatch");
+    TEST_ASSERT(sizeof(MicaTimeFields) == 16u, "MicaTimeFields must be 16 bytes");
+    TEST_ASSERT(sizeof(MicaFsMetaReq) == 328u, "MicaFsMetaReq must be 328 bytes");
+    TEST_ASSERT(sizeof(MicaDirNotifyReq) == 192u, "MicaDirNotifyReq must be 192 bytes");
+    TEST_ASSERT(sizeof(MicaFs67Telemetry) == 96u, "MicaFs67Telemetry must be 96 bytes");
+    TEST_ASSERT(sizeof(MicaFs67WdkAuditReply) == 64u, "MicaFs67WdkAuditReply must be 64 bytes");
+}
+
 } // namespace
 
 int main() {
@@ -379,6 +394,7 @@ int main() {
     RUN_TEST(Test_Hardened_Milestone21_BareMetal_Drivers_ABI);
     RUN_TEST(Test_Freestanding_PrismX_Driver_Core);
     RUN_TEST(Test_Milestone66_MtThreadpool_Wdk_ABI);
+    RUN_TEST(Test_Milestone67_FsNotify_And_174Wdk_ABI);
 
     std::cout << "\n------------------------------------------------------------------------\n";
     std::cout << "Summary: " << g_Passed << " Passed, " << g_Failed << " Failed\n";

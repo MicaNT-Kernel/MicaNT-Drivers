@@ -24,6 +24,8 @@
 #include "micant/shared/abi/apiset.hpp"
 #include "micant/shared/abi/wow64.hpp"
 #include "micant/shared/abi/threadpool.hpp"
+#include "micant/shared/abi/hal_full.hpp"
+#include "micant/shared/abi/fs_notify.hpp"
 #include "micant/shared/prismx_rt.hpp"
 #include "micant/km/drivers/storage/nvme_baremetal.hpp"
 #include "micant/km/drivers/storage/ahci_baremetal.hpp"
@@ -117,6 +119,11 @@ static_assert(sizeof(micant::abi::MicaMtThreadTelemetry) == 96, "MicaMtThreadTel
 static_assert(sizeof(micant::abi::MicaMtWdkAuditReply) == 64, "MicaMtWdkAuditReply must be 64 bytes");
 static_assert(sizeof(micant::abi::MicaDdkUnicodeString) == 16, "MicaDdkUnicodeString must be 16 bytes");
 static_assert(sizeof(micant::abi::MicaKDpc) == 64, "MicaKDpc must be 64 bytes");
+static_assert(sizeof(micant::abi::MicaTimeFields) == 16, "MicaTimeFields must be 16 bytes");
+static_assert(sizeof(micant::abi::MicaFsMetaReq) == 328, "MicaFsMetaReq must be 328 bytes");
+static_assert(sizeof(micant::abi::MicaDirNotifyReq) == 192, "MicaDirNotifyReq must be 192 bytes");
+static_assert(sizeof(micant::abi::MicaFs67Telemetry) == 96, "MicaFs67Telemetry must be 96 bytes");
+static_assert(sizeof(micant::abi::MicaFs67WdkAuditReply) == 64, "MicaFs67WdkAuditReply must be 64 bytes");
 
 static_assert(sizeof(micant::km::ntfs_baremetal::MbrPartitionEntry) == 16, "MBR entry must be 16 bytes");
 static_assert(sizeof(micant::km::ntfs_baremetal::MbrSector) == 512, "MBR sector must be 512 bytes");

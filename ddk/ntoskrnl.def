@@ -166,3 +166,11 @@ EXPORTS
     RtlInitUnicodeString
     RtlCompareUnicodeString
     RtlEqualMemory
+    IoCreateSymbolicLink
+    IoDeleteSymbolicLink
+    ZwCreateFile
+    ZwReadFile
+    ZwWriteFile
+    ZwClose
+    KeQuerySystemTimePrecise
+    RtlTimeToTimeFields

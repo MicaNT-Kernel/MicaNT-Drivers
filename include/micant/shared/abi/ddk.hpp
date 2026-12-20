@@ -11,6 +11,8 @@
 #include <cstddef>
 #include "micant/shared/abi/wow64.hpp"
 #include "micant/shared/abi/threadpool.hpp"
+#include "micant/shared/abi/hal_full.hpp"
+#include "micant/shared/abi/fs_notify.hpp"
 
 namespace micant::abi {
 
@@ -1355,6 +1357,7 @@ static_assert(sizeof(MicaIoWorkItem) == 64, "MicaIoWorkItem ABI mismatch");
 static_assert(sizeof(MicaKTimer) == 64, "MicaKTimer ABI mismatch");
 static_assert(sizeof(MicaDdkUnicodeString) == 16, "MicaDdkUnicodeString ABI mismatch");
 static_assert(sizeof(MicaKDpc) == 64, "MicaKDpc ABI mismatch");
+static_assert(sizeof(MicaTimeFields) == 16, "MicaTimeFields ABI mismatch");
 static_assert(sizeof(MicaSystemModuleSnapshot) == 56 + 16 * 136, "MicaSystemModuleSnapshot ABI mismatch");
 
 } // namespace micant::abi

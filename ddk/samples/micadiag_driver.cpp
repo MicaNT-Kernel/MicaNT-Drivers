@@ -303,6 +303,14 @@ __declspec(dllimport) void*    PsGetCurrentThreadId() noexcept;
 __declspec(dllimport) void     RtlInitUnicodeString(micant::abi::MicaDdkUnicodeString* dest, const uint16_t* sourceString) noexcept;
 __declspec(dllimport) int32_t  RtlCompareUnicodeString(const micant::abi::MicaDdkUnicodeString* s1, const micant::abi::MicaDdkUnicodeString* s2, uint8_t caseInSensitive) noexcept;
 __declspec(dllimport) uint8_t  RtlEqualMemory(const void* src1, const void* src2, size_t length) noexcept;
+__declspec(dllimport) int32_t  IoCreateSymbolicLink(const micant::abi::MicaDdkUnicodeString* symLinkName, const micant::abi::MicaDdkUnicodeString* deviceName) noexcept;
+__declspec(dllimport) int32_t  IoDeleteSymbolicLink(const micant::abi::MicaDdkUnicodeString* symLinkName) noexcept;
+__declspec(dllimport) int32_t  ZwCreateFile(void** fileHandle, uint32_t desiredAccess, const char* pathAscii, uint32_t createDisposition, uint32_t fileAttributes) noexcept;
+__declspec(dllimport) int32_t  ZwReadFile(void* fileHandle, void* buffer, uint32_t length, uint32_t* outBytesRead) noexcept;
+__declspec(dllimport) int32_t  ZwWriteFile(void* fileHandle, const void* buffer, uint32_t length, uint32_t* outBytesWritten) noexcept;
+__declspec(dllimport) int32_t  ZwClose(void* handle) noexcept;
+__declspec(dllimport) void     KeQuerySystemTimePrecise(uint64_t* currentTime) noexcept;
+__declspec(dllimport) void     RtlTimeToTimeFields(const uint64_t* time100ns, micant::abi::MicaTimeFields* timeFields) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -2507,11 +2515,85 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
         out->currentProcNonNull = (curProc != nullptr) ? 1u : 0u;
         out->rtlUnicodeOk       = uniOk ? 1u : 0u;
         out->rtlEqualMemoryOk   = eqOk ? 1u : 0u;
-        out->wdkTotalExports    = 166u;
+        out->wdkTotalExports    = 174u;
         for (size_t i = 0; i < 5; ++i) out->reserved[i] = 0u;
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaMtWdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    // Milestone 67: 174-Export WDK Audit (IoCreate/DeleteSymbolicLink, ZwCreate/Read/Write/Close, KeQuerySystemTimePrecise, RtlTimeToTimeFields)
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_FS67_WDK_AUDIT &&
+        irp->currentStack.systemBuffer &&
+        irp->currentStack.outputLength >= sizeof(micant::abi::MicaFs67WdkAuditReply)) {
+        // 1. IoCreateSymbolicLink + collision check + IoDeleteSymbolicLink (zero leaked links!)
+        static constexpr uint16_t kSym[] = { '\\','D','o','s','D','e','v','i','c','e','s','\\','M','i','c','a','D','i','a','g','6','7', 0 };
+        static constexpr uint16_t kDev[] = { '\\','D','e','v','i','c','e','\\','M','i','c','a','D','i','a','g', 0 };
+        micant::abi::MicaDdkUnicodeString usSym{}, usDev{};
+        RtlInitUnicodeString(&usSym, kSym);
+        RtlInitUnicodeString(&usDev, kDev);
+        int32_t stCreate  = IoCreateSymbolicLink(&usSym, &usDev);
+        int32_t stDup     = IoCreateSymbolicLink(&usSym, &usDev); // Must fail with STATUS_OBJECT_NAME_COLLISION
+        int32_t stDelete  = IoDeleteSymbolicLink(&usSym);
+        bool dosLinkOk    = (stCreate == 0) && (stDup != 0) && (stDelete == 0);
+
+        // 2. Ring-0 ZwCreateFile / ZwWriteFile / ZwReadFile / ZwClose live round-trip on NTFS 3.1!
+        static constexpr char kZwPath[]    = "C:\\m67_zw_wdk.txt";
+        static constexpr char kZwPayload[] = "MicaNT-M67-Ring0-ZwFileIO-174WDK-OK!";
+        constexpr uint32_t kZwLen = 36u;
+        bool zwOk = false;
+        uint32_t zwVerified = 0u;
+        void* hZw = nullptr;
+        if (ZwCreateFile(&hZw, 0xC0000000u, kZwPath, 2u /*CREATE_ALWAYS*/, 0x80u) == 0 && hZw != nullptr) {
+            uint32_t nw = 0u;
+            bool wOk = (ZwWriteFile(hZw, kZwPayload, kZwLen, &nw) == 0 && nw == kZwLen);
+            int32_t c1 = ZwClose(hZw);
+            hZw = nullptr;
+            if (wOk && c1 == 0 && ZwCreateFile(&hZw, 0x80000000u, kZwPath, 3u /*OPEN_EXISTING*/, 0x80u) == 0 && hZw != nullptr) {
+                char rdBuf[64]{};
+                uint32_t nr = 0u;
+                bool rOk = (ZwReadFile(hZw, rdBuf, kZwLen, &nr) == 0 && nr == kZwLen);
+                int32_t c2 = ZwClose(hZw);
+                if (rOk && c2 == 0 && RtlEqualMemory(rdBuf, kZwPayload, kZwLen) == 1u) {
+                    zwOk = true;
+                    zwVerified = nr;
+                }
+            }
+        }
+
+        // 3. KeQuerySystemTimePrecise + RtlTimeToTimeFields (live system time + exact known epoch 2026-12-19!)
+        uint64_t liveFt = 0ULL;
+        KeQuerySystemTimePrecise(&liveFt);
+        micant::abi::MicaTimeFields liveTf{};
+        RtlTimeToTimeFields(&liveFt, &liveTf);
+        // Known reference: 2026-12-19 00:00:00.000 UTC = 134421120000000000ULL (Saturday = weekday 6)
+        uint64_t refFt = 134421120000000000ULL;
+        micant::abi::MicaTimeFields refTf{};
+        RtlTimeToTimeFields(&refFt, &refTf);
+        bool tfOk = (liveTf.year >= 2024 && liveTf.month >= 1 && liveTf.month <= 12 &&
+                     liveTf.day >= 1 && liveTf.day <= 31 &&
+                     refTf.year == 2026 && refTf.month == 12 && refTf.day == 19 &&
+                     refTf.hour == 0 && refTf.minute == 0 && refTf.second == 0 && refTf.weekday == 6);
+
+        auto* out = static_cast<micant::abi::MicaFs67WdkAuditReply*>(irp->currentStack.systemBuffer);
+        out->magic             = micant::abi::MICA_FS67_MAGIC;
+        out->exportsTested     = 8u;
+        out->dosSymLinkOk      = dosLinkOk ? 1u : 0u;
+        out->zwFileRoundtripOk = zwOk ? 1u : 0u;
+        out->zwBytesVerified   = zwVerified;
+        out->sysTimeNonZero    = (liveFt > 130000000000000000ULL) ? 1u : 0u;
+        out->timeFieldsYear    = static_cast<uint16_t>(liveTf.year);
+        out->timeFieldsMonth   = static_cast<uint16_t>(liveTf.month);
+        out->timeFieldsDay     = static_cast<uint16_t>(liveTf.day);
+        out->timeFieldsWeekday = static_cast<uint16_t>(liveTf.weekday);
+        out->timeFieldsOk      = tfOk ? 1u : 0u;
+        out->wdkTotalExports   = 174u;
+        for (size_t i = 0; i < 6; ++i) out->reserved[i] = 0u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaFs67WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }
@@ -2546,6 +2628,6 @@ extern "C" int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* /
     drv->majorFunction[micant::abi::MICA_IRP_MJ_PNP]            = &DiagPnpDispatch;
     drv->majorFunction[micant::abi::MICA_IRP_MJ_POWER]          = &DiagPowerDispatch;
     drv->driverUnload = &DiagDriverUnload;
-    DbgPrint("[micadiag.sys] DriverEntry OK -> Registered \\Device\\MicaDiag (162 WDK+HAL+KeSMP+MmHMB+ObSync+ExLock+GroupPool+BootHalSec+IoPnpPoFlt+CmCb+Cc+Se+Ndis+Dxgk+Stor+AudioUsb+DbgEtw+CngCi+SysThreadLookasideMdl+WoW64WorkItemTimer+MtDpcRtlUnicode ntoskrnl.exe IAT exports bound)!");
+    DbgPrint("[micadiag.sys] DriverEntry OK -> Registered \\Device\\MicaDiag (170 WDK+HAL+KeSMP+MmHMB+ObSync+ExLock+GroupPool+BootHalSec+IoPnpPoFlt+CmCb+Cc+Se+Ndis+Dxgk+Stor+AudioUsb+DbgEtw+CngCi+SysThreadLookasideMdl+WoW64WorkItemTimer+MtDpcRtlUnicode+IoSymLinkZwFileTime ntoskrnl.exe IAT exports bound)!");
     return 0;
 }
