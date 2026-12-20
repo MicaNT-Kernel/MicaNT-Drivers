@@ -28,6 +28,7 @@
 #include "micant/shared/abi/threadpool.hpp"
 #include "micant/shared/abi/hal_full.hpp"
 #include "micant/shared/abi/fs_notify.hpp"
+#include "micant/shared/abi/net_ext.hpp"
 #include "micant/shared/prismx_rt.hpp"
 #include "micant/km/drivers/storage/nvme_baremetal.hpp"
 #include "micant/km/drivers/storage/ahci_baremetal.hpp"
@@ -383,6 +384,22 @@ void Test_Milestone67_FsNotify_And_174Wdk_ABI() {
     TEST_ASSERT(sizeof(MicaFs67WdkAuditReply) == 64u, "MicaFs67WdkAuditReply must be 64 bytes");
 }
 
+void Test_Milestone68_MultiCoreNet_And_180Wdk_ABI() {
+    using namespace micant::abi;
+    TEST_ASSERT(MICA_NET68_MAGIC == 0x4E453638u, "NE68 magic mismatch");
+    TEST_ASSERT(MICA_IOCTL_DIAG_NET68_WDK_AUDIT == 0x002200D8u, "M68 IOCTL code mismatch");
+    TEST_ASSERT(MICA_AF_INET6 == 23u, "AF_INET6 must be 23");
+    TEST_ASSERT(MICA_AFD_OP_EVENT_SELECT == 17u, "AFD EVENT_SELECT op mismatch");
+    TEST_ASSERT(MICA_AFD_OP_ENUM_EVENTS == 18u, "AFD ENUM_EVENTS op mismatch");
+    TEST_ASSERT(sizeof(MicaSockAddrIn6) == 28u, "MicaSockAddrIn6 must be 28 bytes");
+    TEST_ASSERT(sizeof(MicaWskClientNpi) == 24u, "MicaWskClientNpi must be 24 bytes");
+    TEST_ASSERT(sizeof(MicaWskRegistration) == 48u, "MicaWskRegistration must be 48 bytes");
+    TEST_ASSERT(sizeof(MicaWskProviderNpi) == 40u, "MicaWskProviderNpi must be 40 bytes");
+    TEST_ASSERT(sizeof(MicaWdkNetBufferList) == 64u, "MicaWdkNetBufferList must be 64 bytes");
+    TEST_ASSERT(sizeof(MicaNet68Telemetry) == 96u, "MicaNet68Telemetry must be 96 bytes");
+    TEST_ASSERT(sizeof(MicaNet68WdkAuditReply) == 64u, "MicaNet68WdkAuditReply must be 64 bytes");
+}
+
 } // namespace
 
 int main() {
@@ -395,6 +412,7 @@ int main() {
     RUN_TEST(Test_Freestanding_PrismX_Driver_Core);
     RUN_TEST(Test_Milestone66_MtThreadpool_Wdk_ABI);
     RUN_TEST(Test_Milestone67_FsNotify_And_174Wdk_ABI);
+    RUN_TEST(Test_Milestone68_MultiCoreNet_And_180Wdk_ABI);
 
     std::cout << "\n------------------------------------------------------------------------\n";
     std::cout << "Summary: " << g_Passed << " Passed, " << g_Failed << " Failed\n";

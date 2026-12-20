@@ -29,6 +29,7 @@ REQUIRED_CANONICAL_FILES = [
     "include/micant/shared/abi/threadpool.hpp",
     "include/micant/shared/abi/hal_full.hpp",
     "include/micant/shared/abi/fs_notify.hpp",
+    "include/micant/shared/abi/net_ext.hpp",
     "include/micant/shared/prismx_rt.hpp",
     "include/micant/shared/ntdef.hpp",
     "include/micant/shared/ntstatus.hpp",

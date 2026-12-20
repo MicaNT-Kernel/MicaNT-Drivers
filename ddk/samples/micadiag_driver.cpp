@@ -311,6 +311,12 @@ __declspec(dllimport) int32_t  ZwWriteFile(void* fileHandle, const void* buffer,
 __declspec(dllimport) int32_t  ZwClose(void* handle) noexcept;
 __declspec(dllimport) void     KeQuerySystemTimePrecise(uint64_t* currentTime) noexcept;
 __declspec(dllimport) void     RtlTimeToTimeFields(const uint64_t* time100ns, micant::abi::MicaTimeFields* timeFields) noexcept;
+__declspec(dllimport) int32_t  WskRegister(const micant::abi::MicaWskClientNpi* clientNpi, micant::abi::MicaWskRegistration* reg) noexcept;
+__declspec(dllimport) void     WskDeregister(micant::abi::MicaWskRegistration* reg) noexcept;
+__declspec(dllimport) int32_t  WskCaptureProviderNPI(micant::abi::MicaWskRegistration* reg, uint32_t waitTimeoutMs, micant::abi::MicaWskProviderNpi* outProviderNpi) noexcept;
+__declspec(dllimport) void     WskReleaseProviderNPI(micant::abi::MicaWskRegistration* reg) noexcept;
+__declspec(dllimport) int32_t  NdisAllocateNetBufferAndNetBufferList(void* poolHandle, uint32_t contextSize, uint32_t dataCapacity, micant::abi::MicaWdkNetBufferList** outNbl) noexcept;
+__declspec(dllimport) void     NdisFreeNetBufferList(micant::abi::MicaWdkNetBufferList* nbl) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -2515,7 +2521,7 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
         out->currentProcNonNull = (curProc != nullptr) ? 1u : 0u;
         out->rtlUnicodeOk       = uniOk ? 1u : 0u;
         out->rtlEqualMemoryOk   = eqOk ? 1u : 0u;
-        out->wdkTotalExports    = 174u;
+        out->wdkTotalExports    = 180u;
         for (size_t i = 0; i < 5; ++i) out->reserved[i] = 0u;
 
         irp->ioStatus.status      = 0;
@@ -2589,11 +2595,65 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
         out->timeFieldsDay     = static_cast<uint16_t>(liveTf.day);
         out->timeFieldsWeekday = static_cast<uint16_t>(liveTf.weekday);
         out->timeFieldsOk      = tfOk ? 1u : 0u;
-        out->wdkTotalExports   = 174u;
+        out->wdkTotalExports   = 180u;
         for (size_t i = 0; i < 6; ++i) out->reserved[i] = 0u;
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaFs67WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    // Milestone 68: Landmark 180-Export WDK Audit (WskRegister/Capture/Release/Deregister + NdisAllocNbl/FreeNbl)
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_NET68_WDK_AUDIT &&
+        irp->currentStack.systemBuffer &&
+        irp->currentStack.outputLength >= sizeof(micant::abi::MicaNet68WdkAuditReply)) {
+        // 1. WskRegister -> WskCaptureProviderNPI -> WskReleaseProviderNPI -> WskDeregister (0-leak)
+        micant::abi::MicaWskClientNpi cliNpi{};
+        cliNpi.clientContext = dev;
+        cliNpi.version       = 0x0100u;
+        micant::abi::MicaWskRegistration wskReg{};
+        micant::abi::MicaWskProviderNpi  wskProv{};
+        int32_t stReg = WskRegister(&cliNpi, &wskReg);
+        bool regOk    = (stReg == 0 && wskReg.magic == micant::abi::MICA_WSK_REG_MAGIC && wskReg.active == 1u);
+        int32_t stCap = regOk ? WskCaptureProviderNPI(&wskReg, 1000u, &wskProv) : -1;
+        bool capOk    = (stCap == 0 && wskProv.magic == micant::abi::MICA_WSK_PROVIDER_MAGIC &&
+                         wskProv.version == 0x0100u && (wskProv.dispatchFlags & 0x0Fu) == 0x0Fu);
+        if (capOk) WskReleaseProviderNPI(&wskReg);
+        if (regOk) WskDeregister(&wskReg);
+        bool deregOk  = (wskReg.active == 0u && wskReg.providerCaptured == 0u);
+
+        // 2. NdisAllocateNetBufferAndNetBufferList -> payload write/verify -> NdisFreeNetBufferList (0-leak)
+        micant::abi::MicaWdkNetBufferList* nbl = nullptr;
+        int32_t stNbl = NdisAllocateNetBufferAndNetBufferList(dev, 16u, 512u, &nbl);
+        bool nblDataOk = false;
+        uint32_t nblBytes = 0u;
+        if (stNbl == 0 && nbl != nullptr && nbl->magic == micant::abi::MICA_NDIS_NBL_MAGIC &&
+            nbl->dataPtr != nullptr && nbl->dataCapacity == 512u) {
+            static constexpr char kNblMsg[] = "MicaNT-M68-NDIS6-NBL-180WDK-OK!";
+            uint32_t len = 31u;
+            for (uint32_t i = 0; i < len; ++i) nbl->dataPtr[i] = static_cast<uint8_t>(kNblMsg[i]);
+            nbl->dataLength = len;
+            nblDataOk = (RtlEqualMemory(nbl->dataPtr, kNblMsg, len) != 0u);
+            nblBytes  = len;
+            NdisFreeNetBufferList(nbl);
+        }
+
+        auto* out = static_cast<micant::abi::MicaNet68WdkAuditReply*>(irp->currentStack.systemBuffer);
+        out->magic              = micant::abi::MICA_NET68_MAGIC;
+        out->exportsTested      = 6u;
+        out->wskRegisterOk      = regOk ? 1u : 0u;
+        out->wskCaptureOk       = capOk ? 1u : 0u;
+        out->wskProviderVersion = wskProv.version;
+        out->wskDeregisterOk    = deregOk ? 1u : 0u;
+        out->nblAllocAndDataOk  = nblDataOk ? 1u : 0u;
+        out->nblBytesVerified   = nblBytes;
+        out->nblFreeOk          = (stNbl == 0 && nblDataOk) ? 1u : 0u;
+        out->wdkTotalExports    = 180u;
+        for (size_t i = 0; i < 6; ++i) out->reserved[i] = 0u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaNet68WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }

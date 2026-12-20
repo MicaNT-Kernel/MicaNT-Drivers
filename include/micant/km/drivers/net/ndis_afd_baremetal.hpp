@@ -34,6 +34,7 @@
 #include <cstring>
 #include "micant/shared/abi/ddk.hpp"
 #include "micant/shared/abi/net_stack.hpp"
+#include "micant/shared/abi/net_ext.hpp"
 #include "micant/km/drivers/net/e1000_baremetal.hpp"
 
 namespace micant::km::net_stack {
@@ -127,6 +128,7 @@ private:
         bool     inUse{false};
         uint32_t generation{1u};
         uint32_t ownerPid{0u};
+        uint32_t addressFamily{MICA_AF_INET};
         uint32_t sockType{MICA_SOCK_STREAM};
         uint32_t protocol{MICA_IPPROTO_TCP};
         uint32_t state{SOCK_STATE_FREE};
@@ -137,6 +139,7 @@ private:
         uint16_t remotePortHost{0u};
 
         bool     isLoopback{false};
+        bool     ipv6Only{true};
         bool     nonBlocking{false};
         bool     reuseAddr{false};
         bool     tcpNoDelay{false};
@@ -148,6 +151,9 @@ private:
         int32_t  peerSlot{-1};
         int32_t  listenSlot{-1};
         uint64_t e1000Handle{0ULL};
+        uint64_t boundEventHandle{0ULL};
+        uint32_t eventMask{0u};
+        uint32_t pendingEvents{0u};
 
         uint32_t rcvTimeoutMs{5000u};
         uint32_t sndBufSize{16384u};
@@ -187,6 +193,40 @@ private:
     uint64_t m_totalNdisOids{0};
     uint64_t m_totalFirewallBlocked{0};
     uint64_t m_totalWdkNdisCalls{0};
+
+    // Milestone 68 telemetry & Ob Event signal sink
+    using EventSignalSinkFn = void (*)(uint32_t ownerPid, uint64_t eventHandle, bool resetOnly) noexcept;
+    struct PendingEvSig {
+        uint32_t pid{0u};
+        uint64_t hEv{0ULL};
+        bool     resetOnly{false};
+    };
+    EventSignalSinkFn m_eventSink{nullptr};
+    uint32_t m_ipv6SocketsCreated{0u};
+    uint32_t m_ipv6LoopbackBytes{0u};
+    uint32_t m_apNetSyscalls{0u};
+    uint32_t m_wsaEventSelectBinds{0u};
+    uint32_t m_wsaEventsSignaled{0u};
+    uint32_t m_wskRegistrations{0u};
+    uint32_t m_wskClientsActive{0u};
+    uint32_t m_nblAllocations{0u};
+    uint32_t m_nblActive{0u};
+
+    void latchEventLocked(AfdSocketSlot& s, uint32_t fdBit, PendingEvSig* outSigs, size_t& sigCount, size_t sigCap) noexcept {
+        s.pendingEvents |= fdBit;
+        if (s.boundEventHandle != 0ULL && (s.eventMask & fdBit) != 0u && sigCount < sigCap) {
+            outSigs[sigCount++] = PendingEvSig{s.ownerPid, s.boundEventHandle, false};
+            ++m_wsaEventsSignaled;
+        }
+    }
+
+    void flushSignalsUnlocked(const PendingEvSig* sigs, size_t sigCount) noexcept {
+        EventSignalSinkFn fn = m_eventSink;
+        if (!fn) return;
+        for (size_t i = 0; i < sigCount; ++i) {
+            if (sigs[i].hEv != 0ULL) fn(sigs[i].pid, sigs[i].hEv, sigs[i].resetOnly);
+        }
+    }
 
     static inline uint64_t readTsc() noexcept {
 #if defined(__x86_64__)
@@ -297,7 +337,7 @@ private:
         return -1;
     }
 
-    uint64_t releaseSocketSlotLocked(uint32_t slot) noexcept {
+    uint64_t releaseSocketSlotLocked(uint32_t slot, PendingEvSig* outSigs = nullptr, size_t* sigCount = nullptr, size_t sigCap = 0u) noexcept {
         if (slot >= MAX_AFD_SOCKETS || !m_sockets[slot].inUse) return 0ULL;
         auto& s = m_sockets[slot];
         uint64_t extH = s.e1000Handle;
@@ -306,6 +346,7 @@ private:
             if (p.inUse && p.peerSlot == static_cast<int32_t>(slot)) {
                 p.peerClosed = true;
                 p.peerSlot   = -1;
+                if (outSigs && sigCount) latchEventLocked(p, MICA_FD_CLOSE, outSigs, *sigCount, sigCap);
             }
         }
         // If this was a listener, detach any unaccepted pending children cleanly
@@ -314,7 +355,11 @@ private:
                 if (m_sockets[i].inUse && m_sockets[i].listenSlot == static_cast<int32_t>(slot) && !m_sockets[i].accepted) {
                     if (m_sockets[i].peerSlot >= 0 && static_cast<size_t>(m_sockets[i].peerSlot) < MAX_AFD_SOCKETS) {
                         auto& cp = m_sockets[m_sockets[i].peerSlot];
-                        if (cp.inUse) { cp.peerClosed = true; cp.peerSlot = -1; }
+                        if (cp.inUse) {
+                            cp.peerClosed = true;
+                            cp.peerSlot = -1;
+                            if (outSigs && sigCount) latchEventLocked(cp, MICA_FD_CLOSE, outSigs, *sigCount, sigCap);
+                        }
                     }
                     m_sockets[i].inUse = false;
                     m_sockets[i].state = SOCK_STATE_FREE;
@@ -322,11 +367,14 @@ private:
                 }
             }
         }
-        s.inUse       = false;
-        s.state       = SOCK_STATE_FREE;
-        s.e1000Handle = 0ULL;
-        s.peerSlot    = -1;
-        s.listenSlot  = -1;
+        s.inUse            = false;
+        s.state            = SOCK_STATE_FREE;
+        s.e1000Handle      = 0ULL;
+        s.boundEventHandle = 0ULL;
+        s.eventMask        = 0u;
+        s.pendingEvents    = 0u;
+        s.peerSlot         = -1;
+        s.listenSlot       = -1;
         ++m_totalSocketsClosed;
         return extH;
     }
@@ -403,6 +451,32 @@ public:
         return (h & 0xFF000000ULL) == MICA_AFD_HANDLE_TAG;
     }
 
+    void setEventSignalSink(EventSignalSinkFn fn) noexcept { m_eventSink = fn; }
+    void noteApNetSyscall() noexcept { __atomic_fetch_add(&m_apNetSyscalls, 1u, __ATOMIC_RELAXED); }
+    void noteWskRegister() noexcept { ScopedLock g(m_lock); ++m_wskRegistrations; ++m_wskClientsActive; }
+    void noteWskDeregister() noexcept { ScopedLock g(m_lock); if (m_wskClientsActive > 0u) --m_wskClientsActive; }
+    void noteNblAlloc() noexcept { ScopedLock g(m_lock); ++m_nblAllocations; ++m_nblActive; }
+    void noteNblFree() noexcept { ScopedLock g(m_lock); if (m_nblActive > 0u) --m_nblActive; }
+
+    void getNet68Telemetry(uint32_t wdkExportsTotal, MicaNet68Telemetry& out) noexcept {
+        ScopedLock g(m_lock);
+        out = MicaNet68Telemetry{};
+        out.magic              = MICA_NET68_MAGIC;
+        out.ipv6SocketsCreated = m_ipv6SocketsCreated;
+        for (size_t i = 0; i < MAX_AFD_SOCKETS; ++i) {
+            if (m_sockets[i].inUse && m_sockets[i].addressFamily == MICA_AF_INET6) ++out.ipv6SocketsActive;
+        }
+        out.ipv6LoopbackBytes   = m_ipv6LoopbackBytes;
+        out.apNetSyscalls       = __atomic_load_n(&m_apNetSyscalls, __ATOMIC_RELAXED);
+        out.wsaEventSelectBinds = m_wsaEventSelectBinds;
+        out.wsaEventsSignaled   = m_wsaEventsSignaled;
+        out.wskRegistrations    = m_wskRegistrations;
+        out.wskClientsActive    = m_wskClientsActive;
+        out.nblAllocations      = m_nblAllocations;
+        out.nblActive           = m_nblActive;
+        out.wdkExportCount      = wdkExportsTotal;
+    }
+
     // Automatic zero-leak cleanup invoked on NtTerminateProcess / crash isolation!
     void cleanupProcessSockets(uint32_t dyingPid) noexcept {
         uint64_t extToClose[MAX_AFD_SOCKETS]{};
@@ -440,6 +514,7 @@ public:
             case MICA_AFD_OP_SOCKET: {
                 uint32_t stype = req.arg1;
                 uint32_t proto = req.arg2;
+                uint32_t af    = (req.reserved == MICA_AF_INET6) ? MICA_AF_INET6 : MICA_AF_INET;
                 if (stype != MICA_SOCK_STREAM && stype != MICA_SOCK_DGRAM) {
                     req.outWsaError = MICA_WSAEINVAL;
                     return 0xC000000Du;
@@ -447,10 +522,13 @@ public:
                 if (proto == 0u) proto = (stype == MICA_SOCK_STREAM) ? MICA_IPPROTO_TCP : MICA_IPPROTO_UDP;
                 ScopedLock g(m_lock);
                 uint64_t h = 0ULL;
-                if (allocSocketLocked(callerPid, stype, proto, h) < 0) {
+                int sIdx = allocSocketLocked(callerPid, stype, proto, h);
+                if (sIdx < 0) {
                     req.outWsaError = MICA_WSAEMFILE;
                     return 0xC000009Au;
                 }
+                m_sockets[sIdx].addressFamily = af;
+                if (af == MICA_AF_INET6) ++m_ipv6SocketsCreated;
                 req.outSocketHandle = h;
                 return 0u;
             }
@@ -469,6 +547,7 @@ public:
                     for (size_t i = 0; i < MAX_AFD_SOCKETS; ++i) {
                         if (i == slot || !m_sockets[i].inUse) continue;
                         if (m_sockets[i].sockType == s->sockType &&
+                            m_sockets[i].addressFamily == s->addressFamily &&
                             m_sockets[i].localPortHost == port &&
                             (m_sockets[i].state == SOCK_STATE_BOUND || m_sockets[i].state == SOCK_STATE_LISTENING)) {
                             if (!s->reuseAddr || !m_sockets[i].reuseAddr) {
@@ -478,12 +557,13 @@ public:
                         }
                     }
                 }
-                s->localIpNet    = (req.ipv4Net != 0u) ? req.ipv4Net : loopbackIpNet();
+                s->localIpNet    = (s->addressFamily == MICA_AF_INET6 || req.ipv4Net == 0u) ? loopbackIpNet() : req.ipv4Net;
                 s->localPortHost = port;
-                s->isLoopback    = (req.ipv4Net == 0u || isLoopbackIp(req.ipv4Net));
+                s->isLoopback    = (s->addressFamily == MICA_AF_INET6 || req.ipv4Net == 0u || isLoopbackIp(req.ipv4Net));
                 s->state         = SOCK_STATE_BOUND;
                 req.outIpv4Net   = s->localIpNet;
                 req.outPortHost  = port;
+                req.reserved     = s->addressFamily;
                 return 0u;
             }
 
@@ -536,6 +616,7 @@ public:
                             req.outSocketHandle = makeAfdHandle(static_cast<uint32_t>(i), c.generation);
                             req.outIpv4Net    = c.remoteIpNet;
                             req.outPortHost   = c.remotePortHost;
+                            req.reserved      = c.addressFamily;
                             return 0u;
                         }
                     }
@@ -580,6 +661,8 @@ public:
 
                 uint32_t slot = 0u;
                 bool doExternal = false;
+                PendingEvSig sigs[2]{};
+                size_t sigCount = 0u;
                 {
                     ScopedLock g(m_lock);
                     auto* s = lookupSocketLocked(callerPid, req.socketHandle, slot);
@@ -594,13 +677,16 @@ public:
                     }
 
                     uint32_t localNicIp = micant::km::e1000_baremetal::BareMetalE1000Engine::get().getLocalIp();
-                    bool localTarget = isLoopbackIp(dstIp) || (localNicIp != 0u && dstIp == localNicIp);
+                    bool localTarget = (s->addressFamily == MICA_AF_INET6) || isLoopbackIp(dstIp) ||
+                                       (localNicIp != 0u && dstIp == localNicIp);
                     if (localTarget) {
                         int listenerIdx = -1;
                         for (size_t i = 0; i < MAX_AFD_SOCKETS; ++i) {
                             if (m_sockets[i].inUse && m_sockets[i].sockType == MICA_SOCK_STREAM &&
                                 m_sockets[i].state == SOCK_STATE_LISTENING &&
-                                m_sockets[i].localPortHost == dstPort) {
+                                m_sockets[i].localPortHost == dstPort &&
+                                (m_sockets[i].addressFamily == s->addressFamily ||
+                                 (m_sockets[i].addressFamily == MICA_AF_INET6 && !m_sockets[i].ipv6Only))) {
                                 listenerIdx = static_cast<int>(i);
                                 break;
                             }
@@ -628,6 +714,7 @@ public:
                         s->peerClosed     = false;
 
                         auto& srv = m_sockets[srvSlot];
+                        srv.addressFamily  = m_sockets[listenerIdx].addressFamily;
                         srv.localIpNet     = loopbackIpNet();
                         srv.localPortHost  = dstPort;
                         srv.remoteIpNet    = loopbackIpNet();
@@ -638,12 +725,20 @@ public:
                         srv.listenSlot     = listenerIdx;
                         srv.accepted       = false;
                         srv.peerClosed     = false;
+                        if (srv.addressFamily == MICA_AF_INET6) ++m_ipv6SocketsCreated;
+
+                        latchEventLocked(m_sockets[listenerIdx], MICA_FD_ACCEPT, sigs, sigCount, 2u);
+                        latchEventLocked(*s, MICA_FD_CONNECT | MICA_FD_WRITE, sigs, sigCount, 2u);
 
                         ++m_totalLoopbackTxPkts;
                         ++m_totalLoopbackRxPkts;
-                        return 0u;
+                    } else {
+                        doExternal = true;
                     }
-                    doExternal = true;
+                }
+                if (!doExternal) {
+                    flushSignalsUnlocked(sigs, sigCount);
+                    return 0u;
                 }
 
                 if (doExternal) {
@@ -676,6 +771,9 @@ public:
                 if (!kernelIoBuf && req.bufLen > 0u) { req.outWsaError = MICA_WSAEFAULT; return 0xC0000005u; }
                 uint32_t toSend = (req.bufLen <= kernelIoCap) ? req.bufLen : kernelIoCap;
                 uint64_t extH = 0ULL;
+                PendingEvSig sigs[2]{};
+                size_t sigCount = 0u;
+                bool sentLocal = false;
                 {
                     ScopedLock g(m_lock);
                     uint32_t slot = 0u;
@@ -705,12 +803,21 @@ public:
                         }
                         peer.rxCount += n;
                         m_totalLoopbackTcpBytes += n;
+                        if (s->addressFamily == MICA_AF_INET6 || peer.addressFamily == MICA_AF_INET6) {
+                            m_ipv6LoopbackBytes += n;
+                        }
                         ++m_totalLoopbackTxPkts;
                         ++m_totalLoopbackRxPkts;
+                        if (n > 0u) latchEventLocked(peer, MICA_FD_READ, sigs, sigCount, 2u);
                         req.outBytes = static_cast<int32_t>(n);
-                        return 0u;
+                        sentLocal = true;
+                    } else {
+                        extH = s->e1000Handle;
                     }
-                    extH = s->e1000Handle;
+                }
+                if (sentLocal) {
+                    flushSignalsUnlocked(sigs, sigCount);
+                    return 0u;
                 }
                 if (extH != 0ULL) {
                     int32_t sent = micant::km::e1000_baremetal::BareMetalE1000Engine::get().tcpSend(extH, kernelIoBuf, toSend);
@@ -770,6 +877,8 @@ public:
                 uint64_t extH = 0ULL;
                 uint32_t slot = 0u;
                 bool doExternal = false;
+                PendingEvSig sigs[2]{};
+                size_t sigCount = 0u;
                 {
                     ScopedLock g(m_lock);
                     auto* s = lookupSocketLocked(callerPid, req.socketHandle, slot);
@@ -783,12 +892,14 @@ public:
                         s->localPortHost = allocEphemeralPortLocked(MICA_SOCK_DGRAM);
                         s->localIpNet    = loopbackIpNet();
                     }
-                    if (isLoopbackIp(req.ipv4Net)) {
+                    if (s->addressFamily == MICA_AF_INET6 || isLoopbackIp(req.ipv4Net)) {
                         if (toSend > AFD_UDP_MAX_DGRAM) { req.outWsaError = MICA_WSAEMSGSIZE; return 0xC000000Du; }
-                        // Deliver to matching bound UDP receiver (if present)
+                        // Deliver to matching bound UDP receiver (matching address family & port)
                         for (size_t i = 0; i < MAX_AFD_SOCKETS; ++i) {
                             auto& dst = m_sockets[i];
-                            if (dst.inUse && dst.sockType == MICA_SOCK_DGRAM && dst.localPortHost == req.portHost) {
+                            if (dst.inUse && dst.sockType == MICA_SOCK_DGRAM &&
+                                dst.addressFamily == s->addressFamily &&
+                                dst.localPortHost == req.portHost) {
                                 if (dst.udpCount < AFD_UDP_QUEUE_DEPTH) {
                                     uint32_t qIdx = (dst.udpHead + dst.udpCount) % static_cast<uint32_t>(AFD_UDP_QUEUE_DEPTH);
                                     auto& pkt = s_afdUdpQueue[i][qIdx];
@@ -797,18 +908,24 @@ public:
                                     pkt.length      = static_cast<uint16_t>(toSend);
                                     if (toSend > 0u) std::memcpy(pkt.data, kernelIoBuf, toSend);
                                     ++dst.udpCount;
+                                    latchEventLocked(dst, MICA_FD_READ, sigs, sigCount, 2u);
                                 }
                                 break;
                             }
                         }
+                        if (s->addressFamily == MICA_AF_INET6) m_ipv6LoopbackBytes += toSend;
                         ++m_totalLoopbackUdpPkts;
                         ++m_totalLoopbackTxPkts;
                         ++m_totalLoopbackRxPkts;
                         req.outBytes = static_cast<int32_t>(toSend);
-                        return 0u;
+                    } else {
+                        extH = s->e1000Handle;
+                        doExternal = true;
                     }
-                    extH = s->e1000Handle;
-                    doExternal = true;
+                }
+                if (!doExternal) {
+                    flushSignalsUnlocked(sigs, sigCount);
+                    return 0u;
                 }
                 if (doExternal) {
                     auto& e1k = micant::km::e1000_baremetal::BareMetalE1000Engine::get();
@@ -846,6 +963,7 @@ public:
                         req.outIpv4Net  = pkt.srcIpNet;
                         req.outPortHost = pkt.srcPortHost;
                         req.outBytes    = static_cast<int32_t>(n);
+                        req.reserved    = s->addressFamily;
                         s->udpHead = (s->udpHead + 1u) % static_cast<uint32_t>(AFD_UDP_QUEUE_DEPTH);
                         --s->udpCount;
                         return 0u;
@@ -868,33 +986,42 @@ public:
             }
 
             case MICA_AFD_OP_SHUTDOWN: {
-                ScopedLock g(m_lock);
-                uint32_t slot = 0u;
-                auto* s = lookupSocketLocked(callerPid, req.socketHandle, slot);
-                if (!s) { req.outWsaError = MICA_WSAENOTSOCK; return 0xC0000008u; }
-                uint32_t how = req.arg1;
-                if (how == MICA_SD_RECEIVE || how == MICA_SD_BOTH) s->shutRd = true;
-                if (how == MICA_SD_SEND || how == MICA_SD_BOTH) {
-                    s->shutWr = true;
-                    if (s->peerSlot >= 0 && static_cast<size_t>(s->peerSlot) < MAX_AFD_SOCKETS) {
-                        auto& p = m_sockets[s->peerSlot];
-                        if (p.inUse && p.peerSlot == static_cast<int32_t>(slot)) {
-                            p.peerClosed = true;
-                        }
-                    }
-                }
-                return 0u;
-            }
-
-            case MICA_AFD_OP_CLOSE: {
-                uint64_t extH = 0ULL;
+                PendingEvSig sigs[2]{};
+                size_t sigCount = 0u;
                 {
                     ScopedLock g(m_lock);
                     uint32_t slot = 0u;
                     auto* s = lookupSocketLocked(callerPid, req.socketHandle, slot);
                     if (!s) { req.outWsaError = MICA_WSAENOTSOCK; return 0xC0000008u; }
-                    extH = releaseSocketSlotLocked(slot);
+                    uint32_t how = req.arg1;
+                    if (how == MICA_SD_RECEIVE || how == MICA_SD_BOTH) s->shutRd = true;
+                    if (how == MICA_SD_SEND || how == MICA_SD_BOTH) {
+                        s->shutWr = true;
+                        if (s->peerSlot >= 0 && static_cast<size_t>(s->peerSlot) < MAX_AFD_SOCKETS) {
+                            auto& p = m_sockets[s->peerSlot];
+                            if (p.inUse && p.peerSlot == static_cast<int32_t>(slot)) {
+                                p.peerClosed = true;
+                                latchEventLocked(p, MICA_FD_CLOSE, sigs, sigCount, 2u);
+                            }
+                        }
+                    }
                 }
+                flushSignalsUnlocked(sigs, sigCount);
+                return 0u;
+            }
+
+            case MICA_AFD_OP_CLOSE: {
+                uint64_t extH = 0ULL;
+                PendingEvSig sigs[4]{};
+                size_t sigCount = 0u;
+                {
+                    ScopedLock g(m_lock);
+                    uint32_t slot = 0u;
+                    auto* s = lookupSocketLocked(callerPid, req.socketHandle, slot);
+                    if (!s) { req.outWsaError = MICA_WSAENOTSOCK; return 0xC0000008u; }
+                    extH = releaseSocketSlotLocked(slot, sigs, &sigCount, 4u);
+                }
+                flushSignalsUnlocked(sigs, sigCount);
                 closeExternalHandleUnlocked(extH);
                 return 0u;
             }
@@ -933,6 +1060,8 @@ public:
                     if (req.arg2 == MICA_SO_RCVTIMEO)      { s->rcvTimeoutMs = req.optVal; return 0u; }
                 } else if (req.arg1 == MICA_IPPROTO_TCP) {
                     if (req.arg2 == MICA_TCP_NODELAY)      { s->tcpNoDelay = (req.optVal != 0u); return 0u; }
+                } else if (req.arg1 == MICA_IPPROTO_IPV6) {
+                    if (req.arg2 == MICA_IPV6_V6ONLY)      { s->ipv6Only = (req.optVal != 0u); return 0u; }
                 }
                 req.outWsaError = MICA_WSAEINVAL;
                 return 0xC000000Du;
@@ -953,6 +1082,8 @@ public:
                     if (req.arg2 == MICA_FIONBIO)          { req.outOptVal = s->nonBlocking ? 1u : 0u; return 0u; }
                 } else if (req.arg1 == MICA_IPPROTO_TCP) {
                     if (req.arg2 == MICA_TCP_NODELAY)      { req.outOptVal = s->tcpNoDelay ? 1u : 0u; return 0u; }
+                } else if (req.arg1 == MICA_IPPROTO_IPV6) {
+                    if (req.arg2 == MICA_IPV6_V6ONLY)      { req.outOptVal = s->ipv6Only ? 1u : 0u; return 0u; }
                 }
                 req.outWsaError = MICA_WSAEINVAL;
                 return 0xC000000Du;
@@ -965,6 +1096,7 @@ public:
                 if (!s) { req.outWsaError = MICA_WSAENOTSOCK; return 0xC0000008u; }
                 req.outIpv4Net  = s->localIpNet;
                 req.outPortHost = s->localPortHost;
+                req.reserved    = s->addressFamily;
                 return 0u;
             }
 
@@ -976,6 +1108,63 @@ public:
                 if (s->state != SOCK_STATE_CONNECTED) { req.outWsaError = MICA_WSAENOTCONN; return 0xC000000Du; }
                 req.outIpv4Net  = s->remoteIpNet;
                 req.outPortHost = s->remotePortHost;
+                req.reserved    = s->addressFamily;
+                return 0u;
+            }
+
+            case MICA_AFD_OP_EVENT_SELECT: {
+                PendingEvSig sigs[1]{};
+                size_t sigCount = 0u;
+                {
+                    ScopedLock g(m_lock);
+                    uint32_t slot = 0u;
+                    auto* s = lookupSocketLocked(callerPid, req.socketHandle, slot);
+                    if (!s) { req.outWsaError = MICA_WSAENOTSOCK; return 0xC0000008u; }
+                    s->boundEventHandle = (req.arg1 != 0u) ? req.bufVa : 0ULL;
+                    s->eventMask        = req.arg1;
+                    if (req.bufVa != 0ULL && req.arg1 != 0u) {
+                        s->nonBlocking = true;
+                        ++m_wsaEventSelectBinds;
+                        // Authentic level-triggered-on-arm check: signal immediately if conditions already hold!
+                        uint32_t readyBits = 0u;
+                        if (s->state == SOCK_STATE_LISTENING) {
+                            for (size_t i = 0; i < MAX_AFD_SOCKETS; ++i) {
+                                if (m_sockets[i].inUse && m_sockets[i].listenSlot == static_cast<int32_t>(slot) && !m_sockets[i].accepted) {
+                                    readyBits |= MICA_FD_ACCEPT;
+                                    break;
+                                }
+                            }
+                        } else if (s->state == SOCK_STATE_CONNECTED) {
+                            if (s->rxCount > 0u) readyBits |= MICA_FD_READ;
+                            if (!s->shutWr && !s->peerClosed) readyBits |= MICA_FD_WRITE;
+                            if (s->peerClosed) readyBits |= MICA_FD_CLOSE;
+                        } else if (s->sockType == MICA_SOCK_DGRAM && s->udpCount > 0u) {
+                            readyBits |= MICA_FD_READ;
+                        }
+                        if ((readyBits & s->eventMask) != 0u) {
+                            latchEventLocked(*s, readyBits, sigs, sigCount, 1u);
+                        }
+                    }
+                }
+                flushSignalsUnlocked(sigs, sigCount);
+                return 0u;
+            }
+
+            case MICA_AFD_OP_ENUM_EVENTS: {
+                PendingEvSig sigs[1]{};
+                size_t sigCount = 0u;
+                {
+                    ScopedLock g(m_lock);
+                    uint32_t slot = 0u;
+                    auto* s = lookupSocketLocked(callerPid, req.socketHandle, slot);
+                    if (!s) { req.outWsaError = MICA_WSAENOTSOCK; return 0xC0000008u; }
+                    req.outOptVal    = s->pendingEvents & (s->eventMask ? s->eventMask : 0xFFFFFFFFu);
+                    s->pendingEvents = 0u;
+                    if (req.bufVa != 0ULL) {
+                        sigs[sigCount++] = PendingEvSig{callerPid, req.bufVa, true};
+                    }
+                }
+                flushSignalsUnlocked(sigs, sigCount);
                 return 0u;
             }
 

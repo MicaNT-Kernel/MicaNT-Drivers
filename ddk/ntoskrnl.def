@@ -174,3 +174,9 @@ EXPORTS
     ZwClose
     KeQuerySystemTimePrecise
     RtlTimeToTimeFields
+    WskRegister
+    WskDeregister
+    WskCaptureProviderNPI
+    WskReleaseProviderNPI
+    NdisAllocateNetBufferAndNetBufferList
+    NdisFreeNetBufferList
