@@ -460,6 +460,22 @@ void Test_Milestone71_ProcEnv_And_Landmark200Wdk_ABI() {
     TEST_ASSERT(sizeof(MicaProcEnv71WdkAuditReply) == 64u, "MicaProcEnv71WdkAuditReply must be 64 bytes");
 }
 
+void Test_Milestone72_RpcEvtLog_And_208Wdk_ABI() {
+    using namespace micant::abi;
+    TEST_ASSERT(MICA_RPC_EVT72_MAGIC == 0x52453732u, "RE72 magic mismatch");
+    TEST_ASSERT(MICA_IOCTL_DIAG_RPCEVT72_WDK_AUDIT == 0x002200E8u, "M72 IOCTL code mismatch");
+    TEST_ASSERT(MICA_EVTLOG_HANDLE_TAG == 0x5A000000ULL, "EVTLOG handle tag mismatch");
+    TEST_ASSERT(MICA_EVENTLOG_RECORD_MAGIC == 0x654C664Cu, "LfLe record magic mismatch");
+    TEST_ASSERT(MICA_RPC_WIRE_MAGIC == 0x52504332u, "RPC2 wire magic mismatch");
+    TEST_ASSERT(sizeof(MicaDdkGuid) == 16u, "MicaDdkGuid must be 16 bytes");
+    TEST_ASSERT(sizeof(MicaIoErrorLogPacket) == 64u, "MicaIoErrorLogPacket must be 64 bytes");
+    TEST_ASSERT(sizeof(MicaEventLogRecord) == 320u, "MicaEventLogRecord must be 320 bytes");
+    TEST_ASSERT(sizeof(MicaEventLogOpReq) == 256u, "MicaEventLogOpReq must be 256 bytes");
+    TEST_ASSERT(sizeof(MicaRpcWireMessage) == 496u, "MicaRpcWireMessage must be 496 bytes");
+    TEST_ASSERT(sizeof(MicaRpcEvt72Telemetry) == 96u, "MicaRpcEvt72Telemetry must be 96 bytes");
+    TEST_ASSERT(sizeof(MicaRpcEvt72WdkAuditReply) == 64u, "MicaRpcEvt72WdkAuditReply must be 64 bytes");
+}
+
 } // namespace
 
 int main() {
@@ -476,6 +492,7 @@ int main() {
     RUN_TEST(Test_Milestone69_SysInfo_Toolhelp_Psapi_186Wdk_ABI);
     RUN_TEST(Test_Milestone70_Scm_Diag_And_192Wdk_ABI);
     RUN_TEST(Test_Milestone71_ProcEnv_And_Landmark200Wdk_ABI);
+    RUN_TEST(Test_Milestone72_RpcEvtLog_And_208Wdk_ABI);
 
     std::cout << "\n------------------------------------------------------------------------\n";
     std::cout << "Summary: " << g_Passed << " Passed, " << g_Failed << " Failed\n";

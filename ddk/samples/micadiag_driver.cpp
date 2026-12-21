@@ -347,6 +347,14 @@ __declspec(dllimport) uint32_t RtlGetNtGlobalFlags() noexcept;
 __declspec(dllimport) int32_t  RtlAppendUnicodeToString(micant::abi::MicaDdkUnicodeString* dest, const uint16_t* source) noexcept;
 __declspec(dllimport) int32_t  RtlAppendUnicodeStringToString(micant::abi::MicaDdkUnicodeString* dest, const micant::abi::MicaDdkUnicodeString* source) noexcept;
 __declspec(dllimport) int32_t  RtlHashUnicodeString(const micant::abi::MicaDdkUnicodeString* str, uint8_t caseInSensitive, uint32_t alg, uint32_t* outHash) noexcept;
+__declspec(dllimport) void*    IoAllocateErrorLogEntry(void* ioObject, uint8_t entrySize) noexcept;
+__declspec(dllimport) void     IoWriteErrorLogEntry(void* elEntry) noexcept;
+__declspec(dllimport) void     IoFreeErrorLogEntry(void* elEntry) noexcept;
+__declspec(dllimport) int32_t  ExUuidCreate(micant::abi::MicaDdkGuid* uuid) noexcept;
+__declspec(dllimport) int32_t  RtlStringFromGUID(const micant::abi::MicaDdkGuid* guid, micant::abi::MicaDdkUnicodeString* guidString) noexcept;
+__declspec(dllimport) int32_t  RtlGUIDFromString(const micant::abi::MicaDdkUnicodeString* guidString, micant::abi::MicaDdkGuid* guid) noexcept;
+__declspec(dllimport) void     RtlFreeUnicodeString(micant::abi::MicaDdkUnicodeString* unicodeString) noexcept;
+__declspec(dllimport) size_t   RtlCompareMemory(const void* source1, const void* source2, size_t length) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -2775,7 +2783,7 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
         out->zwSysBasicCpus      = (stZw == 0) ? static_cast<uint32_t>(bi.numberOfProcessors) : 0u;
         out->prevModeOk          = (prevMode <= 1u) ? 1u : 0u;
         out->validAddrOk         = (validSelf == 1u && validNull == 0u && validBad == 0u) ? 1u : 0u;
-        out->wdkTotalExports     = 200u;
+        out->wdkTotalExports     = 208u;
         out->firstCapturedRip    = (nFrames > 0u) ? reinterpret_cast<uint64_t>(frames[0]) : 0ULL;
 
         irp->ioStatus.status      = 0;
@@ -2846,10 +2854,83 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
         out->appendUniStrToStrOk   = appStrOk ? 1u : 0u;
         out->hashCaseInsensitiveEq = hashOk ? 1u : 0u;
         out->hashValue             = hCi1;
-        out->wdkTotalExports       = 200u;
+        out->wdkTotalExports       = 208u;
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaProcEnv71WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    // Milestone 72: Landmark 208-Export WDK Audit (IoAllocateErrorLogEntry, IoWriteErrorLogEntry,
+    // IoFreeErrorLogEntry, ExUuidCreate, RtlStringFromGUID, RtlGUIDFromString,
+    // RtlFreeUnicodeString, RtlCompareMemory) — 204 dynamic ntoskrnl.exe IAT imports!
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_RPCEVT72_WDK_AUDIT &&
+        irp->currentStack.systemBuffer &&
+        irp->currentStack.outputLength >= sizeof(micant::abi::MicaRpcEvt72WdkAuditReply)) {
+        // 1. IoAllocateErrorLogEntry + IoWriteErrorLogEntry -> live System Event Log (0xC0040072)
+        uint32_t errWrittenOk = 0u;
+        if (auto* pkt = static_cast<micant::abi::MicaIoErrorLogPacket*>(
+                IoAllocateErrorLogEntry(dev, static_cast<uint8_t>(sizeof(micant::abi::MicaIoErrorLogPacket))))) {
+            pkt->majorFunctionCode = micant::abi::MICA_IRP_MJ_DEVICE_CONTROL;
+            pkt->eventCategory     = 72u;
+            pkt->errorCode         = 0xC0040072u; // 3221487730 -> queried from Ring-3 wevtapi.dll!
+            pkt->uniqueErrorValue  = 0x72000001u;
+            pkt->finalStatus       = 0;
+            pkt->ioControlCode     = micant::abi::MICA_IOCTL_DIAG_RPCEVT72_WDK_AUDIT;
+            pkt->dumpDataSize      = 8u;
+            pkt->dumpData[0]       = 0x4D494341u;
+            pkt->dumpData[1]       = 0x00000072u;
+            IoWriteErrorLogEntry(pkt);
+            errWrittenOk = 1u;
+        }
+
+        // 2. IoAllocateErrorLogEntry + IoFreeErrorLogEntry (0-leak cancel path)
+        uint32_t errFreedOk = 0u;
+        if (auto* pkt2 = IoAllocateErrorLogEntry(dev, static_cast<uint8_t>(sizeof(micant::abi::MicaIoErrorLogPacket)))) {
+            IoFreeErrorLogEntry(pkt2);
+            errFreedOk = 1u;
+        }
+
+        // 3. ExUuidCreate (two distinct RFC 4122 v4 UUIDs)
+        micant::abi::MicaDdkGuid g1{}, g2{}, gRound{};
+        int32_t stU1 = ExUuidCreate(&g1);
+        int32_t stU2 = ExUuidCreate(&g2);
+        uint32_t ver1 = (g1.data3 >> 12) & 0xFu;
+        uint32_t var1 = (g1.data4[0] >> 6) & 0x3u;
+        uint32_t exUuidOk = (stU1 == 0 && stU2 == 0 && ver1 == 4u && var1 == 2u &&
+                             RtlCompareMemory(&g1, &g2, sizeof(g1)) < sizeof(g1)) ? 1u : 0u;
+
+        // 4. RtlStringFromGUID -> RtlGUIDFromString -> RtlFreeUnicodeString (0-leak!)
+        micant::abi::MicaDdkUnicodeString uGuid{};
+        int32_t stS1 = RtlStringFromGUID(&g1, &uGuid);
+        int32_t stS2 = (stS1 == 0 && uGuid.length == 76u && uGuid.buffer != nullptr)
+            ? RtlGUIDFromString(&uGuid, &gRound) : -1;
+        size_t fullCmp = RtlCompareMemory(&g1, &gRound, sizeof(g1));
+        RtlFreeUnicodeString(&uGuid);
+        uint32_t guidRtOk = (stS1 == 0 && stS2 == 0 && fullCmp == sizeof(g1) &&
+                             uGuid.buffer == nullptr && uGuid.length == 0u) ? 1u : 0u;
+
+        // 5. RtlCompareMemory partial mismatch check (5 matching prefix bytes)
+        static constexpr uint8_t kBufA[16] = { 1,2,3,4,5, 0xAA, 7,8,9,10,11,12,13,14,15,16 };
+        static constexpr uint8_t kBufB[16] = { 1,2,3,4,5, 0xBB, 7,8,9,10,11,12,13,14,15,16 };
+        size_t partCmp = RtlCompareMemory(kBufA, kBufB, sizeof(kBufA));
+
+        auto* out = static_cast<micant::abi::MicaRpcEvt72WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic            = micant::abi::MICA_RPC_EVT72_MAGIC;
+        out->exportsTested    = 8u;
+        out->errLogWrittenOk  = errWrittenOk;
+        out->errLogFreedOk    = errFreedOk;
+        out->exUuidOk         = exUuidOk;
+        out->uuidVersion      = ver1;
+        out->guidRoundTripOk  = guidRtOk;
+        out->rtlCmpMemPartial = static_cast<uint32_t>(partCmp);
+        out->rtlCmpMemFull    = static_cast<uint32_t>(fullCmp);
+        out->wdkTotalExports  = 208u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaRpcEvt72WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }

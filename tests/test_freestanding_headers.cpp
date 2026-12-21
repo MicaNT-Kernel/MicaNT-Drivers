@@ -30,6 +30,7 @@
 #include "micant/shared/abi/sysinfo_ext.hpp"
 #include "micant/shared/abi/scm_diag.hpp"
 #include "micant/shared/abi/proc_env.hpp"
+#include "micant/shared/abi/rpc_evtlog.hpp"
 #include "micant/shared/prismx_rt.hpp"
 #include "micant/km/drivers/storage/nvme_baremetal.hpp"
 #include "micant/km/drivers/storage/ahci_baremetal.hpp"
@@ -154,6 +155,13 @@ static_assert(sizeof(micant::abi::MicaDiag70WdkAuditReply) == 64, "MicaDiag70Wdk
 static_assert(sizeof(micant::abi::MicaStartupExt) == 200, "MicaStartupExt must be 200 bytes");
 static_assert(sizeof(micant::abi::MicaProcEnv71Telemetry) == 96, "MicaProcEnv71Telemetry must be 96 bytes");
 static_assert(sizeof(micant::abi::MicaProcEnv71WdkAuditReply) == 64, "MicaProcEnv71WdkAuditReply must be 64 bytes");
+static_assert(sizeof(micant::abi::MicaDdkGuid) == 16, "MicaDdkGuid must be 16 bytes");
+static_assert(sizeof(micant::abi::MicaIoErrorLogPacket) == 64, "MicaIoErrorLogPacket must be 64 bytes");
+static_assert(sizeof(micant::abi::MicaEventLogRecord) == 320, "MicaEventLogRecord must be 320 bytes");
+static_assert(sizeof(micant::abi::MicaEventLogOpReq) == 256, "MicaEventLogOpReq must be 256 bytes");
+static_assert(sizeof(micant::abi::MicaRpcWireMessage) == 496, "MicaRpcWireMessage must be 496 bytes");
+static_assert(sizeof(micant::abi::MicaRpcEvt72Telemetry) == 96, "MicaRpcEvt72Telemetry must be 96 bytes");
+static_assert(sizeof(micant::abi::MicaRpcEvt72WdkAuditReply) == 64, "MicaRpcEvt72WdkAuditReply must be 64 bytes");
 
 static_assert(sizeof(micant::km::ntfs_baremetal::MbrPartitionEntry) == 16, "MBR entry must be 16 bytes");
 static_assert(sizeof(micant::km::ntfs_baremetal::MbrSector) == 512, "MBR sector must be 512 bytes");

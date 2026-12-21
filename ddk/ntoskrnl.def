@@ -200,3 +200,11 @@ EXPORTS
     RtlAppendUnicodeToString
     RtlAppendUnicodeStringToString
     RtlHashUnicodeString
+    IoAllocateErrorLogEntry
+    IoWriteErrorLogEntry
+    IoFreeErrorLogEntry
+    ExUuidCreate
+    RtlStringFromGUID
+    RtlGUIDFromString
+    RtlFreeUnicodeString
+    RtlCompareMemory

@@ -17,6 +17,7 @@
 #include "micant/shared/abi/sysinfo_ext.hpp"
 #include "micant/shared/abi/scm_diag.hpp"
 #include "micant/shared/abi/proc_env.hpp"
+#include "micant/shared/abi/rpc_evtlog.hpp"
 
 namespace micant::abi {
 
