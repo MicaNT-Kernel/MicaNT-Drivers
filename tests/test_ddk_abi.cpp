@@ -476,6 +476,20 @@ void Test_Milestone72_RpcEvtLog_And_208Wdk_ABI() {
     TEST_ASSERT(sizeof(MicaRpcEvt72WdkAuditReply) == 64u, "MicaRpcEvt72WdkAuditReply must be 64 bytes");
 }
 
+void Test_Milestone73_SspiOle_And_216Wdk_ABI() {
+    using namespace micant::abi;
+    TEST_ASSERT(MICA_SSPI_OLE73_MAGIC == 0x534F3733u, "SO73 magic mismatch");
+    TEST_ASSERT(MICA_IOCTL_DIAG_SSPIOLE73_WDK_AUDIT == 0x002200ECu, "M73 IOCTL code mismatch");
+    TEST_ASSERT(MICA_SSPI_HANDLE_TAG == 0x5C000000ULL, "SSPI handle tag mismatch");
+    TEST_ASSERT(MICA_SEC_I_CONTINUE_NEEDED == 0x00090312u, "SEC_I_CONTINUE_NEEDED mismatch");
+    TEST_ASSERT(MICA_SEC_E_MESSAGE_ALTERED == 0x8009030Fu, "SEC_E_MESSAGE_ALTERED mismatch");
+    TEST_ASSERT(sizeof(MicaDdkAnsiString) == 16u, "MicaDdkAnsiString must be 16 bytes");
+    TEST_ASSERT(sizeof(MicaSspiPkgDesc) == 128u, "MicaSspiPkgDesc must be 128 bytes");
+    TEST_ASSERT(sizeof(MicaSspiOpReq) == 320u, "MicaSspiOpReq must be 320 bytes");
+    TEST_ASSERT(sizeof(MicaSspiOle73Telemetry) == 96u, "MicaSspiOle73Telemetry must be 96 bytes");
+    TEST_ASSERT(sizeof(MicaSspiOle73WdkAuditReply) == 64u, "MicaSspiOle73WdkAuditReply must be 64 bytes");
+}
+
 } // namespace
 
 int main() {
@@ -493,6 +507,7 @@ int main() {
     RUN_TEST(Test_Milestone70_Scm_Diag_And_192Wdk_ABI);
     RUN_TEST(Test_Milestone71_ProcEnv_And_Landmark200Wdk_ABI);
     RUN_TEST(Test_Milestone72_RpcEvtLog_And_208Wdk_ABI);
+    RUN_TEST(Test_Milestone73_SspiOle_And_216Wdk_ABI);
 
     std::cout << "\n------------------------------------------------------------------------\n";
     std::cout << "Summary: " << g_Passed << " Passed, " << g_Failed << " Failed\n";

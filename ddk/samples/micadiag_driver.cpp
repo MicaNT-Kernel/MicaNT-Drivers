@@ -355,6 +355,14 @@ __declspec(dllimport) int32_t  RtlStringFromGUID(const micant::abi::MicaDdkGuid*
 __declspec(dllimport) int32_t  RtlGUIDFromString(const micant::abi::MicaDdkUnicodeString* guidString, micant::abi::MicaDdkGuid* guid) noexcept;
 __declspec(dllimport) void     RtlFreeUnicodeString(micant::abi::MicaDdkUnicodeString* unicodeString) noexcept;
 __declspec(dllimport) size_t   RtlCompareMemory(const void* source1, const void* source2, size_t length) noexcept;
+__declspec(dllimport) int32_t  ZwOpenKey(void** keyHandle, uint32_t desiredAccess, const char* pathAscii) noexcept;
+__declspec(dllimport) int32_t  ZwCreateKey(void** keyHandle, uint32_t desiredAccess, const char* pathAscii, uint32_t createOptions, uint32_t* disposition) noexcept;
+__declspec(dllimport) int32_t  ZwSetValueKey(void* keyHandle, const char* valueName, uint32_t type, const void* data, uint32_t dataSize) noexcept;
+__declspec(dllimport) int32_t  ZwQueryValueKey(void* keyHandle, const char* valueName, uint32_t* outType, void* outData, uint32_t* inOutDataSize) noexcept;
+__declspec(dllimport) void     RtlInitAnsiString(micant::abi::MicaDdkAnsiString* dest, const char* source) noexcept;
+__declspec(dllimport) int32_t  RtlAnsiStringToUnicodeString(micant::abi::MicaDdkUnicodeString* dest, const micant::abi::MicaDdkAnsiString* src, uint8_t allocateDest) noexcept;
+__declspec(dllimport) int32_t  RtlUnicodeStringToAnsiString(micant::abi::MicaDdkAnsiString* dest, const micant::abi::MicaDdkUnicodeString* src, uint8_t allocateDest) noexcept;
+__declspec(dllimport) void     RtlFreeAnsiString(micant::abi::MicaDdkAnsiString* ansiString) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -2783,7 +2791,7 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
         out->zwSysBasicCpus      = (stZw == 0) ? static_cast<uint32_t>(bi.numberOfProcessors) : 0u;
         out->prevModeOk          = (prevMode <= 1u) ? 1u : 0u;
         out->validAddrOk         = (validSelf == 1u && validNull == 0u && validBad == 0u) ? 1u : 0u;
-        out->wdkTotalExports     = 208u;
+        out->wdkTotalExports     = 216u;
         out->firstCapturedRip    = (nFrames > 0u) ? reinterpret_cast<uint64_t>(frames[0]) : 0ULL;
 
         irp->ioStatus.status      = 0;
@@ -2854,7 +2862,7 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
         out->appendUniStrToStrOk   = appStrOk ? 1u : 0u;
         out->hashCaseInsensitiveEq = hashOk ? 1u : 0u;
         out->hashValue             = hCi1;
-        out->wdkTotalExports       = 208u;
+        out->wdkTotalExports       = 216u;
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaProcEnv71WdkAuditReply);
@@ -2927,10 +2935,70 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
         out->guidRoundTripOk  = guidRtOk;
         out->rtlCmpMemPartial = static_cast<uint32_t>(partCmp);
         out->rtlCmpMemFull    = static_cast<uint32_t>(fullCmp);
-        out->wdkTotalExports  = 208u;
+        out->wdkTotalExports  = 216u;
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaRpcEvt72WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    // Milestone 73: Landmark 216-Export WDK Audit (ZwOpenKey, ZwCreateKey, ZwSetValueKey,
+    // ZwQueryValueKey, RtlInitAnsiString, RtlAnsiStringToUnicodeString,
+    // RtlUnicodeStringToAnsiString, RtlFreeAnsiString) — 212 dynamic ntoskrnl.exe IAT imports!
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_SSPIOLE73_WDK_AUDIT &&
+        irp->currentStack.systemBuffer &&
+        irp->currentStack.outputLength >= sizeof(micant::abi::MicaSspiOle73WdkAuditReply)) {
+        // 1. ZwCreateKey -> ZwSetValueKey(DiagVal = 0x73737373) -> ZwClose -> ZwOpenKey -> ZwQueryValueKey -> ZwClose
+        static constexpr char kRegKeyPath[] = "HKLM\\SYSTEM\\MicaNT\\Wdk73";
+        void* hKey = nullptr;
+        uint32_t disp = 0u;
+        int32_t stCreate = ZwCreateKey(&hKey, 0xF003Fu, kRegKeyPath, 0u, &disp);
+        uint32_t createOk = (stCreate == 0 && hKey != nullptr && (disp == 1u || disp == 2u)) ? 1u : 0u;
+
+        uint32_t setVal = 0x73737373u;
+        int32_t stSet = createOk ? ZwSetValueKey(hKey, "DiagVal", 4u /*REG_DWORD*/, &setVal, sizeof(setVal)) : -1;
+        if (hKey) { (void)ZwClose(hKey); hKey = nullptr; }
+
+        void* hOpen = nullptr;
+        int32_t stOpen = (stSet == 0) ? ZwOpenKey(&hOpen, 0x20019u, kRegKeyPath) : -1;
+        uint32_t openOk = (stOpen == 0 && hOpen != nullptr) ? 1u : 0u;
+        uint32_t qType = 0u, qVal = 0u, qSize = sizeof(qVal);
+        int32_t stQuery = openOk ? ZwQueryValueKey(hOpen, "DiagVal", &qType, &qVal, &qSize) : -1;
+        if (hOpen) { (void)ZwClose(hOpen); hOpen = nullptr; }
+        uint32_t setQueryOk = (stSet == 0 && stQuery == 0 && qType == 4u && qSize == 4u && qVal == 0x73737373u) ? 1u : 0u;
+
+        // 2. RtlInitAnsiString -> RtlAnsiStringToUnicodeString -> RtlUnicodeStringToAnsiString -> RtlFree* (0-leak!)
+        static constexpr char kSampleA[] = "MicaNT-216WDK-AnsiUnicode-OK!";
+        micant::abi::MicaDdkAnsiString aSrc{}, aRound{};
+        micant::abi::MicaDdkUnicodeString uMid{};
+        RtlInitAnsiString(&aSrc, kSampleA);
+        int32_t stA2U = RtlAnsiStringToUnicodeString(&uMid, &aSrc, 1u);
+        uint32_t ansiToUniOk = (stA2U == 0 && aSrc.length == 29u && uMid.length == 58u && uMid.buffer != nullptr &&
+                                uMid.buffer[0] == 'M' && uMid.buffer[28] == '!') ? 1u : 0u;
+        int32_t stU2A = ansiToUniOk ? RtlUnicodeStringToAnsiString(&aRound, &uMid, 1u) : -1;
+        uint32_t uniToAnsiOk = (stU2A == 0 && aRound.length == aSrc.length && aRound.buffer != nullptr &&
+                                RtlCompareMemory(aRound.buffer, kSampleA, aSrc.length) == aSrc.length) ? 1u : 0u;
+        RtlFreeUnicodeString(&uMid);
+        RtlFreeAnsiString(&aRound);
+        uint32_t freeAnsiOk = (uMid.buffer == nullptr && uMid.length == 0u &&
+                               aRound.buffer == nullptr && aRound.length == 0u) ? 1u : 0u;
+
+        auto* out = static_cast<micant::abi::MicaSspiOle73WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic           = micant::abi::MICA_SSPI_OLE73_MAGIC;
+        out->exportsTested   = 8u;
+        out->zwCreateKeyOk   = createOk;
+        out->zwSetQueryOk    = setQueryOk;
+        out->zwOpenKeyOk     = openOk;
+        out->zwQueryValue    = qVal;
+        out->ansiToUniOk     = ansiToUniOk;
+        out->uniToAnsiOk     = uniToAnsiOk;
+        out->freeAnsiOk      = freeAnsiOk;
+        out->wdkTotalExports = 216u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaSspiOle73WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }

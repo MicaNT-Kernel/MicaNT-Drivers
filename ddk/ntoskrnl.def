@@ -208,3 +208,11 @@ EXPORTS
     RtlGUIDFromString
     RtlFreeUnicodeString
     RtlCompareMemory
+    ZwOpenKey
+    ZwCreateKey
+    ZwSetValueKey
+    ZwQueryValueKey
+    RtlInitAnsiString
+    RtlAnsiStringToUnicodeString
+    RtlUnicodeStringToAnsiString
+    RtlFreeAnsiString
