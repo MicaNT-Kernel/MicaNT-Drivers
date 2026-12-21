@@ -445,6 +445,21 @@ void Test_Milestone70_Scm_Diag_And_192Wdk_ABI() {
     TEST_ASSERT(sizeof(MicaDiag70WdkAuditReply) == 64u, "MicaDiag70WdkAuditReply must be 64 bytes");
 }
 
+void Test_Milestone71_ProcEnv_And_Landmark200Wdk_ABI() {
+    using namespace micant::abi;
+    TEST_ASSERT(MICA_PROC_ENV71_MAGIC == 0x50453731u, "PE71 magic mismatch");
+    TEST_ASSERT(MICA_IOCTL_DIAG_PROCENV71_WDK_AUDIT == 0x002200E4u, "M71 IOCTL code mismatch");
+    TEST_ASSERT(MICA_PEB_CWD_OFFSET == 0x0C00u, "PEB CWD offset mismatch");
+    TEST_ASSERT(MICA_PEB_ENV_EXT_OFFSET == 0x2800u, "PEB EnvExt offset mismatch");
+    TEST_ASSERT(MICA_PEB_ENV_EXT_BYTES == 4096u, "PEB EnvExt size mismatch");
+    TEST_ASSERT(MICA_STARTF_HAS_EXT71 == 0x00080000u, "STARTF_HAS_EXT71 mismatch");
+    TEST_ASSERT(MICA_PROC_CREATE_SUSPENDED == 0x00000004u, "CREATE_SUSPENDED mismatch");
+    TEST_ASSERT(MICA_CREATE_UNICODE_ENVIRONMENT == 0x00000400u, "CREATE_UNICODE_ENVIRONMENT mismatch");
+    TEST_ASSERT(sizeof(MicaStartupExt) == 200u, "MicaStartupExt must be 200 bytes");
+    TEST_ASSERT(sizeof(MicaProcEnv71Telemetry) == 96u, "MicaProcEnv71Telemetry must be 96 bytes");
+    TEST_ASSERT(sizeof(MicaProcEnv71WdkAuditReply) == 64u, "MicaProcEnv71WdkAuditReply must be 64 bytes");
+}
+
 } // namespace
 
 int main() {
@@ -460,6 +475,7 @@ int main() {
     RUN_TEST(Test_Milestone68_MultiCoreNet_And_180Wdk_ABI);
     RUN_TEST(Test_Milestone69_SysInfo_Toolhelp_Psapi_186Wdk_ABI);
     RUN_TEST(Test_Milestone70_Scm_Diag_And_192Wdk_ABI);
+    RUN_TEST(Test_Milestone71_ProcEnv_And_Landmark200Wdk_ABI);
 
     std::cout << "\n------------------------------------------------------------------------\n";
     std::cout << "Summary: " << g_Passed << " Passed, " << g_Failed << " Failed\n";

@@ -192,3 +192,11 @@ EXPORTS
     ZwQuerySystemInformation
     ExGetPreviousMode
     MmIsAddressValid
+    PsGetCurrentProcess
+    PsGetCurrentThread
+    PsGetProcessExitStatus
+    PsIsSystemThread
+    RtlGetNtGlobalFlags
+    RtlAppendUnicodeToString
+    RtlAppendUnicodeStringToString
+    RtlHashUnicodeString

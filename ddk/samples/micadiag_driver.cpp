@@ -339,6 +339,14 @@ __declspec(dllimport) int32_t  ZwQuerySystemInformation(
 ) noexcept;
 __declspec(dllimport) uint8_t  ExGetPreviousMode() noexcept;
 __declspec(dllimport) uint8_t  MmIsAddressValid(void* virtualAddress) noexcept;
+__declspec(dllimport) void*    PsGetCurrentProcess() noexcept;
+__declspec(dllimport) void*    PsGetCurrentThread() noexcept;
+__declspec(dllimport) int32_t  PsGetProcessExitStatus(void* process) noexcept;
+__declspec(dllimport) uint8_t  PsIsSystemThread(void* thread) noexcept;
+__declspec(dllimport) uint32_t RtlGetNtGlobalFlags() noexcept;
+__declspec(dllimport) int32_t  RtlAppendUnicodeToString(micant::abi::MicaDdkUnicodeString* dest, const uint16_t* source) noexcept;
+__declspec(dllimport) int32_t  RtlAppendUnicodeStringToString(micant::abi::MicaDdkUnicodeString* dest, const micant::abi::MicaDdkUnicodeString* source) noexcept;
+__declspec(dllimport) int32_t  RtlHashUnicodeString(const micant::abi::MicaDdkUnicodeString* str, uint8_t caseInSensitive, uint32_t alg, uint32_t* outHash) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -2617,7 +2625,7 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
         out->timeFieldsDay     = static_cast<uint16_t>(liveTf.day);
         out->timeFieldsWeekday = static_cast<uint16_t>(liveTf.weekday);
         out->timeFieldsOk      = tfOk ? 1u : 0u;
-        out->wdkTotalExports   = 192u;
+        out->wdkTotalExports   = 200u;
         for (size_t i = 0; i < 6; ++i) out->reserved[i] = 0u;
 
         irp->ioStatus.status      = 0;
@@ -2671,7 +2679,7 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
         out->nblAllocAndDataOk  = nblDataOk ? 1u : 0u;
         out->nblBytesVerified   = nblBytes;
         out->nblFreeOk          = (stNbl == 0 && nblDataOk) ? 1u : 0u;
-        out->wdkTotalExports    = 192u;
+        out->wdkTotalExports    = 200u;
         for (size_t i = 0; i < 6; ++i) out->reserved[i] = 0u;
 
         irp->ioStatus.status      = 0;
@@ -2715,7 +2723,7 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
         out->lookupPidOk     = lkOk ? 1u : 0u;
         out->derefOk         = derefOk ? 1u : 0u;
         out->rtlVerBuild     = (stRv == 0 && rv.maj == 10u && rv.min == 0u && rv.plat == 2u) ? rv.build : 0u;
-        out->wdkTotalExports = 192u;
+        out->wdkTotalExports = 200u;
         if (img && img[0]) {
             out->imageNameOk = 1u;
             size_t i = 0u;
@@ -2767,11 +2775,81 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
         out->zwSysBasicCpus      = (stZw == 0) ? static_cast<uint32_t>(bi.numberOfProcessors) : 0u;
         out->prevModeOk          = (prevMode <= 1u) ? 1u : 0u;
         out->validAddrOk         = (validSelf == 1u && validNull == 0u && validBad == 0u) ? 1u : 0u;
-        out->wdkTotalExports     = 192u;
+        out->wdkTotalExports     = 200u;
         out->firstCapturedRip    = (nFrames > 0u) ? reinterpret_cast<uint64_t>(frames[0]) : 0ULL;
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaDiag70WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    // Milestone 71: Landmark 200-Export WDK Audit (PsGetCurrentProcess, PsGetCurrentThread,
+    // PsGetProcessExitStatus, PsIsSystemThread, RtlGetNtGlobalFlags, RtlAppendUnicodeToString,
+    // RtlAppendUnicodeStringToString, RtlHashUnicodeString)
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_PROCENV71_WDK_AUDIT &&
+        irp->currentStack.systemBuffer &&
+        irp->currentStack.outputLength >= sizeof(micant::abi::MicaProcEnv71WdkAuditReply)) {
+        void* curProc   = PsGetCurrentProcess();
+        void* curThread = PsGetCurrentThread();
+        uint64_t pid    = reinterpret_cast<uint64_t>(PsGetCurrentProcessId());
+        int32_t exitSt  = PsGetProcessExitStatus(curProc);
+        uint8_t isSys   = PsIsSystemThread(curThread);
+        uint32_t gFlags = RtlGetNtGlobalFlags();
+
+        // RtlAppendUnicodeToString + overflow guard
+        uint16_t uBuf[16]{};
+        micant::abi::MicaDdkUnicodeString uDst{ 0u, static_cast<uint16_t>(sizeof(uBuf)), 0u, uBuf };
+        static constexpr uint16_t kPart1[] = { 'M', 'i', 'c', 'a', 0 };
+        static constexpr uint16_t kPart2[] = { 'N', 'T', 0 };
+        static constexpr uint16_t kTooLong[] = { '0','1','2','3','4','5','6','7','8','9','A','B','C','D','E','F', 0 };
+        int32_t stA1 = RtlAppendUnicodeToString(&uDst, kPart1);
+        int32_t stAOverflow = RtlAppendUnicodeToString(&uDst, kTooLong);
+        bool appToStrOk = (stA1 == 0 && uDst.length == 8u && stAOverflow == static_cast<int32_t>(0xC0000023u));
+
+        // RtlAppendUnicodeStringToString + overflow guard
+        micant::abi::MicaDdkUnicodeString uSrc2{};
+        RtlInitUnicodeString(&uSrc2, kPart2);
+        int32_t stA2 = RtlAppendUnicodeStringToString(&uDst, &uSrc2);
+        uint16_t tinyBuf[2]{};
+        micant::abi::MicaDdkUnicodeString uTiny{ 0u, static_cast<uint16_t>(sizeof(tinyBuf)), 0u, tinyBuf };
+        int32_t stA2Ov = RtlAppendUnicodeStringToString(&uTiny, &uDst);
+        static constexpr uint16_t kExpected[] = { 'M', 'i', 'c', 'a', 'N', 'T', 0 };
+        micant::abi::MicaDdkUnicodeString uExp{};
+        RtlInitUnicodeString(&uExp, kExpected);
+        bool appStrOk = (stA2 == 0 && uDst.length == 12u &&
+                         RtlCompareUnicodeString(&uDst, &uExp, 0u) == 0 &&
+                         stA2Ov == static_cast<int32_t>(0xC0000023u));
+
+        // RtlHashUnicodeString (X65599 case-insensitive vs case-sensitive)
+        static constexpr uint16_t kLower[] = { 'm', 'i', 'c', 'a', 'n', 't', 0 };
+        micant::abi::MicaDdkUnicodeString uLow{};
+        RtlInitUnicodeString(&uLow, kLower);
+        uint32_t hCi1 = 0u, hCi2 = 0u, hCs1 = 0u, hCs2 = 0u;
+        int32_t stH1 = RtlHashUnicodeString(&uDst, 1u, micant::abi::MICA_HASH_STRING_ALGORITHM_X65599, &hCi1);
+        int32_t stH2 = RtlHashUnicodeString(&uLow, 1u, micant::abi::MICA_HASH_STRING_ALGORITHM_X65599, &hCi2);
+        int32_t stH3 = RtlHashUnicodeString(&uDst, 0u, micant::abi::MICA_HASH_STRING_ALGORITHM_DEFAULT, &hCs1);
+        int32_t stH4 = RtlHashUnicodeString(&uLow, 0u, micant::abi::MICA_HASH_STRING_ALGORITHM_DEFAULT, &hCs2);
+        bool hashOk = (stH1 == 0 && stH2 == 0 && stH3 == 0 && stH4 == 0 &&
+                       hCi1 != 0u && hCi1 == hCi2 && hCs1 != hCs2);
+
+        auto* out = static_cast<micant::abi::MicaProcEnv71WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic                 = micant::abi::MICA_PROC_ENV71_MAGIC;
+        out->exportsTested         = 8u;
+        out->curProcNonNull        = (curProc != nullptr && curThread != nullptr) ? 1u : 0u;
+        out->callerPid             = static_cast<uint32_t>(pid);
+        out->exitStatusPending     = (exitSt == 0x00000103) ? 1u : 0u;
+        out->isSystemThreadVal     = isSys;
+        out->ntGlobalFlags         = gFlags;
+        out->appendUniToStrOk      = appToStrOk ? 1u : 0u;
+        out->appendUniStrToStrOk   = appStrOk ? 1u : 0u;
+        out->hashCaseInsensitiveEq = hashOk ? 1u : 0u;
+        out->hashValue             = hCi1;
+        out->wdkTotalExports       = 200u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaProcEnv71WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }

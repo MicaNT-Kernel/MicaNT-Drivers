@@ -32,6 +32,7 @@ REQUIRED_CANONICAL_FILES = [
     "include/micant/shared/abi/net_ext.hpp",
     "include/micant/shared/abi/sysinfo_ext.hpp",
     "include/micant/shared/abi/scm_diag.hpp",
+    "include/micant/shared/abi/proc_env.hpp",
     "include/micant/shared/prismx_rt.hpp",
     "include/micant/shared/ntdef.hpp",
     "include/micant/shared/ntstatus.hpp",

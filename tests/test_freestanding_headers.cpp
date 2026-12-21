@@ -29,6 +29,7 @@
 #include "micant/shared/abi/net_ext.hpp"
 #include "micant/shared/abi/sysinfo_ext.hpp"
 #include "micant/shared/abi/scm_diag.hpp"
+#include "micant/shared/abi/proc_env.hpp"
 #include "micant/shared/prismx_rt.hpp"
 #include "micant/km/drivers/storage/nvme_baremetal.hpp"
 #include "micant/km/drivers/storage/ahci_baremetal.hpp"
@@ -150,6 +151,9 @@ static_assert(sizeof(micant::abi::MicaScmOpReq) == 320, "MicaScmOpReq must be 32
 static_assert(sizeof(micant::abi::MicaBugCheckCallbackRecord) == 64, "MicaBugCheckCallbackRecord must be 64 bytes");
 static_assert(sizeof(micant::abi::MicaDiag70Telemetry) == 96, "MicaDiag70Telemetry must be 96 bytes");
 static_assert(sizeof(micant::abi::MicaDiag70WdkAuditReply) == 64, "MicaDiag70WdkAuditReply must be 64 bytes");
+static_assert(sizeof(micant::abi::MicaStartupExt) == 200, "MicaStartupExt must be 200 bytes");
+static_assert(sizeof(micant::abi::MicaProcEnv71Telemetry) == 96, "MicaProcEnv71Telemetry must be 96 bytes");
+static_assert(sizeof(micant::abi::MicaProcEnv71WdkAuditReply) == 64, "MicaProcEnv71WdkAuditReply must be 64 bytes");
 
 static_assert(sizeof(micant::km::ntfs_baremetal::MbrPartitionEntry) == 16, "MBR entry must be 16 bytes");
 static_assert(sizeof(micant::km::ntfs_baremetal::MbrSector) == 512, "MBR sector must be 512 bytes");
