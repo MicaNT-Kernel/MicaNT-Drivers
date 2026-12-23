@@ -33,6 +33,7 @@
 #include "micant/shared/abi/rpc_evtlog.hpp"
 #include "micant/shared/abi/sspi_ole.hpp"
 #include "micant/shared/abi/kernel_scale74.hpp"
+#include "micant/shared/abi/net_wts.hpp"
 #include "micant/shared/prismx_rt.hpp"
 #include "micant/km/drivers/storage/nvme_baremetal.hpp"
 #include "micant/km/drivers/storage/ahci_baremetal.hpp"
@@ -171,6 +172,15 @@ static_assert(sizeof(micant::abi::MicaSspiOle73Telemetry) == 96, "MicaSspiOle73T
 static_assert(sizeof(micant::abi::MicaSspiOle73WdkAuditReply) == 64, "MicaSspiOle73WdkAuditReply must be 64 bytes");
 static_assert(sizeof(micant::abi::MicaKernelScale74Telemetry) == 96, "MicaKernelScale74Telemetry must be 96 bytes");
 static_assert(sizeof(micant::abi::MicaScale74WdkAuditReply) == 64, "MicaScale74WdkAuditReply must be 64 bytes");
+static_assert(sizeof(micant::abi::MicaExRundownRef) == 8, "MicaExRundownRef must be 8 bytes");
+static_assert(sizeof(micant::abi::MicaWtsSessionRecord) == 128, "MicaWtsSessionRecord must be 128 bytes");
+static_assert(sizeof(micant::abi::MicaLmUserRecord) == 160, "MicaLmUserRecord must be 160 bytes");
+static_assert(sizeof(micant::abi::MicaLmGroupRecord) == 128, "MicaLmGroupRecord must be 128 bytes");
+static_assert(sizeof(micant::abi::MicaLmShareRecord) == 160, "MicaLmShareRecord must be 160 bytes");
+static_assert(sizeof(micant::abi::MicaLmServerInfo) == 192, "MicaLmServerInfo must be 192 bytes");
+static_assert(sizeof(micant::abi::MicaNetWtsOpReq) == 256, "MicaNetWtsOpReq must be 256 bytes");
+static_assert(sizeof(micant::abi::MicaNetWts75Telemetry) == 96, "MicaNetWts75Telemetry must be 96 bytes");
+static_assert(sizeof(micant::abi::MicaNetWts75WdkAuditReply) == 64, "MicaNetWts75WdkAuditReply must be 64 bytes");
 
 static_assert(sizeof(micant::km::ntfs_baremetal::MbrPartitionEntry) == 16, "MBR entry must be 16 bytes");
 static_assert(sizeof(micant::km::ntfs_baremetal::MbrSector) == 512, "MBR sector must be 512 bytes");

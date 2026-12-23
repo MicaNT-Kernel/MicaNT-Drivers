@@ -500,6 +500,24 @@ void Test_Milestone74_KernelScale74_And_224Wdk_ABI() {
     TEST_ASSERT(sizeof(MicaScale74WdkAuditReply) == 64u, "MicaScale74WdkAuditReply must be 64 bytes");
 }
 
+void Test_Milestone75_NetWts75_And_232Wdk_ABI() {
+    using namespace micant::abi;
+    TEST_ASSERT(MICA_NET_WTS75_MAGIC == 0x4E573735u, "NW75 magic mismatch");
+    TEST_ASSERT(MICA_IOCTL_DIAG_NETWTS75_WDK_AUDIT == 0x002200F4u, "M75 IOCTL code mismatch");
+    TEST_ASSERT(MICA_WTS_SERVER_HANDLE_TAG == 0x64000000ULL, "WTS server handle tag mismatch");
+    TEST_ASSERT(MICA_NERR_USER_EXISTS == 2224u, "NERR_UserExists mismatch");
+    TEST_ASSERT(MICA_NERR_NET_NAME_NOT_FOUND == 2310u, "NERR_NetNameNotFound mismatch");
+    TEST_ASSERT(sizeof(MicaExRundownRef) == 8u, "MicaExRundownRef must be 8 bytes");
+    TEST_ASSERT(sizeof(MicaWtsSessionRecord) == 128u, "MicaWtsSessionRecord must be 128 bytes");
+    TEST_ASSERT(sizeof(MicaLmUserRecord) == 160u, "MicaLmUserRecord must be 160 bytes");
+    TEST_ASSERT(sizeof(MicaLmGroupRecord) == 128u, "MicaLmGroupRecord must be 128 bytes");
+    TEST_ASSERT(sizeof(MicaLmShareRecord) == 160u, "MicaLmShareRecord must be 160 bytes");
+    TEST_ASSERT(sizeof(MicaLmServerInfo) == 192u, "MicaLmServerInfo must be 192 bytes");
+    TEST_ASSERT(sizeof(MicaNetWtsOpReq) == 256u, "MicaNetWtsOpReq must be 256 bytes");
+    TEST_ASSERT(sizeof(MicaNetWts75Telemetry) == 96u, "MicaNetWts75Telemetry must be 96 bytes");
+    TEST_ASSERT(sizeof(MicaNetWts75WdkAuditReply) == 64u, "MicaNetWts75WdkAuditReply must be 64 bytes");
+}
+
 } // namespace
 
 int main() {
@@ -519,6 +537,7 @@ int main() {
     RUN_TEST(Test_Milestone72_RpcEvtLog_And_208Wdk_ABI);
     RUN_TEST(Test_Milestone73_SspiOle_And_216Wdk_ABI);
     RUN_TEST(Test_Milestone74_KernelScale74_And_224Wdk_ABI);
+    RUN_TEST(Test_Milestone75_NetWts75_And_232Wdk_ABI);
 
     std::cout << "\n------------------------------------------------------------------------\n";
     std::cout << "Summary: " << g_Passed << " Passed, " << g_Failed << " Failed\n";

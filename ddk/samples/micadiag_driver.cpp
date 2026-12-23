@@ -373,6 +373,14 @@ __declspec(dllimport) void*    MmGetSystemAddressForMdlSafe(micant::abi::MicaWdk
 __declspec(dllimport) uint64_t KeQueryInterruptTimePrecise(uint64_t* qpcTimeStamp) noexcept;
 __declspec(dllimport) uint64_t KeQueryTotalCycleTimeThread(void* thread, uint64_t* cycleTime) noexcept;
 __declspec(dllimport) size_t   RtlNumberOfSetBitsUlongPtr(uint64_t target) noexcept;
+__declspec(dllimport) void     ExInitializeRundownProtection(micant::abi::MicaExRundownRef* runRef) noexcept;
+__declspec(dllimport) uint8_t  ExAcquireRundownProtection(micant::abi::MicaExRundownRef* runRef) noexcept;
+__declspec(dllimport) void     ExReleaseRundownProtection(micant::abi::MicaExRundownRef* runRef) noexcept;
+__declspec(dllimport) void     ExWaitForRundownProtectionRelease(micant::abi::MicaExRundownRef* runRef) noexcept;
+__declspec(dllimport) void     ExReInitializeRundownProtection(micant::abi::MicaExRundownRef* runRef) noexcept;
+__declspec(dllimport) void     RtlCopyUnicodeString(micant::abi::MicaDdkUnicodeString* dest, const micant::abi::MicaDdkUnicodeString* src) noexcept;
+__declspec(dllimport) int32_t  RtlUpcaseUnicodeString(micant::abi::MicaDdkUnicodeString* dest, const micant::abi::MicaDdkUnicodeString* src, uint8_t allocateDest) noexcept;
+__declspec(dllimport) uint8_t  RtlCreateUnicodeString(micant::abi::MicaDdkUnicodeString* dest, const uint16_t* sourceString) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -2801,7 +2809,7 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
         out->zwSysBasicCpus      = (stZw == 0) ? static_cast<uint32_t>(bi.numberOfProcessors) : 0u;
         out->prevModeOk          = (prevMode <= 1u) ? 1u : 0u;
         out->validAddrOk         = (validSelf == 1u && validNull == 0u && validBad == 0u) ? 1u : 0u;
-        out->wdkTotalExports     = 224u;
+        out->wdkTotalExports     = 232u;
         out->firstCapturedRip    = (nFrames > 0u) ? reinterpret_cast<uint64_t>(frames[0]) : 0ULL;
 
         irp->ioStatus.status      = 0;
@@ -2872,7 +2880,7 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
         out->appendUniStrToStrOk   = appStrOk ? 1u : 0u;
         out->hashCaseInsensitiveEq = hashOk ? 1u : 0u;
         out->hashValue             = hCi1;
-        out->wdkTotalExports       = 224u;
+        out->wdkTotalExports       = 232u;
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaProcEnv71WdkAuditReply);
@@ -2945,7 +2953,7 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
         out->guidRoundTripOk  = guidRtOk;
         out->rtlCmpMemPartial = static_cast<uint32_t>(partCmp);
         out->rtlCmpMemFull    = static_cast<uint32_t>(fullCmp);
-        out->wdkTotalExports  = 224u;
+        out->wdkTotalExports  = 232u;
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaRpcEvt72WdkAuditReply);
@@ -3005,7 +3013,7 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
         out->ansiToUniOk     = ansiToUniOk;
         out->uniToAnsiOk     = uniToAnsiOk;
         out->freeAnsiOk      = freeAnsiOk;
-        out->wdkTotalExports = 224u;
+        out->wdkTotalExports = 232u;
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaSspiOle73WdkAuditReply);
@@ -3099,10 +3107,101 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
         out->interruptTimeOk     = intTimeOk;
         out->cycleTimeOk         = cycOk;
         out->popcntResult        = static_cast<uint32_t>(popcnt);
-        out->wdkTotalExports     = 224u;
+        out->wdkTotalExports     = 232u;
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaScale74WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    // Milestone 75: Landmark 232-Export WDK Rundown Protection & Unicode Audit
+    // (ExInitializeRundownProtection, ExAcquireRundownProtection, ExReleaseRundownProtection,
+    // ExWaitForRundownProtectionRelease, ExReInitializeRundownProtection, RtlCopyUnicodeString,
+    // RtlUpcaseUnicodeString, RtlCreateUnicodeString) — 228 dynamic ntoskrnl.exe IAT imports!
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_NETWTS75_WDK_AUDIT &&
+        irp->currentStack.systemBuffer &&
+        irp->currentStack.outputLength >= sizeof(micant::abi::MicaNetWts75WdkAuditReply)) {
+        // 1. Live Cross-Core SMP EX_RUNDOWN_REF (AP Core 2 DPC releases 2 refs while BSP waits!)
+        struct RundownDpcCtx {
+            micant::abi::MicaExRundownRef* ref;
+            volatile uint32_t              releaseApic;
+            volatile uint32_t              done;
+        };
+        micant::abi::MicaExRundownRef runRef{};
+        ExInitializeRundownProtection(&runRef);
+        uint8_t acq1 = ExAcquireRundownProtection(&runRef);
+        uint8_t acq2 = ExAcquireRundownProtection(&runRef);
+        RundownDpcCtx rctx{ &runRef, 0u, 0u };
+        auto rundownReleaseDpc = [](void* ctx, void*, void*) noexcept {
+            auto* c = static_cast<RundownDpcCtx*>(ctx);
+            if (!c || !c->ref) return;
+            KeStallExecutionProcessor(300u);
+            __atomic_store_n(&c->releaseApic, KeGetCurrentProcessorNumber(), __ATOMIC_RELEASE);
+            ExReleaseRundownProtection(c->ref);
+            ExReleaseRundownProtection(c->ref);
+            __atomic_store_n(&c->done, 1u, __ATOMIC_RELEASE);
+        };
+        bool rundownWaitOk = false;
+        if (acq1 && acq2 &&
+            KeSetTargetProcessorDpc(rundownReleaseDpc, &rctx, nullptr, nullptr, 2u) != 0) {
+            ExWaitForRundownProtectionRelease(&runRef);
+            rundownWaitOk = (__atomic_load_n(&rctx.done, __ATOMIC_ACQUIRE) == 1u &&
+                             (runRef.count >> 1) == 0ULL && (runRef.count & 1ULL) == 1ULL);
+        }
+        // Post-rundown acquire MUST fail (return 0)
+        uint32_t rejectAfterOk = (ExAcquireRundownProtection(&runRef) == 0u) ? 1u : 0u;
+        // ExReInitializeRundownProtection -> re-acquire & release cleanly
+        ExReInitializeRundownProtection(&runRef);
+        uint8_t reAcq = ExAcquireRundownProtection(&runRef);
+        if (reAcq) ExReleaseRundownProtection(&runRef);
+        uint32_t reinitOk = (reAcq == 1u && runRef.count == 0ULL) ? 1u : 0u;
+
+        // 2. RtlCreateUnicodeString + RtlCopyUnicodeString (exact & truncated) + RtlUpcaseUnicodeString + Free (0-leak!)
+        static constexpr uint16_t kMixed[] = { 'M','i','c','a','N','t','-','2','3','2','w','d','k', 0 };
+        static constexpr uint16_t kUpper[] = { 'M','I','C','A','N','T','-','2','3','2','W','D','K', 0 };
+        micant::abi::MicaDdkUnicodeString uCreated{}, uUp{}, uExpUp{};
+        RtlInitUnicodeString(&uExpUp, kUpper);
+        uint8_t crOk = RtlCreateUnicodeString(&uCreated, kMixed);
+        uint32_t createUniOk = (crOk == 1u && uCreated.buffer != nullptr && uCreated.length == 26u) ? 1u : 0u;
+
+        uint16_t fullBuf[32]{};
+        micant::abi::MicaDdkUnicodeString uFull{ 0u, static_cast<uint16_t>(sizeof(fullBuf)), 0u, fullBuf };
+        uint16_t tinyBuf[4]{};
+        micant::abi::MicaDdkUnicodeString uTiny{ 0u, static_cast<uint16_t>(sizeof(tinyBuf)), 0u, tinyBuf };
+        uint32_t copyUniOk = 0u;
+        if (createUniOk) {
+            RtlCopyUnicodeString(&uFull, &uCreated);
+            RtlCopyUnicodeString(&uTiny, &uCreated);
+            copyUniOk = (uFull.length == 26u &&
+                         RtlCompareUnicodeString(&uFull, &uCreated, 0u) == 0 &&
+                         uTiny.length == 8u && tinyBuf[0] == 'M' && tinyBuf[3] == 'a') ? 1u : 0u;
+        }
+
+        uint32_t upcaseUniOk = 0u;
+        if (createUniOk && RtlUpcaseUnicodeString(&uUp, &uCreated, 1u) == 0) {
+            upcaseUniOk = (uUp.length == 26u && uUp.buffer != nullptr &&
+                           RtlCompareUnicodeString(&uUp, &uExpUp, 0u) == 0) ? 1u : 0u;
+            RtlFreeUnicodeString(&uUp);
+        }
+        if (uCreated.buffer) RtlFreeUnicodeString(&uCreated);
+        if (uCreated.buffer != nullptr || uUp.buffer != nullptr) createUniOk = 0u;
+
+        auto* out = static_cast<micant::abi::MicaNetWts75WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic                = micant::abi::MICA_NET_WTS75_MAGIC;
+        out->exportsTested        = 8u;
+        out->rundownWaitOk        = rundownWaitOk ? 1u : 0u;
+        out->rundownRejectAfterOk = rejectAfterOk;
+        out->rundownReinitOk      = reinitOk;
+        out->rundownReleaseApicId = rctx.releaseApic;
+        out->rtlCreateUniOk       = createUniOk;
+        out->rtlCopyUniOk         = copyUniOk;
+        out->rtlUpcaseUniOk       = upcaseUniOk;
+        out->wdkTotalExports      = 232u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaNetWts75WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }

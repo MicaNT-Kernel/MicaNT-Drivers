@@ -224,3 +224,11 @@ EXPORTS
     KeQueryInterruptTimePrecise
     KeQueryTotalCycleTimeThread
     RtlNumberOfSetBitsUlongPtr
+    ExInitializeRundownProtection
+    ExAcquireRundownProtection
+    ExReleaseRundownProtection
+    ExWaitForRundownProtectionRelease
+    ExReInitializeRundownProtection
+    RtlCopyUnicodeString
+    RtlUpcaseUnicodeString
+    RtlCreateUnicodeString
