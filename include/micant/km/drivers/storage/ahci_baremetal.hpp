@@ -178,10 +178,10 @@ struct AhciCommandTable {
 #pragma pack(pop)
 
 // --- DMA Static Work Buffers ---
-alignas(1024) static uint8_t s_ahciCmdListMem[1024];       // 32 slots * 32 bytes
-alignas(256)  static uint8_t s_ahciRecvFisMem[256];        // 256 bytes
-alignas(128)  static AhciCommandTable s_ahciCmdTable;      // Slot 0 Command Table
-alignas(4096) static uint8_t s_ahciDmaBuffer[65536];       // 64 KB DMA Transfer Buffer
+alignas(1024) inline uint8_t s_ahciCmdListMem[1024];       // 32 slots * 32 bytes
+alignas(256)  inline uint8_t s_ahciRecvFisMem[256];        // 256 bytes
+alignas(128)  inline AhciCommandTable s_ahciCmdTable;      // Slot 0 Command Table
+alignas(4096) inline uint8_t s_ahciDmaBuffer[65536];       // 64 KB DMA Transfer Buffer
 
 /**
  * @brief Sovereign Bare-Metal AHCI SATA Controller & Port 1 Storage Engine.

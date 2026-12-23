@@ -363,6 +363,16 @@ __declspec(dllimport) void     RtlInitAnsiString(micant::abi::MicaDdkAnsiString*
 __declspec(dllimport) int32_t  RtlAnsiStringToUnicodeString(micant::abi::MicaDdkUnicodeString* dest, const micant::abi::MicaDdkAnsiString* src, uint8_t allocateDest) noexcept;
 __declspec(dllimport) int32_t  RtlUnicodeStringToAnsiString(micant::abi::MicaDdkAnsiString* dest, const micant::abi::MicaDdkUnicodeString* src, uint8_t allocateDest) noexcept;
 __declspec(dllimport) void     RtlFreeAnsiString(micant::abi::MicaDdkAnsiString* ansiString) noexcept;
+__declspec(dllimport) void*    ExAllocatePoolZero(uint32_t poolType, size_t bytes, uint32_t tag) noexcept;
+__declspec(dllimport) size_t   ExQueryPoolBlockSize(void* poolBlock, uint8_t* quotaCharged) noexcept;
+__declspec(dllimport) micant::abi::MicaWdkMdl* MmAllocatePagesForMdlEx(
+    uint64_t lowAddress, uint64_t highAddress, uint64_t skipBytes, size_t totalBytes, uint32_t cacheType, uint32_t flags
+) noexcept;
+__declspec(dllimport) void     MmFreePagesFromMdl(micant::abi::MicaWdkMdl* mdl) noexcept;
+__declspec(dllimport) void*    MmGetSystemAddressForMdlSafe(micant::abi::MicaWdkMdl* mdl, uint32_t priority) noexcept;
+__declspec(dllimport) uint64_t KeQueryInterruptTimePrecise(uint64_t* qpcTimeStamp) noexcept;
+__declspec(dllimport) uint64_t KeQueryTotalCycleTimeThread(void* thread, uint64_t* cycleTime) noexcept;
+__declspec(dllimport) size_t   RtlNumberOfSetBitsUlongPtr(uint64_t target) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -2791,7 +2801,7 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
         out->zwSysBasicCpus      = (stZw == 0) ? static_cast<uint32_t>(bi.numberOfProcessors) : 0u;
         out->prevModeOk          = (prevMode <= 1u) ? 1u : 0u;
         out->validAddrOk         = (validSelf == 1u && validNull == 0u && validBad == 0u) ? 1u : 0u;
-        out->wdkTotalExports     = 216u;
+        out->wdkTotalExports     = 224u;
         out->firstCapturedRip    = (nFrames > 0u) ? reinterpret_cast<uint64_t>(frames[0]) : 0ULL;
 
         irp->ioStatus.status      = 0;
@@ -2862,7 +2872,7 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
         out->appendUniStrToStrOk   = appStrOk ? 1u : 0u;
         out->hashCaseInsensitiveEq = hashOk ? 1u : 0u;
         out->hashValue             = hCi1;
-        out->wdkTotalExports       = 216u;
+        out->wdkTotalExports       = 224u;
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaProcEnv71WdkAuditReply);
@@ -2935,7 +2945,7 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
         out->guidRoundTripOk  = guidRtOk;
         out->rtlCmpMemPartial = static_cast<uint32_t>(partCmp);
         out->rtlCmpMemFull    = static_cast<uint32_t>(fullCmp);
-        out->wdkTotalExports  = 216u;
+        out->wdkTotalExports  = 224u;
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaRpcEvt72WdkAuditReply);
@@ -2995,10 +3005,104 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
         out->ansiToUniOk     = ansiToUniOk;
         out->uniToAnsiOk     = uniToAnsiOk;
         out->freeAnsiOk      = freeAnsiOk;
-        out->wdkTotalExports = 216u;
+        out->wdkTotalExports = 224u;
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaSspiOle73WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    // Milestone 74: Landmark 224-Export WDK & 512 KiB Big-Pool Audit (ExAllocatePoolZero,
+    // ExQueryPoolBlockSize, MmAllocatePagesForMdlEx, MmFreePagesFromMdl,
+    // MmGetSystemAddressForMdlSafe, KeQueryInterruptTimePrecise, KeQueryTotalCycleTimeThread,
+    // RtlNumberOfSetBitsUlongPtr) — 220 dynamic ntoskrnl.exe IAT imports!
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_SCALE74_WDK_AUDIT &&
+        irp->currentStack.systemBuffer &&
+        irp->currentStack.outputLength >= sizeof(micant::abi::MicaScale74WdkAuditReply)) {
+        // 1. ExAllocatePoolZero(512 KiB > old 256 KiB cap) + zero-fill verify + ExQueryPoolBlockSize + ExFreePool
+        constexpr size_t kBigBytes = 524288u; // 512 KiB
+        void* bigBuf = ExAllocatePoolZero(0u, kBigBytes, 0x34374353u /*'SC74'*/);
+        uint32_t poolZeroOk = 0u;
+        size_t queriedSize = 0u;
+        if (bigBuf) {
+            bool allZero = true;
+            const auto* q = static_cast<const uint64_t*>(bigBuf);
+            for (size_t i = 0u; i < (kBigBytes / sizeof(uint64_t)); ++i) {
+                if (q[i] != 0ULL) { allZero = false; break; }
+            }
+            uint8_t quotaCharged = 1u;
+            queriedSize = ExQueryPoolBlockSize(bigBuf, &quotaCharged);
+            // Touch first & last qword to verify full 512 KiB backing memory is writable
+            auto* wq = static_cast<volatile uint64_t*>(bigBuf);
+            wq[0] = 0x5343373453433734ULL;
+            wq[(kBigBytes / sizeof(uint64_t)) - 1u] = 0x74747474CAFEBABEULL;
+            bool rwOk = (wq[0] == 0x5343373453433734ULL &&
+                         wq[(kBigBytes / sizeof(uint64_t)) - 1u] == 0x74747474CAFEBABEULL);
+            ExFreePool(bigBuf);
+            poolZeroOk = (allZero && rwOk && quotaCharged == 0u && queriedSize >= kBigBytes) ? 1u : 0u;
+        }
+
+        // 2. MmAllocatePagesForMdlEx (16 KiB = 4 pages) + MmGetSystemAddressForMdlSafe + R/W + MmFreePagesFromMdl + IoFreeMdl
+        uint32_t mdlAllocOk = 0u;
+        uint32_t mdlFreeOk  = 0u;
+        auto* mdl = MmAllocatePagesForMdlEx(0ULL, 0xFFFFFFFFFFFFFFFFULL, 0ULL, 16384u, 0u, 0u);
+        if (mdl) {
+            void* sysVa = MmGetSystemAddressForMdlSafe(mdl, 16u);
+            if (sysVa && mdl->pageCount == 4u && mdl->byteCount == 16384u) {
+                auto* bytes = static_cast<volatile uint8_t*>(sysVa);
+                bool pagesOk = true;
+                for (uint32_t p = 0u; p < 4u; ++p) {
+                    uint8_t pat = static_cast<uint8_t>(0x74u ^ p);
+                    bytes[p * 4096u] = pat;
+                    bytes[p * 4096u + 4095u] = static_cast<uint8_t>(~pat);
+                }
+                for (uint32_t p = 0u; p < 4u; ++p) {
+                    uint8_t pat = static_cast<uint8_t>(0x74u ^ p);
+                    if (bytes[p * 4096u] != pat || bytes[p * 4096u + 4095u] != static_cast<uint8_t>(~pat)) {
+                        pagesOk = false;
+                        break;
+                    }
+                }
+                mdlAllocOk = pagesOk ? 1u : 0u;
+            }
+            MmFreePagesFromMdl(mdl);
+            mdlFreeOk = (mdl->pageCount == 0u && mdl->startVa == 0ULL) ? 1u : 0u;
+            IoFreeMdl(mdl);
+        }
+
+        // 3. KeQueryInterruptTimePrecise monotonic + QPC non-zero
+        uint64_t qpc1 = 0ULL, qpc2 = 0ULL;
+        uint64_t it1 = KeQueryInterruptTimePrecise(&qpc1);
+        KeStallExecutionProcessor(50u);
+        uint64_t it2 = KeQueryInterruptTimePrecise(&qpc2);
+        uint32_t intTimeOk = (qpc1 > 0ULL && qpc2 > qpc1 && it2 >= it1 && it2 > 0ULL) ? 1u : 0u;
+
+        // 4. KeQueryTotalCycleTimeThread monotonic non-zero
+        uint64_t cyc1 = 0ULL, cyc2 = 0ULL;
+        uint64_t r1 = KeQueryTotalCycleTimeThread(PsGetCurrentThread(), &cyc1);
+        KeStallExecutionProcessor(20u);
+        uint64_t r2 = KeQueryTotalCycleTimeThread(PsGetCurrentThread(), &cyc2);
+        uint32_t cycOk = (r1 == cyc1 && r2 == cyc2 && cyc1 > 0ULL && cyc2 > cyc1) ? 1u : 0u;
+
+        // 5. RtlNumberOfSetBitsUlongPtr (0xAAAA5555F0F00F0FULL -> exact 32 set bits)
+        size_t popcnt = RtlNumberOfSetBitsUlongPtr(0xAAAA5555F0F00F0FULL);
+
+        auto* out = static_cast<micant::abi::MicaScale74WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic               = micant::abi::MICA_SCALE74_MAGIC;
+        out->exportsTested       = 8u;
+        out->poolZero512kOk      = poolZeroOk;
+        out->queryBlockSizeBytes = static_cast<uint32_t>(queriedSize);
+        out->mdlAllocPagesOk     = mdlAllocOk;
+        out->mdlFreePagesOk      = mdlFreeOk;
+        out->interruptTimeOk     = intTimeOk;
+        out->cycleTimeOk         = cycOk;
+        out->popcntResult        = static_cast<uint32_t>(popcnt);
+        out->wdkTotalExports     = 224u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaScale74WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }

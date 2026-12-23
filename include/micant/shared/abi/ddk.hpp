@@ -19,6 +19,7 @@
 #include "micant/shared/abi/proc_env.hpp"
 #include "micant/shared/abi/rpc_evtlog.hpp"
 #include "micant/shared/abi/sspi_ole.hpp"
+#include "micant/shared/abi/kernel_scale74.hpp"
 
 namespace micant::abi {
 

@@ -35,6 +35,7 @@ REQUIRED_CANONICAL_FILES = [
     "include/micant/shared/abi/proc_env.hpp",
     "include/micant/shared/abi/rpc_evtlog.hpp",
     "include/micant/shared/abi/sspi_ole.hpp",
+    "include/micant/shared/abi/kernel_scale74.hpp",
     "include/micant/shared/prismx_rt.hpp",
     "include/micant/shared/ntdef.hpp",
     "include/micant/shared/ntstatus.hpp",

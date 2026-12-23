@@ -1013,9 +1013,9 @@ private:
     uint64_t          m_softFaultsFromStandby{0};
     uint64_t          m_modifiedWriterRuns{0};
     uint64_t          m_modifiedPagesFlushed{0};
-    volatile uint32_t m_lock{0};
+    mutable volatile uint32_t m_lock{0};
 
-    uint64_t lockIrqSave() noexcept {
+    uint64_t lockIrqSave() const noexcept {
         uint64_t flags = 0;
 #if defined(__x86_64__) && (!defined(__STDC_HOSTED__) || __STDC_HOSTED__ == 0)
         __asm__ __volatile__("pushfq; popq %0; cli" : "=r"(flags) :: "memory");
@@ -1028,7 +1028,7 @@ private:
         return flags;
     }
 
-    void unlockIrqRestore(uint64_t flags) noexcept {
+    void unlockIrqRestore(uint64_t flags) const noexcept {
         __atomic_store_n(&m_lock, 0u, __ATOMIC_RELEASE);
 #if defined(__x86_64__) && (!defined(__STDC_HOSTED__) || __STDC_HOSTED__ == 0)
         if (flags & 0x200ULL) __asm__ __volatile__("sti" ::: "memory");
@@ -2664,16 +2664,172 @@ struct BareMetalVad {
 
 class BareMetalVadTable {
 public:
-    static constexpr size_t MAX_VADS = 64;
+    static constexpr size_t BASE_VADS         = 64;
+    static constexpr size_t MAX_EXT_VAD_PAGES = 8;
+    static constexpr size_t EXT_VADS_PER_PAGE = 64; // 64 * 48 B = 3,072 B <= 4,096 B (1 PFN frame)
+    static constexpr size_t MAX_VADS          = BASE_VADS + (MAX_EXT_VAD_PAGES * EXT_VADS_PER_PAGE); // 576 VADs/proc!
+
+    static_assert(EXT_VADS_PER_PAGE * sizeof(BareMetalVad) <= PAGE_SIZE_4KB,
+                  "BareMetalVad overflow slab must fit inside a single 4 KiB PFN");
 
 private:
     static inline BareMetalVadTable* s_activeTableOverride{nullptr};
+    static inline uint32_t s_extPagesActive{0};
+    static inline uint32_t s_extPagesPeak{0};
+    static inline uint32_t s_extPagesAllocTotal{0};
+    static inline uint32_t s_extPagesFreedTotal{0};
 
-    BareMetalVad m_vads[MAX_VADS]{};
+    BareMetalVad m_vads[BASE_VADS]{};
+    uint64_t     m_extPagesPhys[MAX_EXT_VAD_PAGES]{};
+    uint16_t     m_extPageActive[MAX_EXT_VAD_PAGES]{};
+    mutable volatile uint32_t m_vadLock{0};
     uint64_t     m_nextDynamicVa{0x00000000'20000000ULL}; // User dynamic allocation base: 512 MB
     uint64_t     m_heapPoolBase{0};
     size_t       m_heapPoolSize{0};
     size_t       m_heapPoolOffset{0};
+
+    uint64_t lockVadIrqSave() const noexcept {
+        uint64_t flags = 0;
+#if defined(__x86_64__) && (!defined(__STDC_HOSTED__) || __STDC_HOSTED__ == 0)
+        __asm__ __volatile__("pushfq; popq %0; cli" : "=r"(flags) :: "memory");
+#endif
+        while (__atomic_exchange_n(&m_vadLock, 1u, __ATOMIC_ACQUIRE) != 0u) {
+#if defined(__x86_64__)
+            __asm__ __volatile__("pause" ::: "memory");
+#endif
+        }
+        return flags;
+    }
+
+    void unlockVadIrqRestore(uint64_t flags) const noexcept {
+        __atomic_store_n(&m_vadLock, 0u, __ATOMIC_RELEASE);
+#if defined(__x86_64__) && (!defined(__STDC_HOSTED__) || __STDC_HOSTED__ == 0)
+        if (flags & 0x200ULL) __asm__ __volatile__("sti" ::: "memory");
+#else
+        (void)flags;
+#endif
+    }
+
+    BareMetalVad* vadPtrUnlocked(size_t idx) noexcept {
+        if (idx < BASE_VADS) return &m_vads[idx];
+        size_t rel = idx - BASE_VADS;
+        size_t p   = rel >> 6;
+        size_t s   = rel & 63u;
+        if (p >= MAX_EXT_VAD_PAGES || m_extPagesPhys[p] == 0ULL) return nullptr;
+        return &reinterpret_cast<BareMetalVad*>(m_extPagesPhys[p])[s];
+    }
+
+    const BareMetalVad* vadPtrUnlocked(size_t idx) const noexcept {
+        if (idx < BASE_VADS) return &m_vads[idx];
+        size_t rel = idx - BASE_VADS;
+        size_t p   = rel >> 6;
+        size_t s   = rel & 63u;
+        if (p >= MAX_EXT_VAD_PAGES || m_extPagesPhys[p] == 0ULL) return nullptr;
+        return &reinterpret_cast<const BareMetalVad*>(m_extPagesPhys[p])[s];
+    }
+
+    static void noteExtPageAllocated() noexcept {
+        uint32_t cur = __atomic_add_fetch(&s_extPagesActive, 1u, __ATOMIC_ACQ_REL);
+        __atomic_add_fetch(&s_extPagesAllocTotal, 1u, __ATOMIC_RELAXED);
+        uint32_t pk = __atomic_load_n(&s_extPagesPeak, __ATOMIC_RELAXED);
+        while (cur > pk && !__atomic_compare_exchange_n(&s_extPagesPeak, &pk, cur, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
+    }
+
+    static void noteExtPageFreed() noexcept {
+        uint32_t cur = __atomic_load_n(&s_extPagesActive, __ATOMIC_ACQUIRE);
+        while (cur > 0u && !__atomic_compare_exchange_n(&s_extPagesActive, &cur, cur - 1u, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {}
+        __atomic_add_fetch(&s_extPagesFreedTotal, 1u, __ATOMIC_RELAXED);
+    }
+
+    BareMetalVad* findFreeVadUnlocked(size_t& outIdx) noexcept {
+        for (size_t i = 0; i < BASE_VADS; ++i) {
+            if (!m_vads[i].inUse) { outIdx = i; return &m_vads[i]; }
+        }
+        for (size_t p = 0; p < MAX_EXT_VAD_PAGES; ++p) {
+            if (m_extPagesPhys[p] == 0ULL) continue;
+            auto* arr = reinterpret_cast<BareMetalVad*>(m_extPagesPhys[p]);
+            for (size_t s = 0; s < EXT_VADS_PER_PAGE; ++s) {
+                if (!arr[s].inUse) { outIdx = BASE_VADS + (p << 6) + s; return &arr[s]; }
+            }
+        }
+        return nullptr;
+    }
+
+    // Reserve a VAD slot (setting inUse=true atomically under m_vadLock), growing a 4 KiB PFN
+    // overflow slab outside m_vadLock if all inline + attached slabs are full!
+    BareMetalVad* claimVadSlot(size_t& outIdx) noexcept {
+        uint64_t fl = lockVadIrqSave();
+        if (auto* v = findFreeVadUnlocked(outIdx)) {
+            v->inUse = true;
+            if (outIdx >= BASE_VADS) m_extPageActive[(outIdx - BASE_VADS) >> 6]++;
+            unlockVadIrqRestore(fl);
+            return v;
+        }
+        bool hasRoomForExt = false;
+        for (size_t p = 0; p < MAX_EXT_VAD_PAGES; ++p) {
+            if (m_extPagesPhys[p] == 0ULL) { hasRoomForExt = true; break; }
+        }
+        unlockVadIrqRestore(fl);
+        if (!hasRoomForExt) return nullptr;
+
+        // Allocate fresh zeroed 4 KiB PFN slab outside m_vadLock (strict acyclic lock order!)
+        uint64_t newPage = BareMetalPfnAllocator::get().allocatePage();
+        if (newPage == 0ULL) return nullptr;
+        std::memset(reinterpret_cast<void*>(newPage), 0, PAGE_SIZE_4KB);
+
+        fl = lockVadIrqSave();
+        BareMetalVad* claimed = nullptr;
+        bool attached = false;
+        for (size_t p = 0; p < MAX_EXT_VAD_PAGES; ++p) {
+            if (m_extPagesPhys[p] == 0ULL) {
+                m_extPagesPhys[p]  = newPage;
+                m_extPageActive[p] = 1u;
+                noteExtPageAllocated();
+                outIdx  = BASE_VADS + (p << 6);
+                claimed = &reinterpret_cast<BareMetalVad*>(newPage)[0];
+                claimed->inUse = true;
+                attached = true;
+                break;
+            }
+        }
+        if (!attached) {
+            // Another core raced to attach; retry existing slabs
+            if (auto* v = findFreeVadUnlocked(outIdx)) {
+                v->inUse = true;
+                if (outIdx >= BASE_VADS) m_extPageActive[(outIdx - BASE_VADS) >> 6]++;
+                claimed = v;
+            }
+        }
+        unlockVadIrqRestore(fl);
+        if (!attached) {
+            BareMetalPfnAllocator::get().freePage(newPage);
+        }
+        return claimed;
+    }
+
+    void releaseVadSlotByIdx(size_t idx) noexcept {
+        uint64_t pageToFree = 0ULL;
+        uint64_t fl = lockVadIrqSave();
+        if (auto* v = vadPtrUnlocked(idx)) {
+            bool wasInUse = v->inUse;
+            *v = BareMetalVad{};
+            if (wasInUse && idx >= BASE_VADS) {
+                size_t p = (idx - BASE_VADS) >> 6;
+                if (p < MAX_EXT_VAD_PAGES && m_extPageActive[p] > 0u) {
+                    m_extPageActive[p]--;
+                    if (m_extPageActive[p] == 0u && m_extPagesPhys[p] != 0ULL) {
+                        pageToFree = m_extPagesPhys[p];
+                        m_extPagesPhys[p] = 0ULL;
+                        noteExtPageFreed();
+                    }
+                }
+            }
+        }
+        unlockVadIrqRestore(fl);
+        if (pageToFree != 0ULL) {
+            BareMetalPfnAllocator::get().freePage(pageToFree);
+        }
+    }
 
 public:
     static BareMetalVadTable& get() noexcept {
@@ -2685,12 +2841,36 @@ public:
         s_activeTableOverride = tbl;
     }
 
+    [[nodiscard]] static uint32_t getExtPagesActive() noexcept     { return __atomic_load_n(&s_extPagesActive, __ATOMIC_ACQUIRE); }
+    [[nodiscard]] static uint32_t getExtPagesPeak() noexcept       { return __atomic_load_n(&s_extPagesPeak, __ATOMIC_ACQUIRE); }
+    [[nodiscard]] static uint32_t getExtPagesAllocTotal() noexcept { return __atomic_load_n(&s_extPagesAllocTotal, __ATOMIC_ACQUIRE); }
+    [[nodiscard]] static uint32_t getExtPagesFreedTotal() noexcept { return __atomic_load_n(&s_extPagesFreedTotal, __ATOMIC_ACQUIRE); }
+
     void setNextDynamicVa(uint64_t va) noexcept {
         m_nextDynamicVa = va;
     }
 
+    void releaseExtPages() noexcept {
+        uint64_t toFree[MAX_EXT_VAD_PAGES]{};
+        size_t nFree = 0u;
+        uint64_t fl = lockVadIrqSave();
+        for (size_t p = 0; p < MAX_EXT_VAD_PAGES; ++p) {
+            if (m_extPagesPhys[p] != 0ULL) {
+                toFree[nFree++] = m_extPagesPhys[p];
+                m_extPagesPhys[p]  = 0ULL;
+                m_extPageActive[p] = 0u;
+                noteExtPageFreed();
+            }
+        }
+        unlockVadIrqRestore(fl);
+        for (size_t i = 0; i < nFree; ++i) {
+            BareMetalPfnAllocator::get().freePage(toFree[i]);
+        }
+    }
+
     void initialize() noexcept {
-        for (size_t i = 0; i < MAX_VADS; ++i) {
+        releaseExtPages();
+        for (size_t i = 0; i < BASE_VADS; ++i) {
             m_vads[i] = BareMetalVad{};
         }
         m_nextDynamicVa = 0x00000000'20000000ULL;
@@ -2717,22 +2897,21 @@ public:
         uint64_t endVa = (startVa + size + PAGE_MASK_4KB) & ~PAGE_MASK_4KB;
         startVa &= ~PAGE_MASK_4KB;
 
-        for (size_t i = 0; i < MAX_VADS; ++i) {
-            if (!m_vads[i].inUse) {
-                m_vads[i].startVa = startVa;
-                m_vads[i].endVa = endVa;
-                m_vads[i].allocationType = allocType;
-                m_vads[i].protection = protect;
-                m_vads[i].initialProtect = protect;
-                m_vads[i].isStack = isStack;
-                m_vads[i].isSectionView = false;
-                m_vads[i].isDynamicPrivate = false;
-                m_vads[i].isLargePage = false;
-                m_vads[i].inUse = true;
-                return true;
-            }
-        }
-        return false;
+        size_t idx = 0u;
+        BareMetalVad* vad = claimVadSlot(idx);
+        if (!vad) return false;
+        vad->startVa = startVa;
+        vad->endVa = endVa;
+        vad->allocationType = allocType;
+        vad->protection = protect;
+        vad->initialProtect = protect;
+        vad->isStack = isStack;
+        vad->isSectionView = false;
+        vad->isDynamicPrivate = false;
+        vad->isLargePage = false;
+        vad->isHugePage1Gb = false;
+        vad->numaNode = 0;
+        return true;
     }
 
     /**
@@ -2754,22 +2933,32 @@ public:
             if (resetStart < USER_SPACE_MIN || resetStart + resetLen > USER_SPACE_MAX) {
                 return NtStatus::InvalidParameter;
             }
+            uint32_t vadProt = 0u;
+            bool found = false;
+            uint64_t fl = lockVadIrqSave();
             for (size_t i = 0; i < MAX_VADS; ++i) {
-                if (m_vads[i].inUse && m_vads[i].isDynamicPrivate && !m_vads[i].isLargePage &&
-                    resetStart >= m_vads[i].startVa && (resetStart + resetLen) <= m_vads[i].endVa) {
-                    for (uint64_t va = resetStart; va < resetStart + resetLen; va += PAGE_SIZE_4KB) {
-                        uint64_t raw = BareMetalPaging::getRawPte(cr3Phys, va);
-                        if ((raw & PTE_PINNED) != 0 || (raw & PTE_SHARED_SECTION) != 0) continue;
-                        if ((raw & PTE_PRESENT) != 0 || (raw & PTE_TRANSITION) != 0) {
-                            uint64_t prot = raw & (PTE_WRITABLE | PTE_USER | PTE_NO_EXECUTE | PTE_COW);
-                            if (prot == 0) prot = BareMetalPaging::win32ProtectToUserPteFlags(m_vads[i].protection) & ~PTE_PRESENT;
-                            BareMetalPaging::unmapVirtualPage(cr3Phys, va, true);
-                            BareMetalPaging::setRawLeafPte(cr3Phys, va, prot | PTE_DEMAND_ZERO);
-                        }
-                    }
-                    baseAddress = resetStart;
-                    return NtStatus::Success;
+                auto* v = vadPtrUnlocked(i);
+                if (v && v->inUse && v->isDynamicPrivate && !v->isLargePage &&
+                    resetStart >= v->startVa && (resetStart + resetLen) <= v->endVa) {
+                    vadProt = v->protection;
+                    found = true;
+                    break;
                 }
+            }
+            unlockVadIrqRestore(fl);
+            if (found) {
+                for (uint64_t va = resetStart; va < resetStart + resetLen; va += PAGE_SIZE_4KB) {
+                    uint64_t raw = BareMetalPaging::getRawPte(cr3Phys, va);
+                    if ((raw & PTE_PINNED) != 0 || (raw & PTE_SHARED_SECTION) != 0) continue;
+                    if ((raw & PTE_PRESENT) != 0 || (raw & PTE_TRANSITION) != 0) {
+                        uint64_t prot = raw & (PTE_WRITABLE | PTE_USER | PTE_NO_EXECUTE | PTE_COW);
+                        if (prot == 0) prot = BareMetalPaging::win32ProtectToUserPteFlags(vadProt) & ~PTE_PRESENT;
+                        BareMetalPaging::unmapVirtualPage(cr3Phys, va, true);
+                        BareMetalPaging::setRawLeafPte(cr3Phys, va, prot | PTE_DEMAND_ZERO);
+                    }
+                }
+                baseAddress = resetStart;
+                return NtStatus::Success;
             }
             return NtStatus::InvalidParameter;
         }
@@ -2785,19 +2974,19 @@ public:
             }
             uint64_t targetVa = baseAddress;
             if (targetVa == 0) {
+                uint64_t fl = lockVadIrqSave();
                 uint64_t alignedNext = (m_nextDynamicVa + PAGE_MASK_2MB) & ~PAGE_MASK_2MB;
                 targetVa = alignedNext;
                 m_nextDynamicVa = targetVa + aligned2Mb + PAGE_SIZE_2MB;
+                unlockVadIrqRestore(fl);
             } else {
                 if ((targetVa & PAGE_MASK_2MB) != 0) return NtStatus::InvalidParameter;
                 if (targetVa < USER_SPACE_MIN || targetVa + aligned2Mb > USER_SPACE_MAX) {
                     return NtStatus::InvalidParameter;
                 }
             }
-            BareMetalVad* vad = nullptr;
-            for (size_t i = 0; i < MAX_VADS; ++i) {
-                if (!m_vads[i].inUse) { vad = &m_vads[i]; break; }
-            }
+            size_t vadIdx = 0u;
+            BareMetalVad* vad = claimVadSlot(vadIdx);
             if (!vad) return NtStatus::InsufficientResources;
 
             uint64_t pteFlags = BareMetalPaging::win32ProtectToUserPteFlags(protect) & ~PTE_GUARD;
@@ -2809,6 +2998,7 @@ public:
                     for (size_t r = 0; r < mappedChunks; ++r) {
                         BareMetalPaging::unmapLargePage2Mb(cr3Phys, targetVa + r * PAGE_SIZE_2MB, true);
                     }
+                    releaseVadSlotByIdx(vadIdx);
                     return NtStatus::InsufficientResources;
                 }
                 mappedChunks++;
@@ -2822,7 +3012,7 @@ public:
             vad->isSectionView    = false;
             vad->isDynamicPrivate = true;
             vad->isLargePage      = true;
-            vad->inUse            = true;
+            vad->isHugePage1Gb    = false;
             baseAddress           = targetVa;
             return NtStatus::Success;
         }
@@ -2833,7 +3023,7 @@ public:
         uint64_t targetVa = baseAddress;
         bool fromHeapPool = false;
         if (targetVa == 0) {
-            // Allocate from dedicated user heap pool first if available
+            uint64_t fl = lockVadIrqSave();
             if (m_heapPoolBase != 0 && (m_heapPoolOffset + alignedSize) <= m_heapPoolSize) {
                 targetVa = m_heapPoolBase + m_heapPoolOffset;
                 m_heapPoolOffset += alignedSize;
@@ -2842,6 +3032,7 @@ public:
                 targetVa = m_nextDynamicVa;
                 m_nextDynamicVa += alignedSize + PAGE_SIZE_4KB; // Include guard space
             }
+            unlockVadIrqRestore(fl);
         } else {
             targetVa &= ~PAGE_MASK_4KB;
             if (targetVa < USER_SPACE_MIN || targetVa + alignedSize > USER_SPACE_MAX) {
@@ -2854,36 +3045,36 @@ public:
 
         // Find existing VAD (required when committing a sub-range inside a MEM_RESERVE region!)
         BareMetalVad* vad = nullptr;
+        size_t vadIdx = 0u;
         bool existedBefore = false;
-        for (size_t i = 0; i < MAX_VADS; ++i) {
-            if (m_vads[i].inUse && m_vads[i].startVa <= targetVa && m_vads[i].endVa >= targetVa + alignedSize) {
-                vad = &m_vads[i];
-                existedBefore = true;
-                break;
-            }
-        }
-
-        if (!vad) {
-            // Allocate new VAD entry
+        {
+            uint64_t fl = lockVadIrqSave();
             for (size_t i = 0; i < MAX_VADS; ++i) {
-                if (!m_vads[i].inUse) {
-                    vad = &m_vads[i];
-                    vad->startVa = targetVa;
-                    vad->endVa = targetVa + alignedSize;
-                    vad->allocationType = allocationType;
-                    vad->protection = protect;
-                    vad->initialProtect = protect;
-                    vad->isStack = false;
-                    vad->isSectionView = false;
-                    vad->isDynamicPrivate = !fromHeapPool;
-                    vad->isLargePage = false;
-                    vad->inUse = true;
+                auto* v = vadPtrUnlocked(i);
+                if (v && v->inUse && v->startVa <= targetVa && v->endVa >= targetVa + alignedSize) {
+                    vad = v;
+                    vadIdx = i;
+                    existedBefore = true;
                     break;
                 }
             }
+            unlockVadIrqRestore(fl);
         }
 
-        if (!vad) return NtStatus::InsufficientResources;
+        if (!vad) {
+            vad = claimVadSlot(vadIdx);
+            if (!vad) return NtStatus::InsufficientResources;
+            vad->startVa = targetVa;
+            vad->endVa = targetVa + alignedSize;
+            vad->allocationType = allocationType;
+            vad->protection = protect;
+            vad->initialProtect = protect;
+            vad->isStack = false;
+            vad->isSectionView = false;
+            vad->isDynamicPrivate = !fromHeapPool;
+            vad->isLargePage = false;
+            vad->isHugePage1Gb = false;
+        }
 
         // If MEM_COMMIT requested:
         if (allocationType & MEM_COMMIT) {
@@ -2891,14 +3082,11 @@ public:
             bool twoPhaseLazyCommit = existedBefore && ((allocationType & MEM_RESERVE) == 0) && !fromHeapPool;
 
             if (fromHeapPool) {
-                // Ensure backing pages in heap pool have user/write access mapped
                 for (uint64_t va = targetVa; va < targetVa + alignedSize; va += PAGE_SIZE_4KB) {
                     BareMetalPaging::mapVirtualPage(cr3Phys, va, va, pteFlags);
                 }
                 vad->allocationType |= MEM_COMMIT;
             } else if (twoPhaseLazyCommit && cr3Phys != 0) {
-                // Authentic NT two-phase MEM_RESERVE -> MEM_COMMIT: install lazy PTE_DEMAND_ZERO
-                // (0 physical PFNs consumed until first hardware access triggers #PF!)
                 uint64_t dzPte = (pteFlags & ~PTE_PRESENT) | PTE_DEMAND_ZERO;
                 for (uint64_t va = targetVa; va < targetVa + alignedSize; va += PAGE_SIZE_4KB) {
                     uint64_t cur = BareMetalPaging::getRawPte(cr3Phys, va);
@@ -2909,7 +3097,6 @@ public:
                     }
                 }
             } else {
-                // Classic one-shot MEM_RESERVE | MEM_COMMIT: eagerly back with zeroed PFNs (DMA/SMAP-ready!)
                 for (uint64_t va = targetVa; va < targetVa + alignedSize; va += PAGE_SIZE_4KB) {
                     uint64_t phys = BareMetalPfnAllocator::get().allocatePage();
                     if (!phys) return NtStatus::InsufficientResources;
@@ -2964,28 +3151,28 @@ public:
             }
             uint64_t targetVa = baseAddress;
             if (targetVa == 0) {
-                // Allocate cleanly from PML4[1] PDPT[1..15] (0x00000080'40000000+) without colliding with PDPT[0] heap!
+                uint64_t fl = lockVadIrqSave();
                 for (uint64_t slot = 1; slot < 16; ++slot) {
                     uint64_t cand = 0x00000080'00000000ULL + (slot << PAGE_SHIFT_1GB);
                     bool clash = false;
                     for (size_t i = 0; i < MAX_VADS; ++i) {
-                        if (m_vads[i].inUse && m_vads[i].startVa < cand + aligned1Gb && m_vads[i].endVa > cand) {
+                        auto* v = vadPtrUnlocked(i);
+                        if (v && v->inUse && v->startVa < cand + aligned1Gb && v->endVa > cand) {
                             clash = true;
                             break;
                         }
                     }
                     if (!clash) { targetVa = cand; break; }
                 }
+                unlockVadIrqRestore(fl);
                 if (targetVa == 0) return NtStatus::InsufficientResources;
             } else {
                 if ((targetVa & PAGE_MASK_1GB) != 0 || targetVa < USER_SPACE_MIN || targetVa + aligned1Gb > USER_SPACE_MAX) {
                     return NtStatus::InvalidParameter;
                 }
             }
-            BareMetalVad* vad = nullptr;
-            for (size_t i = 0; i < MAX_VADS; ++i) {
-                if (!m_vads[i].inUse) { vad = &m_vads[i]; break; }
-            }
+            size_t vadIdx = 0u;
+            BareMetalVad* vad = claimVadSlot(vadIdx);
             if (!vad) return NtStatus::InsufficientResources;
 
             uint64_t pteFlags = BareMetalPaging::win32ProtectToUserPteFlags(protect) & ~PTE_GUARD;
@@ -3000,6 +3187,7 @@ public:
                     for (size_t r = 0; r < mapped; ++r) {
                         BareMetalPaging::unmapHugePage1Gb(cr3Phys, targetVa + r * PAGE_SIZE_1GB, true);
                     }
+                    releaseVadSlotByIdx(vadIdx);
                     return NtStatus::InsufficientResources;
                 }
                 if (mapped == 0) { firstPhys = phys1Gb; nodeGot = nId; }
@@ -3016,7 +3204,6 @@ public:
             vad->isLargePage      = false;
             vad->isHugePage1Gb    = true;
             vad->numaNode         = nodeGot;
-            vad->inUse            = true;
             baseAddress           = targetVa;
             outFirstPhysAddr      = firstPhys;
             outActualNode         = nodeGot;
@@ -3041,16 +3228,16 @@ public:
 
         uint64_t targetVa = baseAddress;
         if (targetVa == 0) {
+            uint64_t fl = lockVadIrqSave();
             targetVa = m_nextDynamicVa;
             m_nextDynamicVa += alignedSize + PAGE_SIZE_4KB;
+            unlockVadIrqRestore(fl);
         } else {
             targetVa &= ~PAGE_MASK_4KB;
             if (targetVa < USER_SPACE_MIN || targetVa + alignedSize > USER_SPACE_MAX) return NtStatus::InvalidParameter;
         }
-        BareMetalVad* vad = nullptr;
-        for (size_t i = 0; i < MAX_VADS; ++i) {
-            if (!m_vads[i].inUse) { vad = &m_vads[i]; break; }
-        }
+        size_t vadIdx = 0u;
+        BareMetalVad* vad = claimVadSlot(vadIdx);
         if (!vad) return NtStatus::InsufficientResources;
 
         uint64_t pteFlags = BareMetalPaging::win32ProtectToUserPteFlags(protect);
@@ -3065,6 +3252,7 @@ public:
                     for (uint64_t r = 0; r < off; r += PAGE_SIZE_4KB) {
                         BareMetalPaging::unmapVirtualPage(cr3Phys, targetVa + r, true);
                     }
+                    releaseVadSlotByIdx(vadIdx);
                     return NtStatus::InsufficientResources;
                 }
                 if (off == 0) { firstPhys = phys; firstNode = nodeId; }
@@ -3081,7 +3269,6 @@ public:
         vad->isLargePage      = false;
         vad->isHugePage1Gb    = false;
         vad->numaNode         = firstNode;
-        vad->inUse            = true;
         baseAddress           = targetVa;
         outFirstPhysAddr      = firstPhys;
         outActualNode         = firstNode;
@@ -3103,49 +3290,61 @@ public:
         size_t alignedSize = (size > 0) ? ((size + PAGE_MASK_4KB) & ~PAGE_MASK_4KB) : 0;
         bool inHeapPool = (m_heapPoolBase != 0 && baseAddress >= m_heapPoolBase && (baseAddress + alignedSize) <= (m_heapPoolBase + m_heapPoolSize));
 
-        for (size_t i = 0; i < MAX_VADS; ++i) {
-            if (m_vads[i].inUse && m_vads[i].startVa <= baseAddress && m_vads[i].endVa > baseAddress) {
-                if (m_vads[i].isSectionView) {
-                    // Authentic NT semantics: section views must be released via NtUnmapViewOfSection, not NtFreeVirtualMemory
-                    return NtStatus::InvalidParameter;
+        size_t foundIdx = MAX_VADS;
+        BareMetalVad snap{};
+        {
+            uint64_t fl = lockVadIrqSave();
+            for (size_t i = 0; i < MAX_VADS; ++i) {
+                auto* v = vadPtrUnlocked(i);
+                if (v && v->inUse && v->startVa <= baseAddress && v->endVa > baseAddress) {
+                    if (v->isSectionView) {
+                        unlockVadIrqRestore(fl);
+                        return NtStatus::InvalidParameter;
+                    }
+                    foundIdx = i;
+                    snap = *v;
+                    break;
                 }
+            }
+            unlockVadIrqRestore(fl);
+        }
+        if (foundIdx >= MAX_VADS) return NtStatus::InvalidParameter;
 
-                if (freeType & MEM_RELEASE) {
-                    if (m_vads[i].isHugePage1Gb) {
-                        for (uint64_t va = m_vads[i].startVa; va < m_vads[i].endVa; va += PAGE_SIZE_1GB) {
-                            BareMetalPaging::unmapHugePage1Gb(cr3Phys, va, true);
-                        }
-                        m_vads[i].inUse = false;
-                        m_vads[i].isHugePage1Gb = false;
-                    } else if (m_vads[i].isLargePage) {
-                        for (uint64_t va = m_vads[i].startVa; va < m_vads[i].endVa; va += PAGE_SIZE_2MB) {
-                            BareMetalPaging::unmapLargePage2Mb(cr3Phys, va, true);
-                        }
-                        m_vads[i].inUse = false;
-                        m_vads[i].isLargePage = false;
-                    } else if (!inHeapPool) {
-                        for (uint64_t va = m_vads[i].startVa; va < m_vads[i].endVa; va += PAGE_SIZE_4KB) {
-                            BareMetalPaging::unmapVirtualPage(cr3Phys, va, true);
-                        }
-                        m_vads[i].inUse = false;
-                    }
-                } else if (freeType & MEM_DECOMMIT) {
-                    size_t decommitLen = (alignedSize > 0) ? alignedSize : static_cast<size_t>(m_vads[i].endVa - baseAddress);
-                    uint64_t decommitEnd = baseAddress + decommitLen;
-                    if (decommitEnd > m_vads[i].endVa) decommitEnd = m_vads[i].endVa;
-                    if (!inHeapPool) {
-                        for (uint64_t va = baseAddress; va < decommitEnd; va += PAGE_SIZE_4KB) {
-                            BareMetalPaging::unmapVirtualPage(cr3Phys, va, true);
-                        }
-                    }
-                    if (baseAddress == m_vads[i].startVa && decommitEnd == m_vads[i].endVa) {
-                        m_vads[i].allocationType &= ~MEM_COMMIT;
-                    }
+        if (freeType & MEM_RELEASE) {
+            if (snap.isHugePage1Gb) {
+                for (uint64_t va = snap.startVa; va < snap.endVa; va += PAGE_SIZE_1GB) {
+                    BareMetalPaging::unmapHugePage1Gb(cr3Phys, va, true);
                 }
-                return NtStatus::Success;
+                releaseVadSlotByIdx(foundIdx);
+            } else if (snap.isLargePage) {
+                for (uint64_t va = snap.startVa; va < snap.endVa; va += PAGE_SIZE_2MB) {
+                    BareMetalPaging::unmapLargePage2Mb(cr3Phys, va, true);
+                }
+                releaseVadSlotByIdx(foundIdx);
+            } else if (!inHeapPool) {
+                for (uint64_t va = snap.startVa; va < snap.endVa; va += PAGE_SIZE_4KB) {
+                    BareMetalPaging::unmapVirtualPage(cr3Phys, va, true);
+                }
+                releaseVadSlotByIdx(foundIdx);
+            }
+        } else if (freeType & MEM_DECOMMIT) {
+            size_t decommitLen = (alignedSize > 0) ? alignedSize : static_cast<size_t>(snap.endVa - baseAddress);
+            uint64_t decommitEnd = baseAddress + decommitLen;
+            if (decommitEnd > snap.endVa) decommitEnd = snap.endVa;
+            if (!inHeapPool) {
+                for (uint64_t va = baseAddress; va < decommitEnd; va += PAGE_SIZE_4KB) {
+                    BareMetalPaging::unmapVirtualPage(cr3Phys, va, true);
+                }
+            }
+            if (baseAddress == snap.startVa && decommitEnd == snap.endVa) {
+                uint64_t fl = lockVadIrqSave();
+                if (auto* v = vadPtrUnlocked(foundIdx); v && v->inUse) {
+                    v->allocationType &= ~MEM_COMMIT;
+                }
+                unlockVadIrqRestore(fl);
             }
         }
-        return NtStatus::InvalidParameter;
+        return NtStatus::Success;
     }
 
     /**
@@ -3154,25 +3353,29 @@ public:
      */
     [[nodiscard]] uint64_t allocateSectionVa(size_t alignedSize, uint32_t protect) noexcept {
         if (alignedSize == 0 || (alignedSize & PAGE_MASK_4KB) != 0) return 0;
-        for (size_t i = 0; i < MAX_VADS; ++i) {
-            if (!m_vads[i].inUse) {
-                uint64_t targetVa = m_nextDynamicVa;
-                if (targetVa < USER_SPACE_MIN || targetVa + alignedSize > USER_SPACE_MAX) return 0;
-                m_nextDynamicVa += alignedSize + PAGE_SIZE_4KB; // +1 guard page
-                m_vads[i].startVa        = targetVa;
-                m_vads[i].endVa          = targetVa + alignedSize;
-                m_vads[i].allocationType = MEM_COMMIT | MEM_RESERVE;
-                m_vads[i].protection     = protect;
-                m_vads[i].initialProtect = protect;
-                m_vads[i].isStack        = false;
-                m_vads[i].isSectionView  = true;
-                m_vads[i].isDynamicPrivate = false;
-                m_vads[i].isLargePage    = false;
-                m_vads[i].inUse          = true;
-                return targetVa;
-            }
+        size_t vadIdx = 0u;
+        BareMetalVad* vad = claimVadSlot(vadIdx);
+        if (!vad) return 0;
+        uint64_t fl = lockVadIrqSave();
+        uint64_t targetVa = m_nextDynamicVa;
+        if (targetVa < USER_SPACE_MIN || targetVa + alignedSize > USER_SPACE_MAX) {
+            unlockVadIrqRestore(fl);
+            releaseVadSlotByIdx(vadIdx);
+            return 0;
         }
-        return 0;
+        m_nextDynamicVa += alignedSize + PAGE_SIZE_4KB; // +1 guard page
+        unlockVadIrqRestore(fl);
+        vad->startVa          = targetVa;
+        vad->endVa            = targetVa + alignedSize;
+        vad->allocationType   = MEM_COMMIT | MEM_RESERVE;
+        vad->protection       = protect;
+        vad->initialProtect   = protect;
+        vad->isStack          = false;
+        vad->isSectionView    = true;
+        vad->isDynamicPrivate = false;
+        vad->isLargePage      = false;
+        vad->isHugePage1Gb    = false;
+        return targetVa;
     }
 
     /**
@@ -3180,14 +3383,21 @@ public:
      */
     bool removeSectionVad(uint64_t startVa) noexcept {
         startVa &= ~PAGE_MASK_4KB;
-        for (size_t i = 0; i < MAX_VADS; ++i) {
-            if (m_vads[i].inUse && m_vads[i].isSectionView && m_vads[i].startVa == startVa) {
-                m_vads[i].inUse = false;
-                m_vads[i].isSectionView = false;
-                return true;
+        size_t foundIdx = MAX_VADS;
+        {
+            uint64_t fl = lockVadIrqSave();
+            for (size_t i = 0; i < MAX_VADS; ++i) {
+                auto* v = vadPtrUnlocked(i);
+                if (v && v->inUse && v->isSectionView && v->startVa == startVa) {
+                    foundIdx = i;
+                    break;
+                }
             }
+            unlockVadIrqRestore(fl);
         }
-        return false;
+        if (foundIdx >= MAX_VADS) return false;
+        releaseVadSlotByIdx(foundIdx);
+        return true;
     }
 
     /**
@@ -3222,44 +3432,64 @@ public:
             return NtStatus::InvalidParameter;
         }
 
-        for (size_t i = 0; i < MAX_VADS; ++i) {
-            if (m_vads[i].inUse && alignedStart >= m_vads[i].startVa && alignedEnd <= m_vads[i].endVa) {
-                uint64_t firstPte = BareMetalPaging::getRawPte(cr3Phys, alignedStart);
-                if (firstPte == 0) {
-                    return NtStatus::InvalidParameter; // Uncommitted MEM_RESERVE page cannot be VirtualProtected
+        size_t foundIdx = MAX_VADS;
+        BareMetalVad snap{};
+        {
+            uint64_t fl = lockVadIrqSave();
+            for (size_t i = 0; i < MAX_VADS; ++i) {
+                auto* v = vadPtrUnlocked(i);
+                if (v && v->inUse && alignedStart >= v->startVa && alignedEnd <= v->endVa) {
+                    foundIdx = i;
+                    snap = *v;
+                    break;
                 }
-                if (m_vads[i].isSectionView &&
-                    (m_vads[i].initialProtect & 0xFFu) == PAGE_READONLY &&
-                    (baseProt == PAGE_READWRITE || baseProt == PAGE_EXECUTE_READWRITE)) {
-                    return NtStatus::AccessDenied;
-                }
-                outOldProtect = BareMetalPaging::userPteFlagsToWin32Protect(firstPte, m_vads[i].protection);
-                uint64_t pteFlags = BareMetalPaging::win32ProtectToUserPteFlags(baseProt | guardBit);
-                uint32_t updated = BareMetalPaging::protectPageRange(
-                    cr3Phys, alignedStart, static_cast<size_t>(alignedEnd - alignedStart), pteFlags
-                );
-                if (updated == 0) {
-                    return NtStatus::InvalidParameter;
-                }
-                if (alignedStart == m_vads[i].startVa && alignedEnd == m_vads[i].endVa) {
-                    m_vads[i].protection = baseProt | guardBit;
-                }
-                return NtStatus::Success;
             }
+            unlockVadIrqRestore(fl);
         }
-        return NtStatus::InvalidParameter;
+        if (foundIdx >= MAX_VADS) return NtStatus::InvalidParameter;
+
+        uint64_t firstPte = BareMetalPaging::getRawPte(cr3Phys, alignedStart);
+        if (firstPte == 0) {
+            return NtStatus::InvalidParameter;
+        }
+        if (snap.isSectionView &&
+            (snap.initialProtect & 0xFFu) == PAGE_READONLY &&
+            (baseProt == PAGE_READWRITE || baseProt == PAGE_EXECUTE_READWRITE)) {
+            return NtStatus::AccessDenied;
+        }
+        outOldProtect = BareMetalPaging::userPteFlagsToWin32Protect(firstPte, snap.protection);
+        uint64_t pteFlags = BareMetalPaging::win32ProtectToUserPteFlags(baseProt | guardBit);
+        uint32_t updated = BareMetalPaging::protectPageRange(
+            cr3Phys, alignedStart, static_cast<size_t>(alignedEnd - alignedStart), pteFlags
+        );
+        if (updated == 0) {
+            return NtStatus::InvalidParameter;
+        }
+        if (alignedStart == snap.startVa && alignedEnd == snap.endVa) {
+            uint64_t fl = lockVadIrqSave();
+            if (auto* v = vadPtrUnlocked(foundIdx); v && v->inUse) {
+                v->protection = baseProt | guardBit;
+            }
+            unlockVadIrqRestore(fl);
+        }
+        return NtStatus::Success;
     }
 
     /**
      * @brief Find the VAD covering a given virtual address.
      */
     [[nodiscard]] const BareMetalVad* findVad(uint64_t va) const noexcept {
+        uint64_t fl = lockVadIrqSave();
+        const BareMetalVad* hit = nullptr;
         for (size_t i = 0; i < MAX_VADS; ++i) {
-            if (m_vads[i].inUse && va >= m_vads[i].startVa && va < m_vads[i].endVa) {
-                return &m_vads[i];
+            const auto* v = vadPtrUnlocked(i);
+            if (v && v->inUse && va >= v->startVa && va < v->endVa) {
+                hit = v;
+                break;
             }
         }
-        return nullptr;
+        unlockVadIrqRestore(fl);
+        return hit;
     }
 
     /**
@@ -3275,16 +3505,20 @@ public:
     }
 
     [[nodiscard]] size_t getActiveVadCount() const noexcept {
+        uint64_t fl = lockVadIrqSave();
         size_t count = 0;
         for (size_t i = 0; i < MAX_VADS; ++i) {
-            if (m_vads[i].inUse) count++;
+            const auto* v = vadPtrUnlocked(i);
+            if (v && v->inUse) count++;
         }
+        unlockVadIrqRestore(fl);
         return count;
     }
 
     [[nodiscard]] const BareMetalVad* getVad(size_t index) const noexcept {
-        if (index < MAX_VADS && m_vads[index].inUse) return &m_vads[index];
-        return nullptr;
+        if (index >= MAX_VADS) return nullptr;
+        const auto* v = vadPtrUnlocked(index);
+        return (v && v->inUse) ? v : nullptr;
     }
 };
 
@@ -4043,9 +4277,9 @@ public:
     static constexpr size_t LARGE_SLOTS   = 32;
     static constexpr size_t LARGE_STRIDE  = 4096;
     static constexpr size_t TOTAL_SLOTS   = SMALL_SLOTS + MEDIUM_SLOTS + LARGE_SLOTS; // 672 static base slots
-    static constexpr size_t MAX_DYN_SLABS = 32;     // Up to 32 dynamically PFN-backed expansion slab pages
-    static constexpr size_t MAX_BIG_POOL  = 32;     // Up to 32 contiguous big-pool allocations (>4 KiB .. 256 KiB)
-    static constexpr size_t MAX_BIG_BYTES = 262144; // 256 KiB max single contiguous big-pool block
+    static constexpr size_t MAX_DYN_SLABS = 128;     // Up to 128 dynamically PFN-backed expansion slab pages
+    static constexpr size_t MAX_BIG_POOL  = 64;      // Up to 64 contiguous big-pool allocations (>4 KiB .. 2 MiB)
+    static constexpr size_t MAX_BIG_BYTES = 2097152; // 2 MiB max single contiguous big-pool block
 
 private:
     struct DynamicSlabPage {
@@ -4092,9 +4326,9 @@ private:
     uint64_t m_totalAllocs{0};
     uint64_t m_totalFrees{0};
     uint64_t m_bytesInUse{0};
-    volatile uint32_t m_lock{0};
+    mutable volatile uint32_t m_lock{0};
 
-    uint64_t lockIrqSave() noexcept {
+    uint64_t lockIrqSave() const noexcept {
         uint64_t flags = 0;
 #if defined(__x86_64__) && (!defined(__STDC_HOSTED__) || __STDC_HOSTED__ == 0)
         __asm__ __volatile__("pushfq; popq %0; cli" : "=r"(flags) :: "memory");
@@ -4107,7 +4341,7 @@ private:
         return flags;
     }
 
-    void unlockIrqRestore(uint64_t flags) noexcept {
+    void unlockIrqRestore(uint64_t flags) const noexcept {
         __atomic_store_n(&m_lock, 0u, __ATOMIC_RELEASE);
 #if defined(__x86_64__) && (!defined(__STDC_HOSTED__) || __STDC_HOSTED__ == 0)
         if (flags & 0x200ULL) __asm__ __volatile__("sti" ::: "memory");
@@ -4161,11 +4395,12 @@ public:
     [[nodiscard]] void* allocate(size_t bytes, uint32_t tag) noexcept {
         if (bytes == 0 || bytes > MAX_BIG_BYTES) return nullptr;
 
-        // Big-Pool Path (> 4 KiB .. 256 KiB): physically contiguous PFN run with zero-leak reclaim!
+        // Big-Pool Path (> 4 KiB .. 2 MiB): physically contiguous PFN run with zero-leak reclaim!
         if (bytes > LARGE_STRIDE) {
             size_t pageCount = (bytes + PAGE_MASK_4KB) >> PAGE_SHIFT_4KB;
             uint64_t phys = BareMetalPfnAllocator::get().allocateContiguousPages(pageCount);
             if (!phys) return nullptr;
+            std::memset(reinterpret_cast<void*>(phys), 0, pageCount * PAGE_SIZE_4KB);
             uint64_t flags = lockIrqSave();
             bool recorded = false;
             for (size_t i = 0; i < MAX_BIG_POOL; ++i) {
@@ -4396,6 +4631,40 @@ public:
             BareMetalPfnAllocator::get().freeContiguousPages(bigPhysToFree, bigPagesToFree);
         }
         return freed;
+    }
+
+    [[nodiscard]] size_t queryBlockSize(const void* ptr) const noexcept {
+        if (!ptr) return 0u;
+        uintptr_t addr = reinterpret_cast<uintptr_t>(ptr);
+        uint64_t flags = lockIrqSave();
+        size_t outSz = 0u;
+        uintptr_t sBase = reinterpret_cast<uintptr_t>(m_smallArena);
+        uintptr_t mBase = reinterpret_cast<uintptr_t>(m_mediumArena);
+        uintptr_t lBase = reinterpret_cast<uintptr_t>(m_largeArena);
+        if (addr >= sBase && addr < sBase + sizeof(m_smallArena) && ((addr - sBase) & (SMALL_STRIDE - 1)) == 0) {
+            outSz = SMALL_STRIDE;
+        } else if (addr >= mBase && addr < mBase + sizeof(m_mediumArena) && ((addr - mBase) & (MEDIUM_STRIDE - 1)) == 0) {
+            outSz = MEDIUM_STRIDE;
+        } else if (addr >= lBase && addr < lBase + sizeof(m_largeArena) && ((addr - lBase) & (LARGE_STRIDE - 1)) == 0) {
+            outSz = LARGE_STRIDE;
+        } else {
+            for (size_t i = 0; i < MAX_DYN_SLABS; ++i) {
+                if (m_dynSlabs[i].inUse && addr >= m_dynSlabs[i].physAddr && addr < m_dynSlabs[i].physAddr + PAGE_SIZE_4KB) {
+                    outSz = m_dynSlabs[i].stride;
+                    break;
+                }
+            }
+            if (outSz == 0u) {
+                for (size_t i = 0; i < MAX_BIG_POOL; ++i) {
+                    if (m_bigPool[i].inUse && m_bigPool[i].physAddr == addr) {
+                        outSz = m_bigPool[i].byteSize;
+                        break;
+                    }
+                }
+            }
+        }
+        unlockIrqRestore(flags);
+        return outSz;
     }
 
     [[nodiscard]] uint64_t getTotalSlots() const noexcept { return TOTAL_SLOTS; }

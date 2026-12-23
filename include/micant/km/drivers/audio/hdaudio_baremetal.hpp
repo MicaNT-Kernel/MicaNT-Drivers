@@ -89,10 +89,10 @@ struct HdaBdlEntry {
 static_assert(sizeof(HdaBdlEntry) == 16);
 
 // 128-byte aligned hardware DMA rings in kernel .bss (translated via highhalf::toPhysical!)
-alignas(128) static volatile uint32_t s_hdaCorb[256]{};
-alignas(128) static volatile uint64_t s_hdaRirb[256]{};
-alignas(128) static volatile HdaBdlEntry s_hdaBdl[HDA_BDL_ENTRIES]{};
-alignas(64)  static uint8_t s_hdaCaptureRing[HDA_CAPTURE_RING_SZ]{};
+alignas(128) inline volatile uint32_t s_hdaCorb[256]{};
+alignas(128) inline volatile uint64_t s_hdaRirb[256]{};
+alignas(128) inline volatile HdaBdlEntry s_hdaBdl[HDA_BDL_ENTRIES]{};
+alignas(64)  inline uint8_t s_hdaCaptureRing[HDA_CAPTURE_RING_SZ]{};
 
 struct AudioStreamSlot {
     bool     inUse{false};

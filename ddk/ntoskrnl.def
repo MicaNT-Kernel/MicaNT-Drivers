@@ -216,3 +216,11 @@ EXPORTS
     RtlAnsiStringToUnicodeString
     RtlUnicodeStringToAnsiString
     RtlFreeAnsiString
+    ExAllocatePoolZero
+    ExQueryPoolBlockSize
+    MmAllocatePagesForMdlEx
+    MmFreePagesFromMdl
+    MmGetSystemAddressForMdlSafe
+    KeQueryInterruptTimePrecise
+    KeQueryTotalCycleTimeThread
+    RtlNumberOfSetBitsUlongPtr

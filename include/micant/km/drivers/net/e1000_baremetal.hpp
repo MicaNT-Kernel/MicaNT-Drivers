@@ -245,12 +245,12 @@ struct NetIcmpReplyInfo {
 #pragma pack(pop)
 
 // Static DMA rings and packet buffers in zero-initialized kernel .bss (identity-mapped < 4 GB!)
-alignas(128)  static E1000RxDesc s_e1000RxRing[E1000_NUM_RX_DESC];
-alignas(128)  static E1000TxDesc s_e1000TxRing[E1000_NUM_TX_DESC];
-alignas(4096) static uint8_t     s_e1000RxBufs[E1000_NUM_RX_DESC][E1000_BUF_SIZE];
-alignas(4096) static uint8_t     s_e1000TxBufs[E1000_NUM_TX_DESC][E1000_BUF_SIZE];
-alignas(64)   static uint8_t     s_tcpRxStorage[MAX_TCP_SOCKETS][TCP_RX_BUF_CAP];
-alignas(64)   static uint8_t     s_udpRxStorage[MAX_UDP_SOCKETS][UDP_RX_PKT_CAP];
+alignas(128)  inline E1000RxDesc s_e1000RxRing[E1000_NUM_RX_DESC];
+alignas(128)  inline E1000TxDesc s_e1000TxRing[E1000_NUM_TX_DESC];
+alignas(4096) inline uint8_t     s_e1000RxBufs[E1000_NUM_RX_DESC][E1000_BUF_SIZE];
+alignas(4096) inline uint8_t     s_e1000TxBufs[E1000_NUM_TX_DESC][E1000_BUF_SIZE];
+alignas(64)   inline uint8_t     s_tcpRxStorage[MAX_TCP_SOCKETS][TCP_RX_BUF_CAP];
+alignas(64)   inline uint8_t     s_udpRxStorage[MAX_UDP_SOCKETS][UDP_RX_PKT_CAP];
 
 struct ClientUdpSocket {
     bool     inUse;

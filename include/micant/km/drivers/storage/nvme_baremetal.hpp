@@ -122,13 +122,13 @@ static_assert(sizeof(NvmeSqe) == 64, "NVMe SQE must be 64 bytes");
 static_assert(sizeof(NvmeCqe) == 16, "NVMe CQE must be 16 bytes");
 
 // Page-aligned physical DMA queues & transfer buffers (identity-mapped in Ring 0)
-alignas(4096) static NvmeSqe  s_nvmeAdminSq[NVME_QUEUE_DEPTH]{};
-alignas(4096) static NvmeCqe  s_nvmeAdminCq[NVME_QUEUE_DEPTH]{};
-alignas(4096) static NvmeSqe  s_nvmeIoSq[NVME_QUEUE_DEPTH]{};
-alignas(4096) static NvmeCqe  s_nvmeIoCq[NVME_QUEUE_DEPTH]{};
-alignas(4096) static uint8_t  s_nvmeIdentifyBuf[4096]{};
-alignas(4096) static uint64_t s_nvmePrpList[512]{};
-alignas(4096) static uint8_t  s_nvmeDmaBuf[65536]{}; // 64 KiB = 16 contiguous 4 KiB pages
+alignas(4096) inline NvmeSqe  s_nvmeAdminSq[NVME_QUEUE_DEPTH]{};
+alignas(4096) inline NvmeCqe  s_nvmeAdminCq[NVME_QUEUE_DEPTH]{};
+alignas(4096) inline NvmeSqe  s_nvmeIoSq[NVME_QUEUE_DEPTH]{};
+alignas(4096) inline NvmeCqe  s_nvmeIoCq[NVME_QUEUE_DEPTH]{};
+alignas(4096) inline uint8_t  s_nvmeIdentifyBuf[4096]{};
+alignas(4096) inline uint64_t s_nvmePrpList[512]{};
+alignas(4096) inline uint8_t  s_nvmeDmaBuf[65536]{}; // 64 KiB = 16 contiguous 4 KiB pages
 
 class BareMetalNvmeController {
 private:

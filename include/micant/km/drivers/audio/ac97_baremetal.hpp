@@ -85,7 +85,7 @@ struct NtAudioDeviceInfo {
 #pragma pack(pop)
 
 // Static 8-byte-aligned Hardware Buffer Descriptor List in kernel .bss (identity-mapped < 4 GB!)
-alignas(64) static Ac97BdlEntry s_ac97Bdl[AC97_BDL_ENTRIES];
+alignas(64) inline Ac97BdlEntry s_ac97Bdl[AC97_BDL_ENTRIES];
 
 class BareMetalAc97Engine {
 private:

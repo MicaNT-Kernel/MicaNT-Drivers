@@ -490,6 +490,16 @@ void Test_Milestone73_SspiOle_And_216Wdk_ABI() {
     TEST_ASSERT(sizeof(MicaSspiOle73WdkAuditReply) == 64u, "MicaSspiOle73WdkAuditReply must be 64 bytes");
 }
 
+void Test_Milestone74_KernelScale74_And_224Wdk_ABI() {
+    using namespace micant::abi;
+    TEST_ASSERT(MICA_SCALE74_MAGIC == 0x53433734u, "SC74 magic mismatch");
+    TEST_ASSERT(MICA_IOCTL_DIAG_SCALE74_WDK_AUDIT == 0x002200F0u, "M74 IOCTL code mismatch");
+    TEST_ASSERT(MICA_KERNEL_MODULAR_TU_COUNT == 7u, "Modular kernel TU count must be 7");
+    TEST_ASSERT(MICA_KERNEL_MODULAR_TU_MASK == 0x7Fu, "Modular kernel TU mask must be 0x7F");
+    TEST_ASSERT(sizeof(MicaKernelScale74Telemetry) == 96u, "MicaKernelScale74Telemetry must be 96 bytes");
+    TEST_ASSERT(sizeof(MicaScale74WdkAuditReply) == 64u, "MicaScale74WdkAuditReply must be 64 bytes");
+}
+
 } // namespace
 
 int main() {
@@ -508,6 +518,7 @@ int main() {
     RUN_TEST(Test_Milestone71_ProcEnv_And_Landmark200Wdk_ABI);
     RUN_TEST(Test_Milestone72_RpcEvtLog_And_208Wdk_ABI);
     RUN_TEST(Test_Milestone73_SspiOle_And_216Wdk_ABI);
+    RUN_TEST(Test_Milestone74_KernelScale74_And_224Wdk_ABI);
 
     std::cout << "\n------------------------------------------------------------------------\n";
     std::cout << "Summary: " << g_Passed << " Passed, " << g_Failed << " Failed\n";

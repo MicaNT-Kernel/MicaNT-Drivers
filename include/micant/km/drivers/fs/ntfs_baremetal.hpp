@@ -249,13 +249,13 @@ struct NtfsDirEntry {
 // 3. Static Freestanding Work Buffers (Zero Heap Allocations)
 // ============================================================================
 
-alignas(4096) static uint8_t s_ntfsSectorBuf[4096];
-alignas(4096) static uint8_t s_ntfsMftBuf[4096];
-alignas(4096) static uint8_t s_ntfsDirMftBuf[4096];
-alignas(4096) static uint8_t s_ntfsIndxBuf[4096];
-alignas(4096) static uint8_t s_ntfsWriteMftBuf[4096];
-alignas(4096) static uint8_t s_ntfsBitmapBuf[8192];
-alignas(4096) static uint8_t s_ntfsIoClusterBuf[65536]; // 64 KB DMA transfer window
+alignas(4096) inline uint8_t s_ntfsSectorBuf[4096];
+alignas(4096) inline uint8_t s_ntfsMftBuf[4096];
+alignas(4096) inline uint8_t s_ntfsDirMftBuf[4096];
+alignas(4096) inline uint8_t s_ntfsIndxBuf[4096];
+alignas(4096) inline uint8_t s_ntfsWriteMftBuf[4096];
+alignas(4096) inline uint8_t s_ntfsBitmapBuf[8192];
+alignas(4096) inline uint8_t s_ntfsIoClusterBuf[65536]; // 64 KB DMA transfer window
 
 // ============================================================================
 // 4. Bare-Metal NTFS 3.1 Volume Engine

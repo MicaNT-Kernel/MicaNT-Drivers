@@ -56,8 +56,8 @@ struct AfdUdpPacket {
 };
 
 // Static zero-initialized ring buffers in kernel BSS (zero dynamic heap fragmentation!)
-alignas(64) static uint8_t      s_afdStreamBuf[MAX_AFD_SOCKETS][AFD_STREAM_BUF_SIZE];
-alignas(64) static AfdUdpPacket s_afdUdpQueue[MAX_AFD_SOCKETS][AFD_UDP_QUEUE_DEPTH];
+alignas(64) inline uint8_t      s_afdStreamBuf[MAX_AFD_SOCKETS][AFD_STREAM_BUF_SIZE];
+alignas(64) inline AfdUdpPacket s_afdUdpQueue[MAX_AFD_SOCKETS][AFD_UDP_QUEUE_DEPTH];
 
 class BareMetalNdisAfdEngine {
 public:

@@ -175,19 +175,19 @@ public:
 // Static Aligned DMA Rings & Per-Device Context Buffers (<4 GiB Physical)
 // ============================================================================
 
-alignas(64)   static volatile uint64_t      s_dcbaa[64]{};
-alignas(64)   static volatile uint64_t      s_scratchpadArray[128]{};
-alignas(4096) static volatile uint8_t       s_scratchpadPages[32][4096]{};
-alignas(64)   static volatile XhciTrb       s_cmdRing[32]{};
-alignas(64)   static volatile XhciTrb       s_evtRing[64]{};
-alignas(64)   static volatile XhciErstEntry s_erst[1]{};
+alignas(64)   inline volatile uint64_t      s_dcbaa[64]{};
+alignas(64)   inline volatile uint64_t      s_scratchpadArray[128]{};
+alignas(4096) inline volatile uint8_t       s_scratchpadPages[32][4096]{};
+alignas(64)   inline volatile XhciTrb       s_cmdRing[32]{};
+alignas(64)   inline volatile XhciTrb       s_evtRing[64]{};
+alignas(64)   inline volatile XhciErstEntry s_erst[1]{};
 
-alignas(64)   static volatile uint32_t      s_inputContext[1024]{};
-alignas(64)   static volatile uint32_t      s_devContexts[XHCI_MAX_ENUM_DEVS][528]{};
-alignas(64)   static volatile XhciTrb       s_ep0Rings[XHCI_MAX_ENUM_DEVS][32]{};
-alignas(64)   static volatile XhciTrb       s_epInRings[XHCI_MAX_ENUM_DEVS][32]{};
-alignas(64)   static volatile uint8_t       s_hidReports[XHCI_MAX_ENUM_DEVS][16]{};
-alignas(64)   static volatile uint8_t       s_ctrlDataBuf[256]{};
+alignas(64)   inline volatile uint32_t      s_inputContext[1024]{};
+alignas(64)   inline volatile uint32_t      s_devContexts[XHCI_MAX_ENUM_DEVS][528]{};
+alignas(64)   inline volatile XhciTrb       s_ep0Rings[XHCI_MAX_ENUM_DEVS][32]{};
+alignas(64)   inline volatile XhciTrb       s_epInRings[XHCI_MAX_ENUM_DEVS][32]{};
+alignas(64)   inline volatile uint8_t       s_hidReports[XHCI_MAX_ENUM_DEVS][16]{};
+alignas(64)   inline volatile uint8_t       s_ctrlDataBuf[256]{};
 
 struct XhciDeviceRuntime {
     micant::abi::MicaUsbDeviceInfo info{};
