@@ -34,6 +34,7 @@
 #include "micant/shared/abi/sspi_ole.hpp"
 #include "micant/shared/abi/kernel_scale74.hpp"
 #include "micant/shared/abi/net_wts.hpp"
+#include "micant/shared/abi/pnp_power76.hpp"
 #include "micant/shared/prismx_rt.hpp"
 #include "micant/km/drivers/storage/nvme_baremetal.hpp"
 #include "micant/km/drivers/storage/ahci_baremetal.hpp"
@@ -181,6 +182,14 @@ static_assert(sizeof(micant::abi::MicaLmServerInfo) == 192, "MicaLmServerInfo mu
 static_assert(sizeof(micant::abi::MicaNetWtsOpReq) == 256, "MicaNetWtsOpReq must be 256 bytes");
 static_assert(sizeof(micant::abi::MicaNetWts75Telemetry) == 96, "MicaNetWts75Telemetry must be 96 bytes");
 static_assert(sizeof(micant::abi::MicaNetWts75WdkAuditReply) == 64, "MicaNetWts75WdkAuditReply must be 64 bytes");
+static_assert(sizeof(micant::abi::MicaGuid16) == 16, "MicaGuid16 must be 16 bytes");
+static_assert(sizeof(micant::abi::MicaPnpDeviceRecord) == 256, "MicaPnpDeviceRecord must be 256 bytes");
+static_assert(sizeof(micant::abi::MicaDeviceInterfaceRecord) == 160, "MicaDeviceInterfaceRecord must be 160 bytes");
+static_assert(sizeof(micant::abi::MicaPowerSchemeRecord) == 128, "MicaPowerSchemeRecord must be 128 bytes");
+static_assert(sizeof(micant::abi::MicaPowerCapsRecord) == 96, "MicaPowerCapsRecord must be 96 bytes");
+static_assert(sizeof(micant::abi::MicaPnpPwrOpReq) == 256, "MicaPnpPwrOpReq must be 256 bytes");
+static_assert(sizeof(micant::abi::MicaPnpPwr76Telemetry) == 96, "MicaPnpPwr76Telemetry must be 96 bytes");
+static_assert(sizeof(micant::abi::MicaPnpPwr76WdkAuditReply) == 64, "MicaPnpPwr76WdkAuditReply must be 64 bytes");
 
 static_assert(sizeof(micant::km::ntfs_baremetal::MbrPartitionEntry) == 16, "MBR entry must be 16 bytes");
 static_assert(sizeof(micant::km::ntfs_baremetal::MbrSector) == 512, "MBR sector must be 512 bytes");

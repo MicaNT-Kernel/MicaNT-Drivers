@@ -518,6 +518,21 @@ void Test_Milestone75_NetWts75_And_232Wdk_ABI() {
     TEST_ASSERT(sizeof(MicaNetWts75WdkAuditReply) == 64u, "MicaNetWts75WdkAuditReply must be 64 bytes");
 }
 
+void Test_Milestone76_PnpPower76_And_240Wdk_ABI() {
+    using namespace micant::abi;
+    TEST_ASSERT(MICA_PNP_PWR76_MAGIC == 0x50503736u, "PP76 magic mismatch");
+    TEST_ASSERT(MICA_IOCTL_DIAG_PNPPWR76_WDK_AUDIT == 0x002200F8u, "M76 IOCTL code mismatch");
+    TEST_ASSERT(MICA_DEVINFO_HANDLE_TAG == 0x66000000ULL, "HDEVINFO handle tag mismatch");
+    TEST_ASSERT(sizeof(MicaGuid16) == 16u, "MicaGuid16 must be 16 bytes");
+    TEST_ASSERT(sizeof(MicaPnpDeviceRecord) == 256u, "MicaPnpDeviceRecord must be 256 bytes");
+    TEST_ASSERT(sizeof(MicaDeviceInterfaceRecord) == 160u, "MicaDeviceInterfaceRecord must be 160 bytes");
+    TEST_ASSERT(sizeof(MicaPowerSchemeRecord) == 128u, "MicaPowerSchemeRecord must be 128 bytes");
+    TEST_ASSERT(sizeof(MicaPowerCapsRecord) == 96u, "MicaPowerCapsRecord must be 96 bytes");
+    TEST_ASSERT(sizeof(MicaPnpPwrOpReq) == 256u, "MicaPnpPwrOpReq must be 256 bytes");
+    TEST_ASSERT(sizeof(MicaPnpPwr76Telemetry) == 96u, "MicaPnpPwr76Telemetry must be 96 bytes");
+    TEST_ASSERT(sizeof(MicaPnpPwr76WdkAuditReply) == 64u, "MicaPnpPwr76WdkAuditReply must be 64 bytes");
+}
+
 } // namespace
 
 int main() {
@@ -538,6 +553,7 @@ int main() {
     RUN_TEST(Test_Milestone73_SspiOle_And_216Wdk_ABI);
     RUN_TEST(Test_Milestone74_KernelScale74_And_224Wdk_ABI);
     RUN_TEST(Test_Milestone75_NetWts75_And_232Wdk_ABI);
+    RUN_TEST(Test_Milestone76_PnpPower76_And_240Wdk_ABI);
 
     std::cout << "\n------------------------------------------------------------------------\n";
     std::cout << "Summary: " << g_Passed << " Passed, " << g_Failed << " Failed\n";

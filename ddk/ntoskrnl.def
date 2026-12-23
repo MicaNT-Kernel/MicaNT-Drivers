@@ -232,3 +232,11 @@ EXPORTS
     RtlCopyUnicodeString
     RtlUpcaseUnicodeString
     RtlCreateUnicodeString
+    IoRegisterDeviceInterface
+    IoSetDeviceInterfaceState
+    IoGetDeviceInterfaces
+    IoGetDeviceProperty
+    PoRegisterPowerSettingCallback
+    PoUnregisterPowerSettingCallback
+    PoSetSystemState
+    RtlEqualUnicodeString

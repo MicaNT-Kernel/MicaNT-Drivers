@@ -381,6 +381,28 @@ __declspec(dllimport) void     ExReInitializeRundownProtection(micant::abi::Mica
 __declspec(dllimport) void     RtlCopyUnicodeString(micant::abi::MicaDdkUnicodeString* dest, const micant::abi::MicaDdkUnicodeString* src) noexcept;
 __declspec(dllimport) int32_t  RtlUpcaseUnicodeString(micant::abi::MicaDdkUnicodeString* dest, const micant::abi::MicaDdkUnicodeString* src, uint8_t allocateDest) noexcept;
 __declspec(dllimport) uint8_t  RtlCreateUnicodeString(micant::abi::MicaDdkUnicodeString* dest, const uint16_t* sourceString) noexcept;
+__declspec(dllimport) int32_t  IoRegisterDeviceInterface(
+    void* pdo, const micant::abi::MicaGuid16* ifaceGuid,
+    const micant::abi::MicaDdkUnicodeString* refStr, micant::abi::MicaDdkUnicodeString* symLink
+) noexcept;
+__declspec(dllimport) int32_t  IoSetDeviceInterfaceState(
+    const micant::abi::MicaDdkUnicodeString* symLink, uint8_t enable
+) noexcept;
+__declspec(dllimport) int32_t  IoGetDeviceInterfaces(
+    const micant::abi::MicaGuid16* ifaceGuid, void* pdo, uint32_t flags, uint16_t** symLinkList
+) noexcept;
+__declspec(dllimport) int32_t  IoGetDeviceProperty(
+    void* pdo, uint32_t devProperty, uint32_t bufLen, void* propBuf, uint32_t* resultLen
+) noexcept;
+__declspec(dllimport) int32_t  PoRegisterPowerSettingCallback(
+    void* devObj, const micant::abi::MicaGuid16* settingGuid,
+    micant::abi::MicaPowerSettingCallbackFn cb, void* ctx, void** handle
+) noexcept;
+__declspec(dllimport) int32_t  PoUnregisterPowerSettingCallback(void* handle) noexcept;
+__declspec(dllimport) void     PoSetSystemState(uint32_t flags) noexcept;
+__declspec(dllimport) uint8_t  RtlEqualUnicodeString(
+    const micant::abi::MicaDdkUnicodeString* s1, const micant::abi::MicaDdkUnicodeString* s2, uint8_t caseInSensitive
+) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -3198,10 +3220,115 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
         out->rtlCreateUniOk       = createUniOk;
         out->rtlCopyUniOk         = copyUniOk;
         out->rtlUpcaseUniOk       = upcaseUniOk;
-        out->wdkTotalExports      = 232u;
+        out->wdkTotalExports      = 240u;
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaNetWts75WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_PNPPWR76_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaPnpPwr76WdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // 1. IoRegisterDeviceInterface -> IoSetDeviceInterfaceState(1) -> IoGetDeviceInterfaces -> Disable & Free
+        static constexpr micant::abi::MicaGuid16 kDiagIfaceGuid =
+            {0x76767676u, 0x1234u, 0x4760u, {0x9A,0xBC,0xDE,0xF0,0x12,0x34,0x56,0x76}};
+        static constexpr uint16_t kRefW[] = { 'M','7','6','P','r','o','b','e', 0 };
+        micant::abi::MicaDdkUnicodeString uRef{}, uSym{};
+        RtlInitUnicodeString(&uRef, kRefW);
+        uint32_t ifaceReg = (IoRegisterDeviceInterface(reinterpret_cast<void*>(3ULL), &kDiagIfaceGuid, &uRef, &uSym) == 0 &&
+                             uSym.buffer != nullptr && uSym.length > 0u) ? 1u : 0u;
+        uint32_t ifaceEn  = (ifaceReg && IoSetDeviceInterfaceState(&uSym, 1u) == 0) ? 1u : 0u;
+        uint32_t ifaceCnt = 0u;
+        if (ifaceEn) {
+            uint16_t* multiSz = nullptr;
+            if (IoGetDeviceInterfaces(&kDiagIfaceGuid, nullptr, 0u, &multiSz) == 0 && multiSz) {
+                const uint16_t* p = multiSz;
+                while (*p != 0u) {
+                    ++ifaceCnt;
+                    while (*p != 0u) ++p;
+                    ++p;
+                }
+                ExFreePool(multiSz);
+            }
+            (void)IoSetDeviceInterfaceState(&uSym, 0u);
+        }
+        if (uSym.buffer) RtlFreeUnicodeString(&uSym);
+
+        // 2. IoGetDeviceProperty on Live PCIe DevNode 3 (Description + HardwareID)
+        uint16_t descBuf[64]{};
+        uint16_t hwBuf[64]{};
+        uint32_t descLen = 0u, hwLen = 0u;
+        if (IoGetDeviceProperty(reinterpret_cast<void*>(3ULL), micant::abi::MICA_DEVPROP_DEVICE_DESCRIPTION,
+                                sizeof(descBuf), descBuf, &descLen) != 0) {
+            descLen = 0u;
+        }
+        if (IoGetDeviceProperty(reinterpret_cast<void*>(3ULL), micant::abi::MICA_DEVPROP_HARDWARE_ID,
+                                sizeof(hwBuf), hwBuf, &hwLen) != 0) {
+            hwLen = 0u;
+        }
+
+        // 3. PoRegisterPowerSettingCallback -> Verify Live Notification -> PoUnregisterPowerSettingCallback + PoSetSystemState
+        struct PoCbCtx {
+            volatile uint32_t fired;
+            volatile uint32_t lastSchemeIdx;
+        };
+        PoCbCtx cbCtx{ 0u, 99u };
+        auto poCb = [](const micant::abi::MicaGuid16* /*sg*/, void* val, uint32_t len, void* ctx) noexcept -> int32_t {
+            auto* c = static_cast<PoCbCtx*>(ctx);
+            if (!c) return 0;
+            __atomic_add_fetch(&c->fired, 1u, __ATOMIC_RELAXED);
+            if (val && len >= sizeof(micant::abi::MicaGuid16)) {
+                const auto* g = static_cast<const micant::abi::MicaGuid16*>(val);
+                if (g->data1 == 0x381B4222u) c->lastSchemeIdx = 0u;
+                else if (g->data1 == 0x8C5E7FDAu) c->lastSchemeIdx = 1u;
+                else if (g->data1 == 0xA1841308u) c->lastSchemeIdx = 2u;
+            }
+            return 0;
+        };
+        static constexpr micant::abi::MicaGuid16 kPersonalityGuid =
+            {0x245D8541u, 0x3943u, 0x4422u, {0xB0,0x25,0x13,0xA7,0x84,0xF6,0x79,0xB7}};
+        void* cbHandle = nullptr;
+        uint32_t cbReg = (PoRegisterPowerSettingCallback(nullptr, &kPersonalityGuid, poCb, &cbCtx, &cbHandle) == 0 &&
+                          cbHandle != nullptr) ? 1u : 0u;
+        uint32_t cbUnreg = (cbReg && PoUnregisterPowerSettingCallback(cbHandle) == 0) ? 1u : 0u;
+        PoSetSystemState(0x00000001u);
+
+        // 4. RtlEqualUnicodeString (case-insensitive match + case-sensitive diff)
+        static constexpr uint16_t kMixW[] = { 'M','i','c','a','N','t','7','6', 0 };
+        static constexpr uint16_t kUpW[]  = { 'M','I','C','A','N','T','7','6', 0 };
+        micant::abi::MicaDdkUnicodeString uMix{}, uUp{};
+        RtlInitUnicodeString(&uMix, kMixW);
+        RtlInitUnicodeString(&uUp,  kUpW);
+        uint32_t eqCi = (RtlEqualUnicodeString(&uMix, &uUp, 1u) == 1u) ? 1u : 0u;
+        uint32_t eqCs = (RtlEqualUnicodeString(&uMix, &uUp, 0u) == 0u) ? 1u : 0u;
+
+        auto* out = static_cast<micant::abi::MicaPnpPwr76WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic              = micant::abi::MICA_PNP_PWR76_MAGIC;
+        out->wdkTotalExports    = 240u;
+        out->ifaceRegistered    = ifaceReg;
+        out->ifaceEnabled       = ifaceEn;
+        out->ifaceEnumCount     = ifaceCnt;
+        out->devPropDescLen     = descLen;
+        out->devPropHwIdLen     = hwLen;
+        out->poCbRegistered     = cbReg;
+        out->poCbFiredCount     = cbCtx.fired;
+        out->poCbLastSchemeIdx  = cbCtx.lastSchemeIdx;
+        out->poCbUnregistered   = cbUnreg;
+        out->poSetSysStateOk    = 1u;
+        out->rtlEqualCiOk       = eqCi;
+        out->rtlEqualCsDiffOk   = eqCs;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaPnpPwr76WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }

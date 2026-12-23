@@ -146,10 +146,12 @@ inline constexpr MicaApiSetStaticMapping kMicaApiSetContracts[] = {
     { "api-ms-win-core-sysinfo-l1-1-0",            "kernel32.dll" },
     { "api-ms-win-core-util-l1-1-0",               "kernel32.dll" },
 
-    // Security, Service, Eventing, RPC, Shell, Terminal Services & LAN Manager API-Sets
+    // Security, Service, Eventing, RPC, Shell, Terminal Services, LAN Manager, PnP & Power API-Sets
     { "api-ms-win-core-com-l1-1-0",                "ole32.dll"    },
+    { "api-ms-win-core-power-l1-1-0",              "powrprof.dll" },
     { "api-ms-win-core-rpc-l1-1-0",                "rpcrt4.dll"   },
     { "api-ms-win-core-wts-l1-1-0",                "wtsapi32.dll" },
+    { "api-ms-win-devices-config-l1-1-1",          "setupapi.dll" },
     { "api-ms-win-eventing-consumer-l1-1-0",       "wevtapi.dll"  },
     { "api-ms-win-eventing-provider-l1-1-0",       "advapi32.dll" },
     { "api-ms-win-eventlog-legacy-l1-1-0",         "advapi32.dll" },

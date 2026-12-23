@@ -21,6 +21,7 @@
 #include "micant/shared/abi/sspi_ole.hpp"
 #include "micant/shared/abi/kernel_scale74.hpp"
 #include "micant/shared/abi/net_wts.hpp"
+#include "micant/shared/abi/pnp_power76.hpp"
 
 namespace micant::abi {
 
