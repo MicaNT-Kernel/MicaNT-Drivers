@@ -264,3 +264,11 @@ EXPORTS
     RtlSetAllBits
     RtlClearAllBits
     RtlNumberOfClearBits
+    RtlPrefixUnicodeString
+    RtlUpcaseUnicodeChar
+    RtlDowncaseUnicodeChar
+    RtlDowncaseUnicodeString
+    RtlUnicodeStringToInteger
+    RtlIntegerToUnicodeString
+    RtlCompareMemoryUlong
+    RtlFillMemoryUlong

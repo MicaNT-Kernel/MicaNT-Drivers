@@ -38,6 +38,7 @@
 #include "micant/shared/abi/dns_trust77.hpp"
 #include "micant/shared/abi/com_runtime78.hpp"
 #include "micant/shared/abi/dwm_dxgi79.hpp"
+#include "micant/shared/abi/d3d_d2d80.hpp"
 #include "micant/shared/prismx_rt.hpp"
 #include "micant/km/drivers/storage/nvme_baremetal.hpp"
 #include "micant/km/drivers/storage/ahci_baremetal.hpp"
@@ -211,6 +212,11 @@ static_assert(sizeof(micant::abi::MicaDxgiSwapChainInfo) == 72, "MicaDxgiSwapCha
 static_assert(sizeof(micant::abi::MicaDwmDxgiOpReq) == 256, "MicaDwmDxgiOpReq must be 256 bytes");
 static_assert(sizeof(micant::abi::MicaDwmDxgi79Telemetry) == 96, "MicaDwmDxgi79Telemetry must be 96 bytes");
 static_assert(sizeof(micant::abi::MicaDwmDxgi79WdkAuditReply) == 64, "MicaDwmDxgi79WdkAuditReply must be 64 bytes");
+static_assert(sizeof(micant::abi::MicaD3d11DevInfo) == 64, "MicaD3d11DevInfo must be 64 bytes");
+static_assert(sizeof(micant::abi::MicaD2d1RtInfo) == 64, "MicaD2d1RtInfo must be 64 bytes");
+static_assert(sizeof(micant::abi::MicaD3dD2dOpReq) == 256, "MicaD3dD2dOpReq must be 256 bytes");
+static_assert(sizeof(micant::abi::MicaD3dD2d80Telemetry) == 96, "MicaD3dD2d80Telemetry must be 96 bytes");
+static_assert(sizeof(micant::abi::MicaD3dD2d80WdkAuditReply) == 64, "MicaD3dD2d80WdkAuditReply must be 64 bytes");
 
 static_assert(sizeof(micant::km::ntfs_baremetal::MbrPartitionEntry) == 16, "MBR entry must be 16 bytes");
 static_assert(sizeof(micant::km::ntfs_baremetal::MbrSector) == 512, "MBR sector must be 512 bytes");

@@ -431,6 +431,30 @@ __declspec(dllimport) uint8_t  RtlAreBitsClear(const micant::abi::MicaRtlBitMap*
 __declspec(dllimport) void     RtlSetAllBits(micant::abi::MicaRtlBitMap* bitMapHeader) noexcept;
 __declspec(dllimport) void     RtlClearAllBits(micant::abi::MicaRtlBitMap* bitMapHeader) noexcept;
 __declspec(dllimport) uint32_t RtlNumberOfClearBits(const micant::abi::MicaRtlBitMap* bitMapHeader) noexcept;
+__declspec(dllimport) uint8_t  RtlPrefixUnicodeString(
+    const micant::abi::MicaDdkUnicodeString* string1,
+    const micant::abi::MicaDdkUnicodeString* string2,
+    uint8_t caseInSensitive
+) noexcept;
+__declspec(dllimport) uint16_t RtlUpcaseUnicodeChar(uint16_t ch) noexcept;
+__declspec(dllimport) uint16_t RtlDowncaseUnicodeChar(uint16_t ch) noexcept;
+__declspec(dllimport) int32_t  RtlDowncaseUnicodeString(
+    micant::abi::MicaDdkUnicodeString* dest,
+    const micant::abi::MicaDdkUnicodeString* src,
+    uint8_t allocateDestinationString
+) noexcept;
+__declspec(dllimport) int32_t  RtlUnicodeStringToInteger(
+    const micant::abi::MicaDdkUnicodeString* str,
+    uint32_t base,
+    uint32_t* value
+) noexcept;
+__declspec(dllimport) int32_t  RtlIntegerToUnicodeString(
+    uint32_t value,
+    uint32_t base,
+    micant::abi::MicaDdkUnicodeString* str
+) noexcept;
+__declspec(dllimport) size_t   RtlCompareMemoryUlong(void* source, size_t length, uint32_t pattern) noexcept;
+__declspec(dllimport) void     RtlFillMemoryUlong(void* destination, size_t length, uint32_t pattern) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -3196,6 +3220,9 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
         if (acq1 && acq2 &&
             KeSetTargetProcessorDpc(rundownReleaseDpc, &rctx, nullptr, nullptr, 2u) != 0) {
             ExWaitForRundownProtectionRelease(&runRef);
+            for (uint32_t sp = 0u; sp < 1000000u && __atomic_load_n(&rctx.done, __ATOMIC_ACQUIRE) == 0u; ++sp) {
+                __asm__ __volatile__("pause" ::: "memory");
+            }
             rundownWaitOk = (__atomic_load_n(&rctx.done, __ATOMIC_ACQUIRE) == 1u &&
                              (runRef.count >> 1) == 0ULL && (runRef.count & 1ULL) == 1ULL);
         }
@@ -3574,6 +3601,96 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaDwmDxgi79WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    // Milestone 80: Landmark 272-Export Unique WDK Audit (+8 Unicode/Numeric/Memory Runtime Exports)
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_D3DD2D80_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaD3dD2d80WdkAuditReply)) {
+            irp->ioStatus.status      = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // 1. RtlPrefixUnicodeString (case-sensitive + case-insensitive)
+        static constexpr uint16_t kPfxUpper[] = { u'\\', u'D', u'e', u'v', u'i', u'c', u'e', 0 };
+        static constexpr uint16_t kPfxLower[] = { u'\\', u'd', u'e', u'v', u'i', u'c', u'e', 0 };
+        static constexpr uint16_t kFullDev[]  = { u'\\', u'D', u'e', u'v', u'i', u'c', u'e', u'\\', u'M', u'i', u'c', u'a', 0 };
+        micant::abi::MicaDdkUnicodeString uPfxUp{}, uPfxLo{}, uFull{};
+        RtlInitUnicodeString(&uPfxUp, kPfxUpper);
+        RtlInitUnicodeString(&uPfxLo, kPfxLower);
+        RtlInitUnicodeString(&uFull, kFullDev);
+        bool prefixOk = (RtlPrefixUnicodeString(&uPfxUp, &uFull, 0u) == 1u) &&
+                        (RtlPrefixUnicodeString(&uPfxLo, &uFull, 0u) == 0u) &&
+                        (RtlPrefixUnicodeString(&uPfxLo, &uFull, 1u) == 1u);
+
+        // 2. RtlUpcaseUnicodeChar & RtlDowncaseUnicodeChar
+        bool caseCharOk = (RtlUpcaseUnicodeChar(u'm') == u'M') &&
+                          (RtlUpcaseUnicodeChar(u'7') == u'7') &&
+                          (RtlDowncaseUnicodeChar(u'Z') == u'z') &&
+                          (RtlDowncaseUnicodeChar(u'_') == u'_');
+
+        // 3. RtlDowncaseUnicodeString (pre-allocated + dynamically allocated)
+        static constexpr uint16_t kMixed[]  = { u'M', u'i', u'c', u'a', u'N', u'T', u'_', u'D', u'3', u'D', u'8', u'0', 0 };
+        static constexpr uint16_t kExpLow[] = { u'm', u'i', u'c', u'a', u'n', u't', u'_', u'd', u'3', u'd', u'8', u'0', 0 };
+        micant::abi::MicaDdkUnicodeString uSrc{}, uExpLow{}, uDst{};
+        uint16_t dstBuf[24]{};
+        uDst.buffer        = dstBuf;
+        uDst.maximumLength = sizeof(dstBuf);
+        RtlInitUnicodeString(&uSrc, kMixed);
+        RtlInitUnicodeString(&uExpLow, kExpLow);
+        int32_t dcSt1 = RtlDowncaseUnicodeString(&uDst, &uSrc, 0u);
+        bool dcOk1 = (dcSt1 == 0 && RtlEqualUnicodeString(&uDst, &uExpLow, 0u) == 1u);
+        micant::abi::MicaDdkUnicodeString uDstAlloc{};
+        int32_t dcSt2 = RtlDowncaseUnicodeString(&uDstAlloc, &uSrc, 1u);
+        bool dcOk2 = (dcSt2 == 0 && uDstAlloc.buffer != nullptr && RtlEqualUnicodeString(&uDstAlloc, &uExpLow, 0u) == 1u);
+        if (uDstAlloc.buffer) ExFreePool(uDstAlloc.buffer);
+
+        // 4. RtlUnicodeStringToInteger (decimal + 0x hex)
+        static constexpr uint16_t kDecStr[] = { u' ', u'2', u'7', u'2', 0 };
+        static constexpr uint16_t kHexStr[] = { u'0', u'x', u'D', u'3', u'8', u'0', 0 };
+        micant::abi::MicaDdkUnicodeString uDec{}, uHex{};
+        RtlInitUnicodeString(&uDec, kDecStr);
+        RtlInitUnicodeString(&uHex, kHexStr);
+        uint32_t decVal = 0u, hexVal = 0u;
+        (void)RtlUnicodeStringToInteger(&uDec, 0u, &decVal);
+        (void)RtlUnicodeStringToInteger(&uHex, 0u, &hexVal);
+
+        // 5. RtlIntegerToUnicodeString (base 10 & base 16)
+        uint16_t fmt10Buf[16]{};
+        uint16_t fmt16Buf[16]{};
+        micant::abi::MicaDdkUnicodeString uFmt10{0u, sizeof(fmt10Buf), 0u, fmt10Buf};
+        micant::abi::MicaDdkUnicodeString uFmt16{0u, sizeof(fmt16Buf), 0u, fmt16Buf};
+        int32_t itSt1 = RtlIntegerToUnicodeString(272u, 10u, &uFmt10);
+        int32_t itSt2 = RtlIntegerToUnicodeString(0x80u, 16u, &uFmt16);
+        bool intToStrOk = (itSt1 == 0 && uFmt10.length == 6u && fmt10Buf[0] == u'2' && fmt10Buf[1] == u'7' && fmt10Buf[2] == u'2' &&
+                           itSt2 == 0 && uFmt16.length == 4u && fmt16Buf[0] == u'8' && fmt16Buf[1] == u'0');
+
+        // 6. RtlFillMemoryUlong & RtlCompareMemoryUlong
+        uint32_t ulongBuf[16]{};
+        RtlFillMemoryUlong(ulongBuf, sizeof(ulongBuf), 0x4D494341u);
+        size_t fullMatch = RtlCompareMemoryUlong(ulongBuf, sizeof(ulongBuf), 0x4D494341u);
+        ulongBuf[7] = 0xDEADBEEFu; // byte offset 28
+        size_t partMatch = RtlCompareMemoryUlong(ulongBuf, sizeof(ulongBuf), 0x4D494341u);
+
+        auto* out = static_cast<micant::abi::MicaD3dD2d80WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic             = micant::abi::MICA_D3D_D2D80_MAGIC;
+        out->wdkTotalExports   = 272u;
+        out->prefixOk          = prefixOk ? 1u : 0u;
+        out->caseCharOk        = caseCharOk ? 1u : 0u;
+        out->downcaseStrOk     = (dcOk1 && dcOk2) ? 1u : 0u;
+        out->strToIntDecVal    = decVal;
+        out->strToIntHexVal    = hexVal;
+        out->intToStrOk        = intToStrOk ? 1u : 0u;
+        out->fillAndCmpUlongOk = (fullMatch == sizeof(ulongBuf) && partMatch == 28u) ? 1u : 0u;
+        out->cmpMismatchOff    = static_cast<uint32_t>(partMatch);
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaD3dD2d80WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }
