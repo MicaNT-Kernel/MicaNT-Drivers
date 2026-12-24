@@ -146,8 +146,9 @@ inline constexpr MicaApiSetStaticMapping kMicaApiSetContracts[] = {
     { "api-ms-win-core-sysinfo-l1-1-0",            "kernel32.dll" },
     { "api-ms-win-core-util-l1-1-0",               "kernel32.dll" },
 
-    // Security, Service, Eventing, RPC, Shell, Terminal Services, LAN Manager, PnP & Power API-Sets
+    // Security, Service, Eventing, RPC, Shell, Terminal Services, LAN Manager, PnP, Power, DNS & Trust API-Sets
     { "api-ms-win-core-com-l1-1-0",                "ole32.dll"    },
+    { "api-ms-win-core-dns-l1-1-0",                "dnsapi.dll"   },
     { "api-ms-win-core-power-l1-1-0",              "powrprof.dll" },
     { "api-ms-win-core-rpc-l1-1-0",                "rpcrt4.dll"   },
     { "api-ms-win-core-wts-l1-1-0",                "wtsapi32.dll" },
@@ -158,6 +159,7 @@ inline constexpr MicaApiSetStaticMapping kMicaApiSetContracts[] = {
     { "api-ms-win-net-lanman-l1-1-0",              "netapi32.dll" },
     { "api-ms-win-security-base-l1-1-0",           "advapi32.dll" },
     { "api-ms-win-security-sspi-l1-1-0",           "secur32.dll"  },
+    { "api-ms-win-security-trust-l1-1-0",          "wintrust.dll" },
     { "api-ms-win-service-management-l1-1-0",      "advapi32.dll" },
     { "api-ms-win-shcore-path-l1-1-0",             "shlwapi.dll"  },
 };

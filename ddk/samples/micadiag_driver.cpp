@@ -403,6 +403,16 @@ __declspec(dllimport) void     PoSetSystemState(uint32_t flags) noexcept;
 __declspec(dllimport) uint8_t  RtlEqualUnicodeString(
     const micant::abi::MicaDdkUnicodeString* s1, const micant::abi::MicaDdkUnicodeString* s2, uint8_t caseInSensitive
 ) noexcept;
+__declspec(dllimport) void     KeInitializeGuardedMutex(micant::abi::MicaKGuardedMutex* mutex) noexcept;
+__declspec(dllimport) void     KeAcquireGuardedMutex(micant::abi::MicaKGuardedMutex* mutex) noexcept;
+__declspec(dllimport) void     KeReleaseGuardedMutex(micant::abi::MicaKGuardedMutex* mutex) noexcept;
+__declspec(dllimport) uint8_t  KeTryToAcquireGuardedMutex(micant::abi::MicaKGuardedMutex* mutex) noexcept;
+__declspec(dllimport) int32_t  KeReadStateSemaphore(const micant::abi::MicaKSemaphore* sem) noexcept;
+__declspec(dllimport) char*    RtlIpv4AddressToStringA(const uint32_t* addr, char* outStr) noexcept;
+__declspec(dllimport) uint16_t* RtlIpv4AddressToStringW(const uint32_t* addr, uint16_t* outStr) noexcept;
+__declspec(dllimport) int32_t  RtlIpv4StringToAddressA(
+    const char* s, uint8_t strict, const char** terminator, uint32_t* outAddr
+) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -3329,6 +3339,80 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaPnpPwr76WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_DNSTRUST77_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaDnsTrust77WdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // 1. KGUARDED_MUTEX: Init -> Acquire (APC depth=1, count=0) -> TryAcquire busy-reject -> Release -> TryAcquire succeeds -> Release!
+        micant::abi::MicaKGuardedMutex gm{};
+        KeInitializeGuardedMutex(&gm);
+        bool initOk = (gm.count == 1 && gm.specialApcDisable == 0u);
+        KeAcquireGuardedMutex(&gm);
+        uint32_t apcObs = gm.specialApcDisable;
+        bool acqOk = (gm.count == 0 && apcObs == 1u && gm.ownerTid != 0u);
+        uint8_t tryBusy = KeTryToAcquireGuardedMutex(&gm);
+        KeReleaseGuardedMutex(&gm);
+        bool relOk = (gm.count == 1 && gm.specialApcDisable == 0u);
+        uint8_t tryFree = KeTryToAcquireGuardedMutex(&gm);
+        if (tryFree) KeReleaseGuardedMutex(&gm);
+
+        // 2. KSEMAPHORE + KeReadStateSemaphore: Init(1, 3) -> Read==1 -> Release(+2) -> Read==3!
+        micant::abi::MicaKSemaphore sem{};
+        KeInitializeSemaphore(&sem, 1, 3);
+        int32_t semInit = KeReadStateSemaphore(&sem);
+        (void)KeReleaseSemaphore(&sem, 0, 2, 0u);
+        int32_t semAfter = KeReadStateSemaphore(&sem);
+
+        // 3. RtlIpv4AddressToStringA / W & RtlIpv4StringToAddressA (valid + invalid reject!)
+        uint32_t ipNet = 0x0F02000Au; // 10.0.2.15
+        char ipA[32]{};
+        char* endA = RtlIpv4AddressToStringA(&ipNet, ipA);
+        static constexpr char kExpA[] = "10.0.2.15";
+        bool fmtAOk = (endA == ipA + 9);
+        for (size_t i = 0u; fmtAOk && i < 10u; ++i) {
+            if (ipA[i] != kExpA[i]) fmtAOk = false;
+        }
+
+        uint16_t ipW[32]{};
+        uint16_t* endW = RtlIpv4AddressToStringW(&ipNet, ipW);
+        bool fmtWOk = (endW == ipW + 9);
+        for (size_t i = 0u; fmtWOk && i < 10u; ++i) {
+            if (ipW[i] != static_cast<uint16_t>(kExpA[i])) fmtWOk = false;
+        }
+
+        const char* term = nullptr;
+        uint32_t parsedIp = 0u;
+        int32_t parseSt = RtlIpv4StringToAddressA("192.168.77.42", 1u, &term, &parsedIp);
+        bool parseOk = (parseSt == 0 && parsedIp == 0x2A4DA8C0u && term != nullptr && *term == '\0');
+        uint32_t badIp = 0u;
+        bool badRejOk = (RtlIpv4StringToAddressA("256.1.2.3", 1u, &term, &badIp) != 0);
+
+        auto* out = static_cast<micant::abi::MicaDnsTrust77WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic                    = micant::abi::MICA_DNS_TRUST77_MAGIC;
+        out->wdkTotalExports          = 248u;
+        out->gmutexInitAcqRelOk       = (initOk && acqOk && relOk && tryFree == 1u) ? 1u : 0u;
+        out->gmutexTryAcqBusyRejectOk = (tryBusy == 0u) ? 1u : 0u;
+        out->gmutexApcDepthObserved   = apcObs;
+        out->semReadInitialState      = static_cast<uint32_t>(semInit);
+        out->semReadAfterReleaseState = static_cast<uint32_t>(semAfter);
+        out->ipv4AnsiFmtOk            = fmtAOk ? 1u : 0u;
+        out->ipv4WideFmtOk            = fmtWOk ? 1u : 0u;
+        out->ipv4ParseOk              = parseOk ? 1u : 0u;
+        out->ipv4ParsedValue          = parsedIp;
+        out->ipv4BadRejectOk          = badRejOk ? 1u : 0u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaDnsTrust77WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }

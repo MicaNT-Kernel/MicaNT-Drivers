@@ -533,6 +533,19 @@ void Test_Milestone76_PnpPower76_And_240Wdk_ABI() {
     TEST_ASSERT(sizeof(MicaPnpPwr76WdkAuditReply) == 64u, "MicaPnpPwr76WdkAuditReply must be 64 bytes");
 }
 
+void Test_Milestone77_DnsTrust77_And_248Wdk_ABI() {
+    using namespace micant::abi;
+    TEST_ASSERT(MICA_DNS_TRUST77_MAGIC == 0x44543737u, "DT77 magic mismatch");
+    TEST_ASSERT(MICA_IOCTL_DIAG_DNSTRUST77_WDK_AUDIT == 0x002200FCu, "M77 IOCTL code mismatch");
+    TEST_ASSERT(MICA_CATADMIN_HANDLE_TAG == 0x68000000ULL, "HCATADMIN handle tag mismatch");
+    TEST_ASSERT(MICA_TRUST_E_NOSIGNATURE == 0x800B0100u, "TRUST_E_NOSIGNATURE mismatch");
+    TEST_ASSERT(sizeof(MicaKGuardedMutex) == 64u, "MicaKGuardedMutex must be 64 bytes");
+    TEST_ASSERT(sizeof(MicaDnsRecordEntry) == 192u, "MicaDnsRecordEntry must be 192 bytes");
+    TEST_ASSERT(sizeof(MicaDnsTrustOpReq) == 256u, "MicaDnsTrustOpReq must be 256 bytes");
+    TEST_ASSERT(sizeof(MicaDnsTrust77Telemetry) == 96u, "MicaDnsTrust77Telemetry must be 96 bytes");
+    TEST_ASSERT(sizeof(MicaDnsTrust77WdkAuditReply) == 64u, "MicaDnsTrust77WdkAuditReply must be 64 bytes");
+}
+
 } // namespace
 
 int main() {
@@ -554,6 +567,7 @@ int main() {
     RUN_TEST(Test_Milestone74_KernelScale74_And_224Wdk_ABI);
     RUN_TEST(Test_Milestone75_NetWts75_And_232Wdk_ABI);
     RUN_TEST(Test_Milestone76_PnpPower76_And_240Wdk_ABI);
+    RUN_TEST(Test_Milestone77_DnsTrust77_And_248Wdk_ABI);
 
     std::cout << "\n------------------------------------------------------------------------\n";
     std::cout << "Summary: " << g_Passed << " Passed, " << g_Failed << " Failed\n";

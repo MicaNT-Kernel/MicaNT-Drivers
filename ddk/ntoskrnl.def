@@ -240,3 +240,11 @@ EXPORTS
     PoUnregisterPowerSettingCallback
     PoSetSystemState
     RtlEqualUnicodeString
+    KeInitializeGuardedMutex
+    KeAcquireGuardedMutex
+    KeReleaseGuardedMutex
+    KeTryToAcquireGuardedMutex
+    KeReadStateSemaphore
+    RtlIpv4AddressToStringA
+    RtlIpv4AddressToStringW
+    RtlIpv4StringToAddressA

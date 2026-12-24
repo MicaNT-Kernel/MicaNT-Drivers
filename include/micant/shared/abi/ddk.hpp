@@ -22,6 +22,7 @@
 #include "micant/shared/abi/kernel_scale74.hpp"
 #include "micant/shared/abi/net_wts.hpp"
 #include "micant/shared/abi/pnp_power76.hpp"
+#include "micant/shared/abi/dns_trust77.hpp"
 
 namespace micant::abi {
 
