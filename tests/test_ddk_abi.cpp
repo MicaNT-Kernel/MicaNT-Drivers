@@ -546,6 +546,19 @@ void Test_Milestone77_DnsTrust77_And_248Wdk_ABI() {
     TEST_ASSERT(sizeof(MicaDnsTrust77WdkAuditReply) == 64u, "MicaDnsTrust77WdkAuditReply must be 64 bytes");
 }
 
+void Test_Milestone78_ComRt78_And_256Wdk_ABI() {
+    using namespace micant::abi;
+    TEST_ASSERT(MICA_COM_RT78_MAGIC == 0x43523738u, "CR78 magic mismatch");
+    TEST_ASSERT(MICA_IOCTL_DIAG_COMRT78_WDK_AUDIT == 0x00220100u, "M78 IOCTL code mismatch");
+    TEST_ASSERT(MICA_COM_REG_HANDLE_TAG == 0x6A000000ULL, "COM_REG handle tag mismatch");
+    TEST_ASSERT(sizeof(MicaRtlBitMap) == 16u, "MicaRtlBitMap must be 16 bytes");
+    TEST_ASSERT(sizeof(MicaComGuid16) == 16u, "MicaComGuid16 must be 16 bytes");
+    TEST_ASSERT(sizeof(MicaComClassEntry) == 128u, "MicaComClassEntry must be 128 bytes");
+    TEST_ASSERT(sizeof(MicaComRtOpReq) == 256u, "MicaComRtOpReq must be 256 bytes");
+    TEST_ASSERT(sizeof(MicaComRt78Telemetry) == 96u, "MicaComRt78Telemetry must be 96 bytes");
+    TEST_ASSERT(sizeof(MicaComRt78WdkAuditReply) == 64u, "MicaComRt78WdkAuditReply must be 64 bytes");
+}
+
 } // namespace
 
 int main() {
@@ -568,6 +581,7 @@ int main() {
     RUN_TEST(Test_Milestone75_NetWts75_And_232Wdk_ABI);
     RUN_TEST(Test_Milestone76_PnpPower76_And_240Wdk_ABI);
     RUN_TEST(Test_Milestone77_DnsTrust77_And_248Wdk_ABI);
+    RUN_TEST(Test_Milestone78_ComRt78_And_256Wdk_ABI);
 
     std::cout << "\n------------------------------------------------------------------------\n";
     std::cout << "Summary: " << g_Passed << " Passed, " << g_Failed << " Failed\n";

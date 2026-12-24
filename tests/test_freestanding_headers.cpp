@@ -36,6 +36,7 @@
 #include "micant/shared/abi/net_wts.hpp"
 #include "micant/shared/abi/pnp_power76.hpp"
 #include "micant/shared/abi/dns_trust77.hpp"
+#include "micant/shared/abi/com_runtime78.hpp"
 #include "micant/shared/prismx_rt.hpp"
 #include "micant/km/drivers/storage/nvme_baremetal.hpp"
 #include "micant/km/drivers/storage/ahci_baremetal.hpp"
@@ -196,6 +197,12 @@ static_assert(sizeof(micant::abi::MicaDnsRecordEntry) == 192, "MicaDnsRecordEntr
 static_assert(sizeof(micant::abi::MicaDnsTrustOpReq) == 256, "MicaDnsTrustOpReq must be 256 bytes");
 static_assert(sizeof(micant::abi::MicaDnsTrust77Telemetry) == 96, "MicaDnsTrust77Telemetry must be 96 bytes");
 static_assert(sizeof(micant::abi::MicaDnsTrust77WdkAuditReply) == 64, "MicaDnsTrust77WdkAuditReply must be 64 bytes");
+static_assert(sizeof(micant::abi::MicaRtlBitMap) == 16, "MicaRtlBitMap must be 16 bytes");
+static_assert(sizeof(micant::abi::MicaComGuid16) == 16, "MicaComGuid16 must be 16 bytes");
+static_assert(sizeof(micant::abi::MicaComClassEntry) == 128, "MicaComClassEntry must be 128 bytes");
+static_assert(sizeof(micant::abi::MicaComRtOpReq) == 256, "MicaComRtOpReq must be 256 bytes");
+static_assert(sizeof(micant::abi::MicaComRt78Telemetry) == 96, "MicaComRt78Telemetry must be 96 bytes");
+static_assert(sizeof(micant::abi::MicaComRt78WdkAuditReply) == 64, "MicaComRt78WdkAuditReply must be 64 bytes");
 
 static_assert(sizeof(micant::km::ntfs_baremetal::MbrPartitionEntry) == 16, "MBR entry must be 16 bytes");
 static_assert(sizeof(micant::km::ntfs_baremetal::MbrSector) == 512, "MBR sector must be 512 bytes");

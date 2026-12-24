@@ -248,3 +248,11 @@ EXPORTS
     RtlIpv4AddressToStringA
     RtlIpv4AddressToStringW
     RtlIpv4StringToAddressA
+    RtlIpv6AddressToStringA
+    RtlIpv6AddressToStringW
+    RtlIpv6StringToAddressA
+    RtlInitializeBitMap
+    RtlSetBits
+    RtlClearBits
+    RtlFindClearBitsAndSet
+    RtlNumberOfSetBits

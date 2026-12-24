@@ -39,6 +39,7 @@ REQUIRED_CANONICAL_FILES = [
     "include/micant/shared/abi/net_wts.hpp",
     "include/micant/shared/abi/pnp_power76.hpp",
     "include/micant/shared/abi/dns_trust77.hpp",
+    "include/micant/shared/abi/com_runtime78.hpp",
     "include/micant/shared/prismx_rt.hpp",
     "include/micant/shared/ntdef.hpp",
     "include/micant/shared/ntstatus.hpp",

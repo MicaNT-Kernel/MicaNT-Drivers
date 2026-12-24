@@ -413,6 +413,16 @@ __declspec(dllimport) uint16_t* RtlIpv4AddressToStringW(const uint32_t* addr, ui
 __declspec(dllimport) int32_t  RtlIpv4StringToAddressA(
     const char* s, uint8_t strict, const char** terminator, uint32_t* outAddr
 ) noexcept;
+__declspec(dllimport) char*     RtlIpv6AddressToStringA(const uint8_t addr[16], char* outStr) noexcept;
+__declspec(dllimport) uint16_t* RtlIpv6AddressToStringW(const uint8_t addr[16], uint16_t* outStr) noexcept;
+__declspec(dllimport) int32_t   RtlIpv6StringToAddressA(
+    const char* s, const char** terminator, uint8_t outAddr[16]
+) noexcept;
+__declspec(dllimport) void     RtlInitializeBitMap(micant::abi::MicaRtlBitMap* bitMapHeader, uint32_t* bitMapBuffer, uint32_t sizeOfBitMap) noexcept;
+__declspec(dllimport) void     RtlSetBits(micant::abi::MicaRtlBitMap* bitMapHeader, uint32_t startingIndex, uint32_t numberToSet) noexcept;
+__declspec(dllimport) void     RtlClearBits(micant::abi::MicaRtlBitMap* bitMapHeader, uint32_t startingIndex, uint32_t numberToClear) noexcept;
+__declspec(dllimport) uint32_t RtlFindClearBitsAndSet(micant::abi::MicaRtlBitMap* bitMapHeader, uint32_t numberToFind, uint32_t hintIndex) noexcept;
+__declspec(dllimport) uint32_t RtlNumberOfSetBits(const micant::abi::MicaRtlBitMap* bitMapHeader) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -3413,6 +3423,95 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaDnsTrust77WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    // Milestone 78: Landmark 256-Export (2^8) WDK Audit (RFC 5952 IPv6 + RTL_BITMAP)
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_COMRT78_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaComRt78WdkAuditReply)) {
+            irp->ioStatus.status      = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // 1. RFC 5952 IPv6 formatting: loopback ::1 (ANSI + Wide) & link-local fe80::5054:ff:fe12:3456
+        uint8_t ip6Loop[16]{};
+        ip6Loop[15] = 1u;
+        char fmtLoopA[48]{};
+        char* endLoopA = RtlIpv6AddressToStringA(ip6Loop, fmtLoopA);
+        static constexpr char kExpLoop[] = "::1";
+        bool loopAOk = (endLoopA == fmtLoopA + 3);
+        for (size_t i = 0u; loopAOk && i < 4u; ++i) {
+            if (fmtLoopA[i] != kExpLoop[i]) loopAOk = false;
+        }
+
+        uint16_t fmtLoopW[48]{};
+        uint16_t* endLoopW = RtlIpv6AddressToStringW(ip6Loop, fmtLoopW);
+        bool loopWOk = (endLoopW == fmtLoopW + 3);
+        for (size_t i = 0u; loopWOk && i < 4u; ++i) {
+            if (fmtLoopW[i] != static_cast<uint16_t>(kExpLoop[i])) loopWOk = false;
+        }
+
+        const uint8_t ip6Ll[16] = {
+            0xFE, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x50, 0x54, 0x00, 0xFF, 0xFE, 0x12, 0x34, 0x56
+        };
+        char fmtLlA[48]{};
+        char* endLlA = RtlIpv6AddressToStringA(ip6Ll, fmtLlA);
+        static constexpr char kExpLl[] = "fe80::5054:ff:fe12:3456";
+        bool llAOk = (endLlA == fmtLlA + 23);
+        for (size_t i = 0u; llAOk && i < 24u; ++i) {
+            if (fmtLlA[i] != kExpLl[i]) llAOk = false;
+        }
+
+        // 2. IPv6 parsing: valid "2001:db8::78" + invalid double-"::" rejection
+        const char* term = nullptr;
+        uint8_t parsed16[16]{};
+        int32_t parseSt = RtlIpv6StringToAddressA("2001:db8::78", &term, parsed16);
+        const uint8_t expParsed[16] = {
+            0x20, 0x01, 0x0D, 0xB8, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x78
+        };
+        bool parseOk = (parseSt == 0 && term != nullptr && *term == '\0');
+        for (size_t i = 0u; parseOk && i < 16u; ++i) {
+            if (parsed16[i] != expParsed[i]) parseOk = false;
+        }
+        uint8_t bad16[16]{};
+        bool badRejOk = (RtlIpv6StringToAddressA("2001::db8::1", &term, bad16) != 0);
+
+        // 3. RTL_BITMAP: 64 bits -> Set(0,12) & Set(20,8) -> Pop=20 -> Clear(4,4) -> Pop=16 ->
+        //    FindClearBitsAndSet(4, 0) == 4 -> Pop=20 -> FindClearBitsAndSet(40, 0) == 0xFFFFFFFF!
+        uint32_t bmStorage[4]{};
+        micant::abi::MicaRtlBitMap bm{};
+        RtlInitializeBitMap(&bm, bmStorage, 64u);
+        RtlSetBits(&bm, 0u, 12u);
+        RtlSetBits(&bm, 20u, 8u);
+        uint32_t pop1 = RtlNumberOfSetBits(&bm);
+        RtlClearBits(&bm, 4u, 4u);
+        uint32_t pop2 = RtlNumberOfSetBits(&bm);
+        uint32_t foundIdx = RtlFindClearBitsAndSet(&bm, 4u, 0u);
+        uint32_t pop3 = RtlNumberOfSetBits(&bm);
+        uint32_t exhaustIdx = RtlFindClearBitsAndSet(&bm, 40u, 0u);
+
+        auto* out = static_cast<micant::abi::MicaComRt78WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic                  = micant::abi::MICA_COM_RT78_MAGIC;
+        out->wdkTotalExports        = 256u;
+        out->ipv6LoopbackFmtOk      = loopAOk ? 1u : 0u;
+        out->ipv6LinkLocalFmtOk     = llAOk ? 1u : 0u;
+        out->ipv6WideFmtOk          = loopWOk ? 1u : 0u;
+        out->ipv6ParseOk            = parseOk ? 1u : 0u;
+        out->ipv6BadRejectOk        = badRejOk ? 1u : 0u;
+        out->bitmapInitSetClearOk   = (pop1 == 20u && pop2 == 16u && pop3 == 20u) ? 1u : 0u;
+        out->bitmapFindAndSetIdx    = foundIdx;
+        out->bitmapPopcountObserved = pop3;
+        out->bitmapExhaustRejectOk  = (exhaustIdx == 0xFFFFFFFFu) ? 1u : 0u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaComRt78WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }
