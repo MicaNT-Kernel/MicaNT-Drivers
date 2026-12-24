@@ -26,6 +26,7 @@
 #include "micant/shared/abi/com_runtime78.hpp"
 #include "micant/shared/abi/dwm_dxgi79.hpp"
 #include "micant/shared/abi/d3d_d2d80.hpp"
+#include "micant/shared/abi/d3d12_dwrite81.hpp"
 
 namespace micant::abi {
 

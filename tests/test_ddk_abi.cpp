@@ -587,6 +587,18 @@ void Test_Milestone80_D3dD2d80_And_272Wdk_ABI() {
     TEST_ASSERT(sizeof(MicaD3dD2d80WdkAuditReply) == 64u, "MicaD3dD2d80WdkAuditReply must be 64 bytes");
 }
 
+void Test_Milestone81_D3d12DWrite81_And_280Wdk_ABI() {
+    using namespace micant::abi;
+    TEST_ASSERT(MICA_D3D12_DWRITE81_MAGIC == 0x44313831u, "D181 magic mismatch");
+    TEST_ASSERT(MICA_IOCTL_DIAG_D3D12DW81_WDK_AUDIT == 0x0022010Cu, "M81 IOCTL code mismatch");
+    TEST_ASSERT(MICA_D3D12_DEV_HANDLE_TAG == 0x74000000ULL, "D3D12_DEV handle tag mismatch");
+    TEST_ASSERT(MICA_D3D12_FENCE_HANDLE_TAG == 0x76000000ULL, "D3D12_FENCE handle tag mismatch");
+    TEST_ASSERT(sizeof(MicaD3d12DevInfo) == 64u, "MicaD3d12DevInfo must be 64 bytes");
+    TEST_ASSERT(sizeof(MicaD3d12DWriteOpReq) == 256u, "MicaD3d12DWriteOpReq must be 256 bytes");
+    TEST_ASSERT(sizeof(MicaD3d12DWrite81Telemetry) == 96u, "MicaD3d12DWrite81Telemetry must be 96 bytes");
+    TEST_ASSERT(sizeof(MicaD3d12DWrite81WdkAuditReply) == 64u, "MicaD3d12DWrite81WdkAuditReply must be 64 bytes");
+}
+
 } // namespace
 
 int main() {
@@ -612,6 +624,7 @@ int main() {
     RUN_TEST(Test_Milestone78_ComRt78_And_256Wdk_ABI);
     RUN_TEST(Test_Milestone79_DwmDxgi79_And_264Wdk_ABI);
     RUN_TEST(Test_Milestone80_D3dD2d80_And_272Wdk_ABI);
+    RUN_TEST(Test_Milestone81_D3d12DWrite81_And_280Wdk_ABI);
 
     std::cout << "\n------------------------------------------------------------------------\n";
     std::cout << "Summary: " << g_Passed << " Passed, " << g_Failed << " Failed\n";

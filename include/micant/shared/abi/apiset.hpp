@@ -157,8 +157,10 @@ inline constexpr MicaApiSetStaticMapping kMicaApiSetContracts[] = {
     { "api-ms-win-core-wts-l1-1-0",                "wtsapi32.dll" },
     { "api-ms-win-d2d1-l1-1-0",                    "d2d1.dll"     },
     { "api-ms-win-d3d11-l1-1-0",                   "d3d11.dll"    },
+    { "api-ms-win-d3d12-l1-1-0",                   "d3d12.dll"    },
     { "api-ms-win-devices-config-l1-1-1",          "setupapi.dll" },
     { "api-ms-win-dwmapi-l1-1-0",                  "dwmapi.dll"   },
+    { "api-ms-win-dwrite-l1-1-0",                  "dwrite.dll"   },
     { "api-ms-win-dxgi-l1-1-0",                    "dxgi.dll"     },
     { "api-ms-win-eventing-consumer-l1-1-0",       "wevtapi.dll"  },
     { "api-ms-win-eventing-provider-l1-1-0",       "advapi32.dll" },
@@ -460,6 +462,10 @@ inline bool resolveApiSetHostAscii(
             resolvedHost = "d3d11.dll";
         } else if (apiSetStartsWithIgnoreCase(dllNameAscii, "api-ms-win-d2d1-")) {
             resolvedHost = "d2d1.dll";
+        } else if (apiSetStartsWithIgnoreCase(dllNameAscii, "api-ms-win-d3d12-")) {
+            resolvedHost = "d3d12.dll";
+        } else if (apiSetStartsWithIgnoreCase(dllNameAscii, "api-ms-win-dwrite-")) {
+            resolvedHost = "dwrite.dll";
         } else {
             return false;
         }

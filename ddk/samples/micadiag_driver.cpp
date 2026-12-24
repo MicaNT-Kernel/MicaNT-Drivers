@@ -455,6 +455,36 @@ __declspec(dllimport) int32_t  RtlIntegerToUnicodeString(
 ) noexcept;
 __declspec(dllimport) size_t   RtlCompareMemoryUlong(void* source, size_t length, uint32_t pattern) noexcept;
 __declspec(dllimport) void     RtlFillMemoryUlong(void* destination, size_t length, uint32_t pattern) noexcept;
+__declspec(dllimport) uint32_t RtlComputeCrc32(uint32_t partialCrc, const void* buffer, size_t length) noexcept;
+__declspec(dllimport) char     RtlUpperChar(char ch) noexcept;
+__declspec(dllimport) int32_t  RtlCompareString(
+    const micant::abi::MicaDdkAnsiString* s1,
+    const micant::abi::MicaDdkAnsiString* s2,
+    uint8_t caseInSensitive
+) noexcept;
+__declspec(dllimport) uint8_t  RtlEqualString(
+    const micant::abi::MicaDdkAnsiString* s1,
+    const micant::abi::MicaDdkAnsiString* s2,
+    uint8_t caseInSensitive
+) noexcept;
+__declspec(dllimport) void     RtlCopyString(
+    micant::abi::MicaDdkAnsiString* dst,
+    const micant::abi::MicaDdkAnsiString* src
+) noexcept;
+__declspec(dllimport) void     RtlUpperString(
+    micant::abi::MicaDdkAnsiString* dst,
+    const micant::abi::MicaDdkAnsiString* src
+) noexcept;
+__declspec(dllimport) uint8_t  RtlPrefixString(
+    const micant::abi::MicaDdkAnsiString* s1,
+    const micant::abi::MicaDdkAnsiString* s2,
+    uint8_t caseInSensitive
+) noexcept;
+__declspec(dllimport) int32_t  RtlInt64ToUnicodeString(
+    uint64_t value,
+    uint32_t base,
+    micant::abi::MicaDdkUnicodeString* str
+) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -3691,6 +3721,93 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaD3dD2d80WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    // Milestone 81: Landmark 280-Export Unique WDK Audit (+8 CRC32, ANSI STRING & 64-Bit Int-to-Unicode Exports)
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_D3D12DW81_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaD3d12DWrite81WdkAuditReply)) {
+            irp->ioStatus.status      = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // 1. RtlComputeCrc32: standard IEEE 802.3 test vector "123456789" -> 0xCBF43926 + incremental chaining!
+        static constexpr char kCrcVec[] = "123456789";
+        uint32_t crcFull  = RtlComputeCrc32(0u, kCrcVec, 9u);
+        uint32_t crcPart1 = RtlComputeCrc32(0u, kCrcVec, 4u);
+        uint32_t crcChain = RtlComputeCrc32(crcPart1, kCrcVec + 4, 5u);
+        uint32_t crcObs   = (crcFull == crcChain) ? crcFull : 0u;
+
+        // 2. RtlUpperChar
+        bool upperCharOk = (RtlUpperChar('a') == 'A') &&
+                           (RtlUpperChar('z') == 'Z') &&
+                           (RtlUpperChar('7') == '7') &&
+                           (RtlUpperChar('_') == '_');
+
+        // 3. RtlEqualString & RtlCompareString (case-sensitive + case-insensitive)
+        micant::abi::MicaDdkAnsiString aMixed{}, aLower{}, aUpper{}, aLess{};
+        RtlInitAnsiString(&aMixed, "MicaD3d12");
+        RtlInitAnsiString(&aLower, "micad3d12");
+        RtlInitAnsiString(&aUpper, "MICAD3D12");
+        RtlInitAnsiString(&aLess,  "MicaD3d11");
+        bool strEqCmpOk = (RtlEqualString(&aMixed, &aLower, 0u) == 0u) &&
+                          (RtlEqualString(&aMixed, &aLower, 1u) == 1u) &&
+                          (RtlCompareString(&aMixed, &aLower, 1u) == 0) &&
+                          (RtlCompareString(&aMixed, &aLess, 0u) > 0) &&
+                          (RtlCompareString(&aLess, &aMixed, 0u) < 0);
+
+        // 4. RtlCopyString & RtlUpperString
+        char copyBuf[16]{};
+        char upBuf[16]{};
+        micant::abi::MicaDdkAnsiString aCopy{0u, sizeof(copyBuf), 0u, copyBuf};
+        micant::abi::MicaDdkAnsiString aUp{0u, sizeof(upBuf), 0u, upBuf};
+        RtlCopyString(&aCopy, &aMixed);
+        RtlUpperString(&aUp, &aCopy);
+        bool strCopyUpperOk = (aCopy.length == aMixed.length) &&
+                              (RtlEqualString(&aCopy, &aMixed, 0u) == 1u) &&
+                              (RtlEqualString(&aUp, &aUpper, 0u) == 1u);
+
+        // 5. RtlPrefixString (case-sensitive + case-insensitive)
+        micant::abi::MicaDdkAnsiString aPfxExact{}, aPfxLow{};
+        RtlInitAnsiString(&aPfxExact, "MicaD3d");
+        RtlInitAnsiString(&aPfxLow,   "micad3d");
+        bool strPrefixOk = (RtlPrefixString(&aPfxExact, &aMixed, 0u) == 1u) &&
+                           (RtlPrefixString(&aPfxLow, &aMixed, 0u) == 0u) &&
+                           (RtlPrefixString(&aPfxLow, &aMixed, 1u) == 1u);
+
+        // 6. RtlInt64ToUnicodeString (base 16 & base 10 across full >32-bit 64-bit values!)
+        uint16_t hex64Buf[32]{};
+        uint16_t dec64Buf[32]{};
+        micant::abi::MicaDdkUnicodeString uHex64{0u, sizeof(hex64Buf), 0u, hex64Buf};
+        micant::abi::MicaDdkUnicodeString uDec64{0u, sizeof(dec64Buf), 0u, dec64Buf};
+        int32_t stHex = RtlInt64ToUnicodeString(0x0000123456789ABCULL, 16u, &uHex64);
+        int32_t stDec = RtlInt64ToUnicodeString(9876543210ULL, 10u, &uDec64);
+        static constexpr uint16_t kExpHex64[] = { u'1',u'2',u'3',u'4',u'5',u'6',u'7',u'8',u'9',u'A',u'B',u'C', 0 };
+        static constexpr uint16_t kExpDec64[] = { u'9',u'8',u'7',u'6',u'5',u'4',u'3',u'2',u'1',u'0', 0 };
+        micant::abi::MicaDdkUnicodeString uExpHex{}, uExpDec{};
+        RtlInitUnicodeString(&uExpHex, kExpHex64);
+        RtlInitUnicodeString(&uExpDec, kExpDec64);
+        bool hex64Ok = (stHex == 0 && RtlEqualUnicodeString(&uHex64, &uExpHex, 0u) == 1u);
+        bool dec64Ok = (stDec == 0 && RtlEqualUnicodeString(&uDec64, &uExpDec, 0u) == 1u);
+
+        auto* out = static_cast<micant::abi::MicaD3d12DWrite81WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic           = micant::abi::MICA_D3D12_DWRITE81_MAGIC;
+        out->wdkTotalExports = 280u;
+        out->crc32Observed   = crcObs;
+        out->upperCharOk     = upperCharOk ? 1u : 0u;
+        out->strEqCmpOk      = strEqCmpOk ? 1u : 0u;
+        out->strCopyUpperOk  = strCopyUpperOk ? 1u : 0u;
+        out->strPrefixOk     = strPrefixOk ? 1u : 0u;
+        out->int64UniHexOk   = hex64Ok ? 1u : 0u;
+        out->int64UniDecOk   = dec64Ok ? 1u : 0u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaD3d12DWrite81WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }

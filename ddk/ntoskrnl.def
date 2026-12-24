@@ -272,3 +272,11 @@ EXPORTS
     RtlIntegerToUnicodeString
     RtlCompareMemoryUlong
     RtlFillMemoryUlong
+    RtlComputeCrc32
+    RtlUpperChar
+    RtlEqualString
+    RtlCompareString
+    RtlCopyString
+    RtlUpperString
+    RtlPrefixString
+    RtlInt64ToUnicodeString
