@@ -146,7 +146,7 @@ inline constexpr MicaApiSetStaticMapping kMicaApiSetContracts[] = {
     { "api-ms-win-core-sysinfo-l1-1-0",            "kernel32.dll" },
     { "api-ms-win-core-util-l1-1-0",               "kernel32.dll" },
 
-    // Security, Service, Eventing, RPC, Shell, Terminal Services, LAN Manager, PnP, Power, DNS, Trust & COM/WinRT API-Sets
+    // Security, Service, Eventing, RPC, Shell, Terminal Services, LAN Manager, PnP, Power, DNS, Trust, COM/WinRT & DWM/DXGI API-Sets
     { "api-ms-win-core-com-l1-1-0",                "combase.dll"  },
     { "api-ms-win-core-dns-l1-1-0",                "dnsapi.dll"   },
     { "api-ms-win-core-power-l1-1-0",              "powrprof.dll" },
@@ -156,6 +156,8 @@ inline constexpr MicaApiSetStaticMapping kMicaApiSetContracts[] = {
     { "api-ms-win-core-winrt-string-l1-1-0",       "combase.dll"  },
     { "api-ms-win-core-wts-l1-1-0",                "wtsapi32.dll" },
     { "api-ms-win-devices-config-l1-1-1",          "setupapi.dll" },
+    { "api-ms-win-dwmapi-l1-1-0",                  "dwmapi.dll"   },
+    { "api-ms-win-dxgi-l1-1-0",                    "dxgi.dll"     },
     { "api-ms-win-eventing-consumer-l1-1-0",       "wevtapi.dll"  },
     { "api-ms-win-eventing-provider-l1-1-0",       "advapi32.dll" },
     { "api-ms-win-eventlog-legacy-l1-1-0",         "advapi32.dll" },
@@ -448,6 +450,10 @@ inline bool resolveApiSetHostAscii(
             resolvedHost = "user32.dll";
         } else if (apiSetStartsWithIgnoreCase(dllNameAscii, "api-ms-win-mm-")) {
             resolvedHost = "winmm.dll";
+        } else if (apiSetStartsWithIgnoreCase(dllNameAscii, "api-ms-win-dwmapi-")) {
+            resolvedHost = "dwmapi.dll";
+        } else if (apiSetStartsWithIgnoreCase(dllNameAscii, "api-ms-win-dxgi-")) {
+            resolvedHost = "dxgi.dll";
         } else {
             return false;
         }

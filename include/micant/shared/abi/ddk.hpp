@@ -24,6 +24,7 @@
 #include "micant/shared/abi/pnp_power76.hpp"
 #include "micant/shared/abi/dns_trust77.hpp"
 #include "micant/shared/abi/com_runtime78.hpp"
+#include "micant/shared/abi/dwm_dxgi79.hpp"
 
 namespace micant::abi {
 

@@ -423,6 +423,14 @@ __declspec(dllimport) void     RtlSetBits(micant::abi::MicaRtlBitMap* bitMapHead
 __declspec(dllimport) void     RtlClearBits(micant::abi::MicaRtlBitMap* bitMapHeader, uint32_t startingIndex, uint32_t numberToClear) noexcept;
 __declspec(dllimport) uint32_t RtlFindClearBitsAndSet(micant::abi::MicaRtlBitMap* bitMapHeader, uint32_t numberToFind, uint32_t hintIndex) noexcept;
 __declspec(dllimport) uint32_t RtlNumberOfSetBits(const micant::abi::MicaRtlBitMap* bitMapHeader) noexcept;
+__declspec(dllimport) uint32_t RtlFindClearBits(const micant::abi::MicaRtlBitMap* bitMapHeader, uint32_t numberToFind, uint32_t hintIndex) noexcept;
+__declspec(dllimport) uint32_t RtlFindSetBits(const micant::abi::MicaRtlBitMap* bitMapHeader, uint32_t numberToFind, uint32_t hintIndex) noexcept;
+__declspec(dllimport) uint32_t RtlFindSetBitsAndClear(micant::abi::MicaRtlBitMap* bitMapHeader, uint32_t numberToFind, uint32_t hintIndex) noexcept;
+__declspec(dllimport) uint8_t  RtlAreBitsSet(const micant::abi::MicaRtlBitMap* bitMapHeader, uint32_t startingIndex, uint32_t length) noexcept;
+__declspec(dllimport) uint8_t  RtlAreBitsClear(const micant::abi::MicaRtlBitMap* bitMapHeader, uint32_t startingIndex, uint32_t length) noexcept;
+__declspec(dllimport) void     RtlSetAllBits(micant::abi::MicaRtlBitMap* bitMapHeader) noexcept;
+__declspec(dllimport) void     RtlClearAllBits(micant::abi::MicaRtlBitMap* bitMapHeader) noexcept;
+__declspec(dllimport) uint32_t RtlNumberOfClearBits(const micant::abi::MicaRtlBitMap* bitMapHeader) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -3512,6 +3520,60 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaComRt78WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    // Milestone 79: Landmark 264-Export WDK Audit (Complete RTL_BITMAP Suite)
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_DWMDXGI79_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaDwmDxgi79WdkAuditReply)) {
+            irp->ioStatus.status      = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        uint32_t storage[4]{};
+        micant::abi::MicaRtlBitMap bm{};
+        RtlInitializeBitMap(&bm, storage, 64u);
+
+        RtlSetAllBits(&bm);
+        bool setAllOk = (RtlAreBitsSet(&bm, 0u, 64u) == 1u && RtlNumberOfClearBits(&bm) == 0u);
+
+        RtlClearAllBits(&bm);
+        bool clrAllOk = (RtlAreBitsClear(&bm, 0u, 64u) == 1u && RtlNumberOfClearBits(&bm) == 64u);
+
+        // Set [0..9] (10 bits) and [24..31] (8 bits) => 18 set, 46 clear
+        RtlSetBits(&bm, 0u, 10u);
+        RtlSetBits(&bm, 24u, 8u);
+        uint32_t findClrIdx = RtlFindClearBits(&bm, 8u, 0u);          // Expected: 10 (does NOT mutate!)
+        bool clrPreserved   = (RtlAreBitsClear(&bm, 10u, 8u) == 1u);
+        uint32_t findSetIdx = RtlFindSetBits(&bm, 8u, 12u);           // Expected: 24 (does NOT mutate!)
+        uint32_t numClrPre  = RtlNumberOfClearBits(&bm);              // Expected: 46
+
+        // Straddling [8..11] (bits 8,9 set; 10,11 clear) => both AreBitsSet & AreBitsClear MUST return 0!
+        bool negOk = (RtlAreBitsSet(&bm, 8u, 4u) == 0u && RtlAreBitsClear(&bm, 8u, 4u) == 0u);
+
+        uint32_t findSetClrIdx = RtlFindSetBitsAndClear(&bm, 8u, 12u); // Expected: 24 (clears [24..31]!)
+        bool clearedNow        = (RtlAreBitsClear(&bm, 24u, 8u) == 1u);
+        uint32_t numClrPost    = RtlNumberOfClearBits(&bm);            // Expected: 54
+
+        auto* out = static_cast<micant::abi::MicaDwmDxgi79WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic                 = micant::abi::MICA_DWM_DXGI79_MAGIC;
+        out->wdkTotalExports       = 264u;
+        out->setAllAndAreSetOk     = setAllOk ? 1u : 0u;
+        out->clearAllAndAreClearOk = (clrAllOk && clrPreserved && clearedNow) ? 1u : 0u;
+        out->findClearIdx          = findClrIdx;
+        out->findSetIdx            = findSetIdx;
+        out->findSetAndClearIdx    = findSetClrIdx;
+        out->numClearBefore        = numClrPre;
+        out->numClearAfter         = numClrPost;
+        out->rangeNegCheckOk       = negOk ? 1u : 0u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaDwmDxgi79WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }

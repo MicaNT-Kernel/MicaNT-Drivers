@@ -256,3 +256,11 @@ EXPORTS
     RtlClearBits
     RtlFindClearBitsAndSet
     RtlNumberOfSetBits
+    RtlFindClearBits
+    RtlFindSetBits
+    RtlFindSetBitsAndClear
+    RtlAreBitsSet
+    RtlAreBitsClear
+    RtlSetAllBits
+    RtlClearAllBits
+    RtlNumberOfClearBits

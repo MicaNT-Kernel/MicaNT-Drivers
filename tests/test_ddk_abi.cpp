@@ -559,6 +559,21 @@ void Test_Milestone78_ComRt78_And_256Wdk_ABI() {
     TEST_ASSERT(sizeof(MicaComRt78WdkAuditReply) == 64u, "MicaComRt78WdkAuditReply must be 64 bytes");
 }
 
+void Test_Milestone79_DwmDxgi79_And_264Wdk_ABI() {
+    using namespace micant::abi;
+    TEST_ASSERT(MICA_DWM_DXGI79_MAGIC == 0x44443739u, "DD79 magic mismatch");
+    TEST_ASSERT(MICA_IOCTL_DIAG_DWMDXGI79_WDK_AUDIT == 0x00220104u, "M79 IOCTL code mismatch");
+    TEST_ASSERT(MICA_DWM_THUMB_HANDLE_TAG == 0x6C000000ULL, "DWM_THUMB handle tag mismatch");
+    TEST_ASSERT(MICA_DXGI_SWAPCHAIN_HANDLE_TAG == 0x6E000000ULL, "DXGI_SWAPCHAIN handle tag mismatch");
+    TEST_ASSERT(sizeof(MicaDwmTimingReply) == 40u, "MicaDwmTimingReply must be 40 bytes");
+    TEST_ASSERT(sizeof(MicaDxgiAdapterInfo) == 128u, "MicaDxgiAdapterInfo must be 128 bytes");
+    TEST_ASSERT(sizeof(MicaDxgiOutputInfo) == 96u, "MicaDxgiOutputInfo must be 96 bytes");
+    TEST_ASSERT(sizeof(MicaDxgiSwapChainInfo) == 72u, "MicaDxgiSwapChainInfo must be 72 bytes");
+    TEST_ASSERT(sizeof(MicaDwmDxgiOpReq) == 256u, "MicaDwmDxgiOpReq must be 256 bytes");
+    TEST_ASSERT(sizeof(MicaDwmDxgi79Telemetry) == 96u, "MicaDwmDxgi79Telemetry must be 96 bytes");
+    TEST_ASSERT(sizeof(MicaDwmDxgi79WdkAuditReply) == 64u, "MicaDwmDxgi79WdkAuditReply must be 64 bytes");
+}
+
 } // namespace
 
 int main() {
@@ -582,6 +597,7 @@ int main() {
     RUN_TEST(Test_Milestone76_PnpPower76_And_240Wdk_ABI);
     RUN_TEST(Test_Milestone77_DnsTrust77_And_248Wdk_ABI);
     RUN_TEST(Test_Milestone78_ComRt78_And_256Wdk_ABI);
+    RUN_TEST(Test_Milestone79_DwmDxgi79_And_264Wdk_ABI);
 
     std::cout << "\n------------------------------------------------------------------------\n";
     std::cout << "Summary: " << g_Passed << " Passed, " << g_Failed << " Failed\n";
