@@ -1035,7 +1035,20 @@ void Test_Milestone112_Landmark162Dlls_And_528Wdk_ABI() {
     TEST_ASSERT(sizeof(MicaKsDbgAviRnsOpReq) == 256u, "MicaKsDbgAviRnsOpReq must be 256 bytes");
     TEST_ASSERT(sizeof(MicaM112Telemetry) == 96u, "MicaM112Telemetry must be 96 bytes");
     TEST_ASSERT(sizeof(MicaM112WdkAuditReply) == 64u, "MicaM112WdkAuditReply must be 64 bytes");
-    TEST_ASSERT(MICA_APISET_CONTRACT_COUNT == 177u, "API-Set v6 count must be 177");
+    TEST_ASSERT(MICA_APISET_CONTRACT_COUNT >= 177u, "API-Set v6 count must be >= 177");
+}
+
+void Test_Milestone113_166Dlls_And_Landmark536Wdk_ABI() {
+    using namespace micant::abi;
+    TEST_ASSERT(MICA_M113_MAGIC == 0x4D313133u, "M113 magic mismatch");
+    TEST_ASSERT(MICA_IOCTL_DIAG_M113_WDK_AUDIT == 0x0022018Cu, "M113 IOCTL code mismatch");
+    TEST_ASSERT(MICA_RTM_HANDLE_TAG == 0xFF190000ULL, "RTM handle tag mismatch");
+    TEST_ASSERT(MICA_MAPI_HANDLE_TAG == 0xFF1A0000ULL, "MAPI handle tag mismatch");
+    TEST_ASSERT(MICA_RTMENUM_HANDLE_TAG == 0xFF1B0000ULL, "RTMENUM handle tag mismatch");
+    TEST_ASSERT(sizeof(MicaRtmPatMapiXi9OpReq) == 256u, "MicaRtmPatMapiXi9OpReq must be 256 bytes");
+    TEST_ASSERT(sizeof(MicaM113Telemetry) == 96u, "MicaM113Telemetry must be 96 bytes");
+    TEST_ASSERT(sizeof(MicaM113WdkAuditReply) == 64u, "MicaM113WdkAuditReply must be 64 bytes");
+    TEST_ASSERT(MICA_APISET_CONTRACT_COUNT == 181u, "API-Set v6 count must be 181");
 }
 
 } // namespace
@@ -1095,6 +1108,7 @@ int main() {
     RUN_TEST(Test_Milestone110_Landmark512Wdk_154Dlls_ABI);
     RUN_TEST(Test_Milestone111_158Dlls_And_520Wdk_ABI);
     RUN_TEST(Test_Milestone112_Landmark162Dlls_And_528Wdk_ABI);
+    RUN_TEST(Test_Milestone113_166Dlls_And_Landmark536Wdk_ABI);
 
     std::cout << "\n------------------------------------------------------------------------\n";
     std::cout << "Summary: " << g_Passed << " Passed, " << g_Failed << " Failed\n";

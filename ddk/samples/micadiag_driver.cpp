@@ -878,6 +878,14 @@ __declspec(dllimport) void                        IoSetNextIrpStackLocation(mica
 __declspec(dllimport) micant::abi::MicaIrp*       IoBuildSynchronousFsdRequest(uint32_t majorFn, micant::abi::MicaDeviceObject* devObj, void* buf, uint32_t len, int64_t* startOff, void* evt, micant::abi::MicaIoStatusBlock* iosb) noexcept;
 __declspec(dllimport) micant::abi::MicaIrp*       IoBuildAsynchronousFsdRequest(uint32_t majorFn, micant::abi::MicaDeviceObject* devObj, void* buf, uint32_t len, int64_t* startOff, micant::abi::MicaIoStatusBlock* iosb) noexcept;
 __declspec(dllimport) micant::abi::MicaIrp*       IoBuildDeviceIoControlRequest(uint32_t ioctl, micant::abi::MicaDeviceObject* devObj, void* inBuf, uint32_t inLen, void* outBuf, uint32_t outLen, uint8_t internalDevIoctl, void* evt, micant::abi::MicaIoStatusBlock* iosb) noexcept;
+__declspec(dllimport) uint64_t*                   MmGetMdlPfnArray(micant::abi::MicaWdkMdl* mdl) noexcept;
+__declspec(dllimport) void                        IoMarkIrpPending(micant::abi::MicaIrp* irp) noexcept;
+__declspec(dllimport) micant::abi::MicaIrp*       IoGetTopLevelIrp() noexcept;
+__declspec(dllimport) void                        IoSetTopLevelIrp(micant::abi::MicaIrp* irp) noexcept;
+__declspec(dllimport) uint32_t                    IoGetRequestorProcessId(const micant::abi::MicaIrp* irp) noexcept;
+__declspec(dllimport) void                        IoReuseIrp(micant::abi::MicaIrp* irp, int32_t status) noexcept;
+__declspec(dllimport) uint8_t                     IoCancelIrp(micant::abi::MicaIrp* irp) noexcept;
+__declspec(dllimport) uint64_t                    PsGetThreadId(void* thread) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -6526,6 +6534,67 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM112WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M113_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM113WdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 8 new Milestone 113 LANDMARK 536 Ring-0 WDK Exports (528 -> 536 WDK, 532 micadiag.sys IAT!)
+        micant::abi::MicaWdkMdl mdl{};
+        mdl.magic       = 0x4D444C36u;
+        mdl.pfnArray[0] = 0x113000ULL;
+        mdl.pfnArray[1] = 0x114000ULL;
+        uint64_t* pfns = MmGetMdlPfnArray(&mdl);
+
+        micant::abi::MicaIrp localIrp{};
+        IoInitializeIrp(&localIrp, IoSizeOfIrp(2), 2);
+        IoSetNextIrpStackLocation(&localIrp);
+        IoMarkIrpPending(&localIrp);
+        auto* curSp = IoGetCurrentIrpStackLocation(&localIrp);
+        bool mdlPfnPendOk = (pfns == mdl.pfnArray && pfns[0] == 0x113000ULL && pfns[1] == 0x114000ULL &&
+                             localIrp.pendingReturned == 1u && curSp != nullptr &&
+                             (curSp->control & micant::abi::MICA_SL_PENDING_RETURNED) != 0u);
+
+        micant::abi::MicaIrp* prevTop = IoGetTopLevelIrp();
+        IoSetTopLevelIrp(&localIrp);
+        micant::abi::MicaIrp* curTop = IoGetTopLevelIrp();
+        IoSetTopLevelIrp(prevTop);
+        bool topLevelIrpOk = (curTop == &localIrp && IoGetTopLevelIrp() == prevTop);
+
+        uint8_t c1 = IoCancelIrp(&localIrp);
+        bool wasCanceled = (c1 == 1u && localIrp.cancel == 1u);
+        IoReuseIrp(&localIrp, 0);
+        bool reuseCancelOk = (wasCanceled && localIrp.cancel == 0u && localIrp.pendingReturned == 0u &&
+                              localIrp.completed == 0u && localIrp.currentLocation == 3u &&
+                              localIrp.ioStatus.status == 0);
+
+        uint32_t reqPid = IoGetRequestorProcessId(irp);
+        void* curThr = PsGetCurrentThread();
+        uint64_t tid = PsGetThreadId(curThr);
+        bool reqPidTidOk = (reqPid >= 4u && tid >= 4ULL);
+
+        auto* out = static_cast<micant::abi::MicaM113WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic          = micant::abi::MICA_M113_MAGIC;
+        out->statusCode     = (mdlPfnPendOk && topLevelIrpOk && reuseCancelOk && reqPidTidOk) ? 0u : 1u;
+        out->mdlPfnPendOk   = mdlPfnPendOk ? 1u : 0u;
+        out->topLevelIrpOk  = topLevelIrpOk ? 1u : 0u;
+        out->reuseCancelOk  = reuseCancelOk ? 1u : 0u;
+        out->reqPidTidOk    = reqPidTidOk ? 1u : 0u;
+        out->requestorPid   = reqPid;
+        out->wdkCallCount   = 11u;
+        out->wdkExportCount = 536u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM113WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }

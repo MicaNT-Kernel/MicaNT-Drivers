@@ -58,6 +58,7 @@
 #include "micant/shared/abi/mf_lan_sti_sam110.hpp"
 #include "micant/shared/abi/p2pg_mpr_dp_dh6_111.hpp"
 #include "micant/shared/abi/ks_dbg_avi_rns112.hpp"
+#include "micant/shared/abi/rtm_pat_mapi_xi9_113.hpp"
 
 namespace micant::abi {
 

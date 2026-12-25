@@ -528,3 +528,11 @@ EXPORTS
     IoBuildSynchronousFsdRequest
     IoBuildAsynchronousFsdRequest
     IoBuildDeviceIoControlRequest
+    MmGetMdlPfnArray
+    IoMarkIrpPending
+    IoGetTopLevelIrp
+    IoSetTopLevelIrp
+    IoGetRequestorProcessId
+    IoReuseIrp
+    IoCancelIrp
+    PsGetThreadId
