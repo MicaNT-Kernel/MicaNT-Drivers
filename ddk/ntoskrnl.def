@@ -592,3 +592,11 @@ EXPORTS
     KeRundownQueue
     KeAcquireInStackQueuedSpinLock
     KeReleaseInStackQueuedSpinLock
+    KeTestSpinLock
+    KeTryToAcquireSpinLockAtDpcLevel
+    KeQueryTickCount
+    MmMapIoSpaceEx
+    IoSetShareAccess
+    IoCheckShareAccess
+    IoUpdateShareAccess
+    IoRemoveShareAccess

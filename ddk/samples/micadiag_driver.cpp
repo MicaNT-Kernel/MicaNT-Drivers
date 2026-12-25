@@ -963,6 +963,15 @@ __declspec(dllimport) int32_t                     KeReadStateQueue(const micant:
 __declspec(dllimport) void*                       KeRundownQueue(micant::abi::MicaKQueue* q) noexcept;
 __declspec(dllimport) void                        KeAcquireInStackQueuedSpinLock(uint64_t* spinLock, micant::abi::MicaKLockQueueHandle* lockHandle) noexcept;
 __declspec(dllimport) void                        KeReleaseInStackQueuedSpinLock(micant::abi::MicaKLockQueueHandle* lockHandle) noexcept;
+// Milestone 121 MEGA LANDMARK: #600 Unique WDK Exports! (+8 SpinTryTest/TickCount/MapIoSpaceEx/ShareAccess -> 596 micadiag.sys IAT!)
+__declspec(dllimport) uint8_t                     KeTestSpinLock(uint64_t* spinLock) noexcept;
+__declspec(dllimport) uint8_t                     KeTryToAcquireSpinLockAtDpcLevel(uint64_t* spinLock) noexcept;
+__declspec(dllimport) void                        KeQueryTickCount(uint64_t* currentCount) noexcept;
+__declspec(dllimport) void*                       MmMapIoSpaceEx(int64_t physicalAddress, size_t numberOfBytes, uint32_t protect) noexcept;
+__declspec(dllimport) void                        IoSetShareAccess(uint32_t desiredAccess, uint32_t desiredShareAccess, void* fileObject, micant::abi::MicaShareAccess* shareAccess) noexcept;
+__declspec(dllimport) int32_t                     IoCheckShareAccess(uint32_t desiredAccess, uint32_t desiredShareAccess, void* fileObject, micant::abi::MicaShareAccess* shareAccess, uint8_t update) noexcept;
+__declspec(dllimport) void                        IoUpdateShareAccess(void* fileObject, micant::abi::MicaShareAccess* shareAccess) noexcept;
+__declspec(dllimport) void                        IoRemoveShareAccess(void* fileObject, micant::abi::MicaShareAccess* shareAccess) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -7071,6 +7080,67 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM120WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M121_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM121WdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 8 new Milestone 121 MEGA LANDMARK #600 Ring-0 WDK Exports (592 -> 600 WDK, 596 micadiag.sys IAT!)
+        uint64_t tryLock = 0ULL;
+        uint8_t free1 = KeTestSpinLock(&tryLock);
+        uint8_t acq1  = KeTryToAcquireSpinLockAtDpcLevel(&tryLock);
+        uint8_t free2 = KeTestSpinLock(&tryLock);
+        uint8_t acq2  = KeTryToAcquireSpinLockAtDpcLevel(&tryLock);
+        __atomic_store_n(&tryLock, 0ULL, __ATOMIC_RELEASE);
+        uint8_t free3 = KeTestSpinLock(&tryLock);
+        bool spinTryTestOk = (free1 == 1u && acq1 == 1u && free2 == 0u && acq2 == 0u && free3 == 1u);
+
+        uint64_t t1 = 0ULL, t2 = 0ULL;
+        KeQueryTickCount(&t1);
+        KeQueryTickCount(&t2);
+        void* mappedEx = MmMapIoSpaceEx(0x1234000LL, 4096u, 0x04u);
+        bool tickAndMapExOk = (t1 >= 1001ULL && t2 == t1 + 1ULL &&
+                               reinterpret_cast<uint64_t>(mappedEx) == 0xFFFF880001234000ULL);
+
+        micant::abi::MicaShareAccess sa{};
+        uint32_t fakeF1 = 1u, fakeF2 = 2u, fakeF3 = 3u;
+        // Open 1: READ|WRITE, SHARE_READ
+        IoSetShareAccess(0x0003u, 0x0001u, &fakeF1, &sa);
+        // Open 2 (compatible reader): READ, SHARE_READ|SHARE_WRITE -> STATUS_SUCCESS
+        int32_t stOk = IoCheckShareAccess(0x0001u, 0x0003u, &fakeF2, &sa, 1u);
+        // Open 3 (conflicting writer): WRITE, SHARE_READ -> STATUS_SHARING_VIOLATION (0xC0000043)
+        int32_t stViol = IoCheckShareAccess(0x0002u, 0x0001u, &fakeF3, &sa, 1u);
+        bool shareViolationOk = (stViol == static_cast<int32_t>(0xC0000043u) && sa.openCount == 2u);
+        // Update & full teardown back to zero
+        IoUpdateShareAccess(&fakeF2, &sa);
+        bool upOk = (sa.openCount == 3u);
+        IoRemoveShareAccess(&fakeF1, &sa);
+        IoRemoveShareAccess(&fakeF2, &sa);
+        IoRemoveShareAccess(&fakeF3, &sa);
+        bool shareAccessOk = (stOk == 0 && upOk && sa.openCount == 0u && sa.readers == 0u && sa.writers == 0u);
+
+        auto* out = static_cast<micant::abi::MicaM121WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic            = micant::abi::MICA_M121_MAGIC;
+        out->statusCode       = (spinTryTestOk && tickAndMapExOk && shareAccessOk && shareViolationOk) ? 0u : 1u;
+        out->spinTryTestOk    = spinTryTestOk ? 1u : 0u;
+        out->tickAndMapExOk   = tickAndMapExOk ? 1u : 0u;
+        out->shareAccessOk    = shareAccessOk ? 1u : 0u;
+        out->shareViolationOk = shareViolationOk ? 1u : 0u;
+        out->tickCountLo      = static_cast<uint32_t>(t2 & 0xFFFFFFFFu);
+        out->wdkCallCount     = 15u;
+        out->wdkExportCount   = 600u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM121WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }
