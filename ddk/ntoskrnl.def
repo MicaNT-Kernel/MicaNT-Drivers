@@ -376,3 +376,11 @@ EXPORTS
     RtlInitEnumerationHashTable
     RtlEnumerateEntryHashTable
     RtlEndEnumerationHashTable
+    RtlSubAuthorityCountSid
+    RtlIdentifierAuthoritySid
+    RtlValidAcl
+    RtlGetAce
+    RtlLengthSecurityDescriptor
+    RtlAbsoluteToSelfRelativeSD
+    RtlSelfRelativeToAbsoluteSD
+    RtlIpv6StringToAddressW

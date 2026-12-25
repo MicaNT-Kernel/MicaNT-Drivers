@@ -39,6 +39,7 @@
 #include "micant/shared/abi/gl_d3d9_di_img91.hpp"
 #include "micant/shared/abi/mf_msi_tapi_snmp92.hpp"
 #include "micant/shared/abi/d3dc_xml_flt_wfp93.hpp"
+#include "micant/shared/abi/xa2_ldap_odbc_wusb94.hpp"
 
 namespace micant::abi {
 

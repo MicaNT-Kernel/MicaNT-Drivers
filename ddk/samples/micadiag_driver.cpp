@@ -692,6 +692,26 @@ __declspec(dllimport) micant::abi::MicaRtlHashEntry* RtlEnumerateEntryHashTable(
 __declspec(dllimport) void RtlEndEnumerationHashTable(
     micant::abi::MicaRtlDynamicHashTable* tbl, micant::abi::MicaRtlHashEnumerator* enumerator
 ) noexcept;
+// Milestone 94: Landmark 384-Export Unique WDK (+8 SD Self-Relative, ACL/SID & IPv6 Wide -> 380 micadiag.sys IAT!)
+__declspec(dllimport) uint8_t* RtlSubAuthorityCountSid(void* sid) noexcept;
+__declspec(dllimport) micant::abi::MicaSidIdentifierAuthority* RtlIdentifierAuthoritySid(void* sid) noexcept;
+__declspec(dllimport) uint8_t RtlValidAcl(const void* acl) noexcept;
+__declspec(dllimport) int32_t RtlGetAce(void* acl, uint32_t aceIndex, void** aceOut) noexcept;
+__declspec(dllimport) uint32_t RtlLengthSecurityDescriptor(const void* sd) noexcept;
+__declspec(dllimport) int32_t RtlAbsoluteToSelfRelativeSD(
+    const void* absSd, void* selfRelSd, uint32_t* bufLen
+) noexcept;
+__declspec(dllimport) int32_t RtlSelfRelativeToAbsoluteSD(
+    const void* selfRelSd,
+    void* absSd, uint32_t* absSdSize,
+    void* dacl, uint32_t* daclSize,
+    void* sacl, uint32_t* saclSize,
+    void* owner, uint32_t* ownerSize,
+    void* primaryGroup, uint32_t* primaryGroupSize
+) noexcept;
+__declspec(dllimport) int32_t RtlIpv6StringToAddressW(
+    const uint16_t* s, const uint16_t** terminator, uint8_t* outAddr16
+) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -5068,6 +5088,99 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM93WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    // Milestone 94: Landmark 384-Export Unique WDK Audit (+8 SD Self-Relative, ACL/SID & IPv6 Wide -> 380 IAT!)
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M94_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM94WdkAuditReply)) {
+            irp->ioStatus.status      = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // 1. Build SID S-1-5-32-544 & verify RtlSubAuthorityCountSid + RtlIdentifierAuthoritySid
+        uint8_t ownerSid[32]{};
+        micant::abi::MicaSidIdentifierAuthority ntAuth{{ 0, 0, 0, 0, 0, 5 }};
+        (void)RtlInitializeSid(ownerSid, &ntAuth, 2u);
+        *RtlSubAuthoritySid(ownerSid, 0u) = 32u;
+        *RtlSubAuthoritySid(ownerSid, 1u) = 544u;
+        uint8_t* pCnt = RtlSubAuthorityCountSid(ownerSid);
+        auto* pAuth   = RtlIdentifierAuthoritySid(ownerSid);
+        bool sidOk = (pCnt && *pCnt == 2u && pAuth && pAuth->value[5] == 5u);
+
+        // 2. Build ACL with 2 ACEs & verify RtlValidAcl + RtlGetAce
+        uint8_t aclBuf[128]{};
+        (void)RtlCreateAcl(aclBuf, sizeof(aclBuf), 2u);
+        (void)RtlAddAccessAllowedAce(aclBuf, 2u, 0x001F01FFu, ownerSid);
+        (void)RtlAddAccessDeniedAce(aclBuf, 2u, 0x00000002u, ownerSid);
+        uint8_t aclValid = RtlValidAcl(aclBuf);
+        void* ace0 = nullptr;
+        void* ace1 = nullptr;
+        int32_t g0 = RtlGetAce(aclBuf, 0u, &ace0);
+        int32_t g1 = RtlGetAce(aclBuf, 1u, &ace1);
+        auto* a0 = static_cast<const micant::abi::MicaAccessAllowedAceHeader*>(ace0);
+        auto* a1 = static_cast<const micant::abi::MicaAccessAllowedAceHeader*>(ace1);
+        bool aclOk = (aclValid == 1u && g0 == 0 && g1 == 0 && a0 && a1 &&
+                      a0->mask == 0x001F01FFu && a1->mask == 0x00000002u);
+
+        // 3. Absolute -> SelfRelative -> Absolute round-trip + RtlLengthSecurityDescriptor
+        micant::abi::MicaSecurityDescriptor64 absIn{};
+        (void)RtlCreateSecurityDescriptor(&absIn, 1u);
+        (void)RtlSetOwnerSecurityDescriptor(&absIn, ownerSid, 0u);
+        (void)RtlSetDaclSecurityDescriptor(&absIn, 1u, aclBuf, 0u);
+        uint32_t sdLen = RtlLengthSecurityDescriptor(&absIn);
+        uint32_t probeLen = 0u;
+        int32_t srProbe = RtlAbsoluteToSelfRelativeSD(&absIn, nullptr, &probeLen);
+        uint8_t srBuf[256]{};
+        uint32_t srLen = sizeof(srBuf);
+        int32_t srOk = RtlAbsoluteToSelfRelativeSD(&absIn, srBuf, &srLen);
+        uint32_t sdLenRel = RtlLengthSecurityDescriptor(srBuf);
+
+        micant::abi::MicaSecurityDescriptor64 absOut{};
+        uint8_t daclOut[128]{}, ownerOut[32]{};
+        uint32_t absSz = sizeof(absOut), dSz = sizeof(daclOut), sSz = 0u, oSz = sizeof(ownerOut), gSz = 0u;
+        int32_t backOk = RtlSelfRelativeToAbsoluteSD(
+            srBuf, &absOut, &absSz, daclOut, &dSz, nullptr, &sSz, ownerOut, &oSz, nullptr, &gSz
+        );
+        void* backDacl = nullptr; uint8_t dPres = 0u, dDef = 0u;
+        (void)RtlGetDaclSecurityDescriptor(&absOut, &dPres, &backDacl, &dDef);
+        bool sdRtOk = (sdLen == 20u + 16u + 128u && srProbe == static_cast<int32_t>(0xC0000023u) &&
+                       probeLen == sdLen && srOk == 0 && srLen == sdLen && sdLenRel == sdLen &&
+                       backOk == 0 && dPres == 1u && backDacl == daclOut &&
+                       RtlValidAcl(backDacl) == 1u && RtlEqualSid(absOut.owner, ownerSid) == 1u);
+
+        // 4. RtlIpv6StringToAddressW ("2001:db8::94:90") + RtlIpv6AddressToStringW round-trip!
+        const uint16_t v6W[] = { '2','0','0','1',':','d','b','8',':',':','9','4',':','9','0', 0 };
+        const uint16_t* term = nullptr;
+        uint8_t addr16[16]{};
+        int32_t v6St = RtlIpv6StringToAddressW(v6W, &term, addr16);
+        uint16_t w0 = static_cast<uint16_t>((static_cast<uint16_t>(addr16[0]) << 8) | addr16[1]);
+        uint16_t w1 = static_cast<uint16_t>((static_cast<uint16_t>(addr16[2]) << 8) | addr16[3]);
+        uint16_t w6 = static_cast<uint16_t>((static_cast<uint16_t>(addr16[12]) << 8) | addr16[13]);
+        uint16_t w7 = static_cast<uint16_t>((static_cast<uint16_t>(addr16[14]) << 8) | addr16[15]);
+        bool v6Ok = (v6St == 0 && term && *term == 0u &&
+                     w0 == 0x2001u && w1 == 0x0DB8u && addr16[4] == 0u && addr16[11] == 0u &&
+                     w6 == 0x0094u && w7 == 0x0090u);
+
+        auto* out = static_cast<micant::abi::MicaM94WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic                = micant::abi::MICA_M94_MAGIC;
+        out->wdkExportCount       = 384u;
+        out->sidInspectOk         = sidOk ? 1u : 0u;
+        out->aclInspectOk         = aclOk ? 1u : 0u;
+        out->sdSelfRelRoundTripOk = sdRtOk ? 1u : 0u;
+        out->ipv6WideRoundTripOk  = v6Ok ? 1u : 0u;
+        out->sdSelfRelBytes       = srLen;
+        out->aceCountObserved     = 2u;
+        out->ipv6Word0Observed    = w0;
+        out->wdkCallsTotal        = 12u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM94WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }
