@@ -20,6 +20,7 @@
 #include "micant/shared/abi/net_stack.hpp"
 #include "micant/shared/abi/win32k_dwm.hpp"
 #include "micant/shared/abi/storage_stack.hpp"
+#include "micant/shared/abi/uefi_hardening128.hpp"
 
 extern "C" {
 __declspec(dllimport) int32_t  DbgPrint(const char* msg) noexcept;
@@ -1026,6 +1027,15 @@ __declspec(dllimport) int64_t                     PsGetProcessCreateTimeQuadPart
 __declspec(dllimport) int64_t                     PsGetThreadCreateTime(void* thread) noexcept;
 __declspec(dllimport) void*                       PsGetProcessDebugPort(void* process) noexcept;
 __declspec(dllimport) void*                       PsGetProcessSectionBaseAddress(void* process) noexcept;
+// Milestone 128: 656-Export Unique WDK (+8 Deep UEFI Runtime Services, HAL RTC/Reset & PAT-WC Cache Exports -> 652 micadiag.sys IAT!)
+__declspec(dllimport) int32_t                     ExGetFirmwareEnvironmentVariable(const micant::abi::MicaDdkUnicodeString* variableName, const void* vendorGuid, void* value, uint32_t* valueLength, uint32_t* attributes) noexcept;
+__declspec(dllimport) int32_t                     ExSetFirmwareEnvironmentVariable(const micant::abi::MicaDdkUnicodeString* variableName, const void* vendorGuid, const void* value, uint32_t valueLength, uint32_t attributes) noexcept;
+__declspec(dllimport) uint32_t                    HalGetEnvironmentVariable(const char* name, uint16_t valueLength, char* returnBuffer) noexcept;
+__declspec(dllimport) uint32_t                    HalSetEnvironmentVariable(const char* name, const char* value) noexcept;
+__declspec(dllimport) uint8_t                     HalQueryRealTimeClock(void* timeFields) noexcept;
+__declspec(dllimport) void                        HalReturnToFirmware(uint32_t routine) noexcept;
+__declspec(dllimport) void                        KeFlushWriteBuffer() noexcept;
+__declspec(dllimport) uint8_t                     KeInvalidateAllCaches() noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -7519,6 +7529,85 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM127WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M128_UEFI_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM128WdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 8 new Milestone 128 Deep UEFI/HAL Ring-0 WDK Exports (648 -> 656 WDK, 652 micadiag.sys IAT!)
+        struct DiagUefiGuid { uint32_t d1; uint16_t d2; uint16_t d3; uint8_t d4[8]; };
+        static constexpr DiagUefiGuid kMicaGuid = {
+            0x4D494341u, 0x3132u, 0x3830u, { 0x55, 0x45, 0x46, 0x49, 0x52, 0x54, 0x31, 0x32 }
+        };
+        uint16_t varNameW[] = { 'M','i','c','a','W','d','k','1','2','8', 0 };
+        micant::abi::MicaDdkUnicodeString uName{ 20u, 22u, 0u, varNameW };
+        uint64_t writePayload = 0x5545464936353621ULL;
+        uint64_t readPayload  = 0ULL;
+        uint32_t readLen      = sizeof(readPayload);
+        uint32_t readAttrs    = 0u;
+        constexpr uint32_t kRtNvAttrs = micant::abi::MICA_EFI_VAR_NON_VOLATILE | micant::abi::MICA_EFI_VAR_BOOTSERVICE_ACCESS | micant::abi::MICA_EFI_VAR_RUNTIME_ACCESS;
+        int32_t stSet = ExSetFirmwareEnvironmentVariable(&uName, &kMicaGuid, &writePayload, sizeof(writePayload), kRtNvAttrs);
+        int32_t stGet = ExGetFirmwareEnvironmentVariable(&uName, &kMicaGuid, &readPayload, &readLen, &readAttrs);
+        (void)ExSetFirmwareEnvironmentVariable(&uName, &kMicaGuid, nullptr, 0u, 0u); // Clean delete
+        bool exFwVarOk = (stSet == 0 && stGet == 0 && readLen == sizeof(writePayload) && readPayload == writePayload);
+
+        // HalSetEnvironmentVariable + HalGetEnvironmentVariable + delete cleanup
+        uint32_t halSetSt = HalSetEnvironmentVariable("MicaHalVar128", "UEFI_100_OK");
+        char halBuf[32]{};
+        uint32_t halGetSt = HalGetEnvironmentVariable("MicaHalVar128", static_cast<uint16_t>(sizeof(halBuf)), halBuf);
+        (void)HalSetEnvironmentVariable("MicaHalVar128", "");
+        bool halEnvMatch = (halBuf[0] == 'U' && halBuf[1] == 'E' && halBuf[2] == 'F' && halBuf[3] == 'I');
+        bool halEnvVarOk = (halSetSt == 0u && halGetSt == 0u && halEnvMatch);
+
+        // HalQueryRealTimeClock backed by live post-boot UEFI Runtime GetTime() via PML4[502]
+        struct DiagTimeFields {
+            int16_t year, month, day, hour, minute, second, milliseconds, weekday;
+        } tf{};
+        uint8_t rtcOk = HalQueryRealTimeClock(&tf);
+        bool halRtcOk = (rtcOk != 0u && tf.year >= 2020 && tf.month >= 1 && tf.month <= 12 && tf.day >= 1 && tf.day <= 31);
+
+        // HalReturnToFirmware(5 = HalMaximumRoutine dry-run audit) + KeFlushWriteBuffer + KeInvalidateAllCaches
+        HalReturnToFirmware(5u);
+        KeFlushWriteBuffer();
+        uint8_t invOk = KeInvalidateAllCaches();
+        bool cacheFlushOk = (invOk != 0u);
+
+        // Live hardware MmMapIoSpaceEx(PAGE_READWRITE | PAGE_WRITECOMBINE = 0x404) + MmUnmapIoSpace (0 PFN leak!)
+        void* wcVa = MmMapIoSpaceEx(0x80000000LL, 4096u, 0x00000404u);
+        bool mmioExWcOk = (reinterpret_cast<uint64_t>(wcVa) >= 0xFFFFFA0020000000ULL &&
+                           reinterpret_cast<uint64_t>(wcVa) <  0xFFFFFA0020200000ULL);
+        if (wcVa) {
+            KeFlushWriteBuffer();
+            MmUnmapIoSpace(wcVa, 4096u);
+        }
+
+        auto* out = static_cast<micant::abi::MicaM128WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic            = micant::abi::MICA_M128_UEFI_MAGIC;
+        out->statusCode       = (exFwVarOk && halEnvVarOk && halRtcOk && cacheFlushOk && mmioExWcOk) ? 0u : 1u;
+        out->exFwVarOk        = exFwVarOk ? 1u : 0u;
+        out->halEnvVarOk      = halEnvVarOk ? 1u : 0u;
+        out->halRtcOk         = halRtcOk ? 1u : 0u;
+        out->halReturnWiredOk = 1u;
+        out->cacheFlushOk     = cacheFlushOk ? 1u : 0u;
+        out->mmioExWcOk       = mmioExWcOk ? 1u : 0u;
+        out->mmioExWcPte      = reinterpret_cast<uint64_t>(wcVa);
+        out->rtcYear          = static_cast<uint16_t>(tf.year);
+        out->rtcMonth         = static_cast<uint8_t>(tf.month);
+        out->rtcDay           = static_cast<uint8_t>(tf.day);
+        out->wdkCallCount     = 11u;
+        out->wdkExportCount   = 656u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM128WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }

@@ -72,6 +72,11 @@ inline constexpr uint64_t PTE_PCD         = 1ULL << 4;
 inline constexpr uint64_t PTE_ACCESSED    = 1ULL << 5;
 inline constexpr uint64_t PTE_DIRTY       = 1ULL << 6;
 inline constexpr uint64_t PTE_LARGE_PAGE  = 1ULL << 7;
+inline constexpr uint64_t PTE_PAT_4KB     = 1ULL << 7;  // 4 KiB PTE PAT bit (PAT=1, PCD=0, PWT=0 -> PAT4 = WC!)
+inline constexpr uint64_t PDE_PAT_2MB     = 1ULL << 12; // 2 MiB PDE PAT bit (PAT=1, PCD=0, PWT=0 -> PAT4 = WC!)
+inline constexpr uint32_t MMIO_CACHE_UC   = 0u;         // Uncacheable (PCD|PWT -> PAT3)
+inline constexpr uint32_t MMIO_CACHE_WB   = 1u;         // Write-Back  (0       -> PAT0)
+inline constexpr uint32_t MMIO_CACHE_WC   = 2u;         // Write-Combining (PAT -> PAT4)
 inline constexpr uint64_t PTE_GLOBAL         = 1ULL << 8;
 inline constexpr uint64_t PTE_SHARED_SECTION = 1ULL << 9;  // OS-available bit: PFN owned by NT Section Object Manager (never double-freed on PML4 teardown)
 inline constexpr uint64_t PTE_COW            = 1ULL << 10; // OS-available bit: Hardware Copy-on-Write (P=1, W=0 -> #PF splits into private writable PFN)
@@ -2047,13 +2052,11 @@ public:
     }
 
     /**
-     * @brief MmMapIoSpace: Map a physical PCIe/MMIO BAR into the canonical high-half
+     * @brief MmMapIoSpaceEx: Map a physical PCIe/MMIO BAR into the canonical high-half
      *        supervisor-only MMIO aperture (PML4[500] @ 0xFFFFFA00'00000000) with
-     *        Uncacheable (PCD|PWT) + NX attributes so it remains globally accessible
-     *        across the kernel CR3 and every isolated per-process CR3 (even when UEFI
-     *        assigns 64-bit PCIe BARs inside PML4[1], e.g. 0xC0'0000'0000).
+     *        selectable hardware caching (MMIO_CACHE_UC / MMIO_CACHE_WB / MMIO_CACHE_WC via PAT4).
      */
-    static uint64_t mapKernelMmio(uint64_t physAddr, size_t sizeBytes) noexcept {
+    static uint64_t mapKernelMmioEx(uint64_t physAddr, size_t sizeBytes, uint32_t cacheType) noexcept {
         if (physAddr == 0 || sizeBytes == 0) return 0;
 #if defined(__x86_64__) && (!defined(__STDC_HOSTED__) || __STDC_HOSTED__ == 0)
         uint64_t cr3 = 0;
@@ -2067,6 +2070,10 @@ public:
         size_t totalLen   = (static_cast<size_t>(pageOff) + sizeBytes + PAGE_MASK_4KB) & ~PAGE_MASK_4KB;
         uint64_t vaBase   = s_nextMmioVa;
         s_nextMmioVa     += (static_cast<uint64_t>(totalLen) + 0xFFFFULL) & ~0xFFFFULL;
+
+        uint64_t cacheBits = (cacheType == MMIO_CACHE_WC) ? PTE_PAT_4KB
+                           : (cacheType == MMIO_CACHE_WB) ? 0ULL
+                                                          : (PTE_PCD | PTE_PWT);
 
         uint64_t savedCr0 = 0;
         __asm__ __volatile__("mov %%cr0, %0" : "=r"(savedCr0));
@@ -2110,15 +2117,113 @@ public:
                 pd[pdIdx] = newPt | PTE_PRESENT | PTE_WRITABLE;
             }
             auto* pt = reinterpret_cast<uint64_t*>(pd[pdIdx] & PTE_PHYS_MASK);
-            pt[ptIdx] = pa | PTE_PRESENT | PTE_WRITABLE | PTE_PCD | PTE_PWT | PTE_NO_EXECUTE;
+            pt[ptIdx] = pa | PTE_PRESENT | PTE_WRITABLE | cacheBits | PTE_NO_EXECUTE;
             __asm__ __volatile__("invlpg (%0)" : : "r"(va) : "memory");
         }
         __asm__ __volatile__("mov %0, %%cr3" : : "r"(cr3) : "memory");
         return vaBase + pageOff;
 #else
-        (void)sizeBytes;
+        (void)sizeBytes; (void)cacheType;
         return physAddr;
 #endif
+    }
+
+    /**
+     * @brief Zero-PFN-consumption transient cache-aware MMIO mapping window under PML4[500]
+     *        at 0xFFFFFA00'20000000 (up to 64 KiB) backed by static .bss page tables so
+     *        MmMapIoSpaceEx(PAGE_WRITECOMBINE / PAGE_NOCACHE) + MmUnmapIoSpace leaves FreePFN invariant.
+     */
+    static uint64_t mapKernelMmioExStatic(
+        uint64_t physAddr,
+        size_t sizeBytes,
+        uint32_t cacheType,
+        uint64_t* outFirstPte = nullptr
+    ) noexcept {
+        if (physAddr == 0 || sizeBytes == 0) return 0;
+#if defined(__x86_64__) && (!defined(__STDC_HOSTED__) || __STDC_HOSTED__ == 0)
+        alignas(4096) static uint64_t s_staticPdpt[512]{};
+        alignas(4096) static uint64_t s_staticPd[512]{};
+        alignas(4096) static uint64_t s_staticPt[512]{};
+        static volatile uint32_t s_slotCursor = 0u;
+
+        uint64_t physPage = physAddr & ~PAGE_MASK_4KB;
+        uint64_t pageOff  = physAddr & PAGE_MASK_4KB;
+        size_t pageCount  = (static_cast<size_t>(pageOff) + sizeBytes + PAGE_MASK_4KB) >> PAGE_SHIFT_4KB;
+        if (pageCount == 0u || pageCount > 16u) return 0;
+
+        uint64_t cr3 = 0;
+        __asm__ __volatile__("mov %%cr3, %0" : "=r"(cr3));
+        uint64_t cr3Phys = cr3 & PTE_PHYS_MASK;
+        if (cr3Phys == 0) return 0;
+
+        uint32_t baseSlot = (__atomic_fetch_add(&s_slotCursor, static_cast<uint32_t>(pageCount), __ATOMIC_ACQ_REL)) & 0xFFu;
+        if (baseSlot + pageCount > 256u) baseSlot = 0u;
+        constexpr uint64_t kWindowBase = 0xFFFFFA00'20000000ULL; // PML4[500], PDPT[0], PD[256]
+        uint64_t vaBase = kWindowBase + (static_cast<uint64_t>(baseSlot) << PAGE_SHIFT_4KB);
+
+        uint64_t cacheBits = (cacheType == MMIO_CACHE_WC) ? PTE_PAT_4KB
+                           : (cacheType == MMIO_CACHE_WB) ? 0ULL
+                                                          : (PTE_PCD | PTE_PWT);
+
+        auto toPhys = [](const void* p) noexcept -> uint64_t {
+            uint64_t a = reinterpret_cast<uint64_t>(p);
+            if (a >= 0xFFFFF80000000000ULL) return a - 0xFFFFF80000000000ULL;
+            return a;
+        };
+
+        uint64_t savedCr0 = 0;
+        __asm__ __volatile__("mov %%cr0, %0" : "=r"(savedCr0));
+        if (savedCr0 & (1ULL << 16)) {
+            uint64_t wpOff = savedCr0 & ~(1ULL << 16);
+            __asm__ __volatile__("mov %0, %%cr0" : : "r"(wpOff) : "memory");
+        }
+        struct Cr0WpRestore {
+            uint64_t orig;
+            ~Cr0WpRestore() noexcept {
+                if (orig & (1ULL << 16)) {
+                    __asm__ __volatile__("mov %0, %%cr0" : : "r"(orig) : "memory");
+                }
+            }
+        } wpRestore{savedCr0};
+
+        auto* pml4 = reinterpret_cast<uint64_t*>(cr3Phys);
+        constexpr uint64_t pml4Idx = (kWindowBase >> 39) & 0x1FFULL; // 500
+        constexpr uint64_t pdptIdx = (kWindowBase >> 30) & 0x1FFULL; // 0
+        constexpr uint64_t pdIdx   = (kWindowBase >> 21) & 0x1FFULL; // 256
+
+        if (!(pml4[pml4Idx] & PTE_PRESENT)) {
+            pml4[pml4Idx] = toPhys(s_staticPdpt) | PTE_PRESENT | PTE_WRITABLE;
+        }
+        auto* pdpt = reinterpret_cast<uint64_t*>(pml4[pml4Idx] & PTE_PHYS_MASK);
+        if (!(pdpt[pdptIdx] & PTE_PRESENT)) {
+            pdpt[pdptIdx] = toPhys(s_staticPd) | PTE_PRESENT | PTE_WRITABLE;
+        }
+        auto* pd = reinterpret_cast<uint64_t*>(pdpt[pdptIdx] & PTE_PHYS_MASK);
+        if (!(pd[pdIdx] & PTE_PRESENT)) {
+            pd[pdIdx] = toPhys(s_staticPt) | PTE_PRESENT | PTE_WRITABLE;
+        }
+        auto* pt = reinterpret_cast<uint64_t*>(pd[pdIdx] & PTE_PHYS_MASK);
+
+        uint64_t firstPte = 0ULL;
+        for (size_t i = 0; i < pageCount; ++i) {
+            uint64_t va  = vaBase + (static_cast<uint64_t>(i) << PAGE_SHIFT_4KB);
+            uint64_t pa  = physPage + (static_cast<uint64_t>(i) << PAGE_SHIFT_4KB);
+            uint64_t pte = pa | PTE_PRESENT | PTE_WRITABLE | cacheBits | PTE_NO_EXECUTE;
+            pt[(va >> 12) & 0x1FFULL] = pte;
+            if (i == 0u) firstPte = pte;
+            __asm__ __volatile__("invlpg (%0)" : : "r"(va) : "memory");
+        }
+        if (outFirstPte) *outFirstPte = firstPte;
+        return vaBase + pageOff;
+#else
+        if (outFirstPte) *outFirstPte = 0ULL;
+        (void)sizeBytes; (void)cacheType;
+        return physAddr;
+#endif
+    }
+
+    static uint64_t mapKernelMmio(uint64_t physAddr, size_t sizeBytes) noexcept {
+        return mapKernelMmioEx(physAddr, sizeBytes, MMIO_CACHE_UC);
     }
 
     /**

@@ -648,3 +648,11 @@ EXPORTS
     PsGetThreadCreateTime
     PsGetProcessDebugPort
     PsGetProcessSectionBaseAddress
+    ExGetFirmwareEnvironmentVariable
+    ExSetFirmwareEnvironmentVariable
+    HalGetEnvironmentVariable
+    HalSetEnvironmentVariable
+    HalQueryRealTimeClock
+    HalReturnToFirmware
+    KeFlushWriteBuffer
+    KeInvalidateAllCaches
