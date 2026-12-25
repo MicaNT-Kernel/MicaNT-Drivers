@@ -782,6 +782,15 @@ __declspec(dllimport) int32_t   RtlQueryRegistryValues(uint32_t relativeTo, cons
 __declspec(dllimport) uint16_t  RtlAnsiCharToUnicodeChar(uint8_t** sourceCharacter) noexcept;
 __declspec(dllimport) int32_t   RtlCompareAltitudes(const micant::abi::MicaDdkUnicodeString* alt1, const micant::abi::MicaDdkUnicodeString* alt2) noexcept;
 __declspec(dllimport) int32_t   RtlUnicodeStringToCountedOemString(micant::abi::MicaDdkAnsiString* dst, const micant::abi::MicaDdkUnicodeString* src, uint8_t allocateDestinationString) noexcept;
+// Milestone 102: LANDMARK 448-Export Unique WDK (+8 OEM String, IntPtr, RelSD, CurrentUserKey & OS Version Verify -> 444 micadiag.sys IAT!)
+__declspec(dllimport) void      RtlFreeOemString(micant::abi::MicaDdkAnsiString* oemStr) noexcept;
+__declspec(dllimport) int32_t   RtlUnicodeStringToOemString(micant::abi::MicaDdkAnsiString* dst, const micant::abi::MicaDdkUnicodeString* src, uint8_t allocateDestinationString) noexcept;
+__declspec(dllimport) int32_t   RtlOemStringToUnicodeString(micant::abi::MicaDdkUnicodeString* dst, const micant::abi::MicaDdkAnsiString* src, uint8_t allocateDestinationString) noexcept;
+__declspec(dllimport) int32_t   RtlIntPtrToUnicodeString(uint64_t value, uint32_t base, micant::abi::MicaDdkUnicodeString* str) noexcept;
+__declspec(dllimport) int32_t   RtlCreateSecurityDescriptorRelative(void* sdRel, uint32_t revision) noexcept;
+__declspec(dllimport) int32_t   RtlFormatCurrentUserKeyPath(micant::abi::MicaDdkUnicodeString* currentUserKeyPath) noexcept;
+__declspec(dllimport) int32_t   RtlVerifyVersionInfo(const micant::abi::MicaRtlOsVersionInfoExW* verInfo, uint32_t typeMask, uint64_t conditionMask) noexcept;
+__declspec(dllimport) uint64_t  VerSetConditionMask(uint64_t conditionMask, uint32_t typeMask, uint8_t condition) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -5765,6 +5774,82 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM101WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M102_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM102WdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 8 new Milestone 102 Ring-0 WDK Exports (440 -> LANDMARK 448 WDK, 444 micadiag.sys IAT!)
+        uint16_t srcW[] = { 'M','i','c','a','1','0','2',0 };
+        micant::abi::MicaDdkUnicodeString uSrc{ 14u, 16u, 0u, srcW };
+        micant::abi::MicaDdkAnsiString oemStr{};
+        micant::abi::MicaDdkUnicodeString uBack{};
+        int32_t s1 = RtlUnicodeStringToOemString(&oemStr, &uSrc, 1u);
+        int32_t s2 = (s1 == 0) ? RtlOemStringToUnicodeString(&uBack, &oemStr, 1u) : -1;
+        bool oemRtOk = (s1 == 0 && s2 == 0 && oemStr.length == 7u && uBack.length == 14u &&
+                        uBack.buffer != nullptr && uBack.buffer[0] == 'M' && uBack.buffer[6] == '2');
+        RtlFreeOemString(&oemStr);
+        if (uBack.buffer) ExFreePool(uBack.buffer);
+
+        uint16_t hexBuf[24]{};
+        micant::abi::MicaDdkUnicodeString uHex{ 0u, sizeof(hexBuf), 0u, hexBuf };
+        int32_t s3 = RtlIntPtrToUnicodeString(0x1020448ULL, 16u, &uHex);
+        bool hexOk = (s3 == 0 && uHex.length == 14u && hexBuf[0] == '1' && hexBuf[6] == '8');
+
+        uint8_t relSd[20]{};
+        int32_t s4 = RtlCreateSecurityDescriptorRelative(relSd, 1u);
+        uint32_t relCtrl = static_cast<uint32_t>(relSd[2]) | (static_cast<uint32_t>(relSd[3]) << 8);
+        bool relOk = (s4 == 0 && relSd[0] == 1u && relCtrl == 0x8000u);
+
+        micant::abi::MicaDdkUnicodeString curUser{};
+        int32_t s5 = RtlFormatCurrentUserKeyPath(&curUser);
+        uint32_t cuLen = curUser.length;
+        bool cuOk = (s5 == 0 && cuLen == 46u && curUser.buffer != nullptr && curUser.buffer[0] == '\\');
+        if (curUser.buffer) ExFreePool(curUser.buffer);
+
+        uint64_t cm = 0ULL;
+        cm = VerSetConditionMask(cm, 0x02u /*MAJOR*/, 3u /*>=*/);
+        cm = VerSetConditionMask(cm, 0x04u /*BUILD*/, 3u /*>=*/);
+        cm = VerSetConditionMask(cm, 0x08u /*PLAT*/,  1u /*==*/);
+        micant::abi::MicaRtlOsVersionInfoExW viOk{};
+        viOk.dwOSVersionInfoSize = sizeof(viOk);
+        viOk.dwMajorVersion      = 10u;
+        viOk.dwBuildNumber       = 26100u;
+        viOk.dwPlatformId        = 2u;
+        int32_t stVerOk = RtlVerifyVersionInfo(&viOk, 0x0Eu, cm);
+
+        micant::abi::MicaRtlOsVersionInfoExW viBad{};
+        viBad.dwOSVersionInfoSize = sizeof(viBad);
+        viBad.dwMajorVersion      = 11u;
+        viBad.dwBuildNumber       = 26100u;
+        viBad.dwPlatformId        = 2u;
+        int32_t stVerBad = RtlVerifyVersionInfo(&viBad, 0x0Eu, cm);
+        bool verOk = (stVerOk == 0 && stVerBad == static_cast<int32_t>(0xC0000059u));
+
+        auto* out = static_cast<micant::abi::MicaM102WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic               = micant::abi::MICA_M102_MAGIC;
+        out->statusCode          = (oemRtOk && hexOk && relOk && cuOk && verOk) ? 0u : 1u;
+        out->oemRoundTripOk      = oemRtOk ? 1u : 0u;
+        out->intPtrHexLen        = uHex.length;
+        out->relSdControl        = relCtrl;
+        out->curUserKeyLen       = cuLen;
+        out->verMatchOk          = (stVerOk == 0) ? 1u : 0u;
+        out->verMismatchRejected = (stVerBad == static_cast<int32_t>(0xC0000059u)) ? 1u : 0u;
+        out->wdkCallCount        = 11u;
+        out->wdkExportCount      = 448u;
+        out->condMaskBuilt       = cm;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM102WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }
