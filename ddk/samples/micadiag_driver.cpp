@@ -532,6 +532,21 @@ __declspec(dllimport) micant::abi::MicaSingleListEntry* ExInterlockedPopEntryLis
 __declspec(dllimport) uint8_t  RtlValidSid(const void* sid) noexcept;
 __declspec(dllimport) uint32_t RtlLengthSid(const void* sid) noexcept;
 __declspec(dllimport) uint8_t  RtlEqualSid(const void* sid1, const void* sid2) noexcept;
+// Milestone 84: Landmark 304-Export Unique WDK (+8 NT Kernel SID, ACL & Security Descriptor Builders -> 300 micadiag.sys IAT!)
+__declspec(dllimport) uint32_t  RtlLengthRequiredSid(uint32_t subAuthorityCount) noexcept;
+__declspec(dllimport) int32_t   RtlInitializeSid(
+    void* sid, const micant::abi::MicaSidIdentifierAuthority* identifierAuthority, uint8_t subAuthorityCount
+) noexcept;
+__declspec(dllimport) uint32_t* RtlSubAuthoritySid(void* sid, uint32_t subAuthority) noexcept;
+__declspec(dllimport) int32_t   RtlCreateAcl(void* acl, uint32_t aclLength, uint32_t aclRevision) noexcept;
+__declspec(dllimport) int32_t   RtlAddAccessAllowedAce(
+    void* acl, uint32_t aceRevision, uint32_t accessMask, const void* sid
+) noexcept;
+__declspec(dllimport) int32_t   RtlCreateSecurityDescriptor(void* sd, uint32_t revision) noexcept;
+__declspec(dllimport) int32_t   RtlSetDaclSecurityDescriptor(
+    void* sd, uint8_t daclPresent, void* dacl, uint8_t daclDefaulted
+) noexcept;
+__declspec(dllimport) uint8_t   RtlValidSecurityDescriptor(const void* sd) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -4038,6 +4053,75 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaIoRingVmTheme83WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    // Milestone 84: Landmark 304-Export Unique WDK Audit (+8 SID/ACL/SD Builders -> 300 micadiag.sys IAT!)
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M84_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM84WdkAuditReply)) {
+            irp->ioStatus.status      = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // 1. Build S-1-5-32-544 (BUILTIN\Administrators) & S-1-1-0 (Everyone) using RtlLengthRequiredSid/InitializeSid/SubAuthoritySid
+        uint32_t adminLen = RtlLengthRequiredSid(2u);
+        uint32_t worldLen = RtlLengthRequiredSid(1u);
+        alignas(4) uint8_t adminSid[16]{};
+        alignas(4) uint8_t worldSid[12]{};
+        micant::abi::MicaSidIdentifierAuthority ntAuth{ { 0, 0, 0, 0, 0, 5 } };
+        micant::abi::MicaSidIdentifierAuthority worldAuth{ { 0, 0, 0, 0, 0, 1 } };
+        int32_t s1 = RtlInitializeSid(adminSid, &ntAuth, 2u);
+        int32_t s2 = RtlInitializeSid(worldSid, &worldAuth, 1u);
+        uint32_t* sub0 = RtlSubAuthoritySid(adminSid, 0u);
+        uint32_t* sub1 = RtlSubAuthoritySid(adminSid, 1u);
+        uint32_t* wsub = RtlSubAuthoritySid(worldSid, 0u);
+        if (sub0) *sub0 = 32u;
+        if (sub1) *sub1 = 544u;
+        if (wsub) *wsub = 0u;
+        bool sidBuildOk = (adminLen == 16u && worldLen == 12u && s1 == 0 && s2 == 0 &&
+                           RtlValidSid(adminSid) == 1u && RtlLengthSid(adminSid) == 16u &&
+                           RtlValidSid(worldSid) == 1u && RtlLengthSid(worldSid) == 12u);
+
+        // 2. Build binary NT ACL with 2 ACCESS_ALLOWED_ACE entries via RtlCreateAcl + RtlAddAccessAllowedAce
+        alignas(8) uint8_t aclBuf[128]{};
+        int32_t a0 = RtlCreateAcl(aclBuf, sizeof(aclBuf), micant::abi::MICA_M84_ACL_REVISION);
+        int32_t a1 = (a0 == 0) ? RtlAddAccessAllowedAce(aclBuf, micant::abi::MICA_M84_ACL_REVISION, 0x001F01FFu, adminSid) : -1;
+        int32_t a2 = (a1 == 0) ? RtlAddAccessAllowedAce(aclBuf, micant::abi::MICA_M84_ACL_REVISION, 0x00120089u, worldSid) : -1;
+        const auto* aclHdr = reinterpret_cast<const micant::abi::MicaAclHeader*>(aclBuf);
+        bool aclCreateOk = (a0 == 0 && a1 == 0 && a2 == 0 &&
+                            aclHdr->aclRevision == micant::abi::MICA_M84_ACL_REVISION &&
+                            aclHdr->aceCount == 2u);
+
+        // 3. Build & validate absolute NT Security Descriptor via RtlCreateSecurityDescriptor / SetDacl / ValidSD
+        micant::abi::MicaSecurityDescriptor64 sd{};
+        int32_t d0 = RtlCreateSecurityDescriptor(&sd, micant::abi::MICA_M84_SD_REVISION);
+        int32_t d1 = (d0 == 0) ? RtlSetDaclSecurityDescriptor(&sd, 1u, aclBuf, 0u) : -1;
+        uint8_t vGood = RtlValidSecurityDescriptor(&sd);
+        micant::abi::MicaSecurityDescriptor64 badSd = sd;
+        badSd.revision = 9u;
+        uint8_t vBad  = RtlValidSecurityDescriptor(&badSd);
+        uint8_t vNull = RtlValidSecurityDescriptor(nullptr);
+        bool sdBuildOk = (d0 == 0 && d1 == 0 && vGood == 1u && vBad == 0u && vNull == 0u &&
+                          sd.control == micant::abi::MICA_M84_SE_DACL_PRESENT && sd.dacl == aclBuf);
+
+        auto* out = static_cast<micant::abi::MicaM84WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic          = micant::abi::MICA_M84_MAGIC;
+        out->wdkExportCount = 304u;
+        out->sidBuildOk     = sidBuildOk ? 1u : 0u;
+        out->sidLengthBytes = adminLen;
+        out->aclCreateOk    = aclCreateOk ? 1u : 0u;
+        out->aceCount       = aclHdr->aceCount;
+        out->sdBuildOk      = sdBuildOk ? 1u : 0u;
+        out->sdControlFlags = sd.control;
+        out->wdkCallsTotal  = 15u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM84WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }

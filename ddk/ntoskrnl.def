@@ -296,3 +296,11 @@ EXPORTS
     RtlValidSid
     RtlLengthSid
     RtlEqualSid
+    RtlLengthRequiredSid
+    RtlInitializeSid
+    RtlSubAuthoritySid
+    RtlCreateAcl
+    RtlAddAccessAllowedAce
+    RtlCreateSecurityDescriptor
+    RtlSetDaclSecurityDescriptor
+    RtlValidSecurityDescriptor

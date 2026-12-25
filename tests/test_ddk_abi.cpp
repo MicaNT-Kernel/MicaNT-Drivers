@@ -628,7 +628,24 @@ void Test_Milestone83_IoRingVmTheme83_And_296Wdk_ABI() {
     TEST_ASSERT(sizeof(MicaIoRingVmTheme83WdkAuditReply) == 64u, "MicaIoRingVmTheme83WdkAuditReply must be 64 bytes");
     TEST_ASSERT(sizeof(MicaListEntry) == 16u, "MicaListEntry must be 16 bytes");
     TEST_ASSERT(sizeof(MicaSingleListEntry) == 8u, "MicaSingleListEntry must be 8 bytes");
-    TEST_ASSERT(MICA_APISET_CONTRACT_COUNT == 61u, "API-Set v6 count must be 61");
+    TEST_ASSERT(MICA_APISET_CONTRACT_COUNT >= 61u, "API-Set v6 count must be >= 61");
+}
+
+void Test_Milestone84_CfgHidAuthzPdh84_And_304Wdk_ABI() {
+    using namespace micant::abi;
+    TEST_ASSERT(MICA_M84_MAGIC == 0x4D383430u, "M840 magic mismatch");
+    TEST_ASSERT(MICA_IOCTL_DIAG_M84_WDK_AUDIT == 0x00220118u, "M84 IOCTL code mismatch");
+    TEST_ASSERT(MICA_AUTHZ_HANDLE_TAG == 0x82000000ULL, "AUTHZ handle tag mismatch");
+    TEST_ASSERT(MICA_PDH_HANDLE_TAG == 0x84000000ULL, "PDH handle tag mismatch");
+    TEST_ASSERT(sizeof(MicaCfgHidAuthzPdhOpReq) == 256u, "MicaCfgHidAuthzPdhOpReq must be 256 bytes");
+    TEST_ASSERT(sizeof(MicaCfgHidAuthzPdh84Telemetry) == 96u, "MicaCfgHidAuthzPdh84Telemetry must be 96 bytes");
+    TEST_ASSERT(sizeof(MicaM84WdkAuditReply) == 64u, "MicaM84WdkAuditReply must be 64 bytes");
+    TEST_ASSERT(sizeof(MicaSidIdentifierAuthority) == 6u, "MicaSidIdentifierAuthority must be 6 bytes");
+    TEST_ASSERT(sizeof(MicaAclHeader) == 8u, "MicaAclHeader must be 8 bytes");
+    TEST_ASSERT(sizeof(MicaAceHeader) == 4u, "MicaAceHeader must be 4 bytes");
+    TEST_ASSERT(sizeof(MicaAccessAllowedAceHeader) == 12u, "MicaAccessAllowedAceHeader must be 12 bytes");
+    TEST_ASSERT(sizeof(MicaSecurityDescriptor64) == 40u, "MicaSecurityDescriptor64 must be 40 bytes");
+    TEST_ASSERT(MICA_APISET_CONTRACT_COUNT == 65u, "API-Set v6 count must be 65");
 }
 
 } // namespace
@@ -659,6 +676,7 @@ int main() {
     RUN_TEST(Test_Milestone81_D3d12DWrite81_And_280Wdk_ABI);
     RUN_TEST(Test_Milestone82_KtmWnfKsp82_And_288Wdk_ABI);
     RUN_TEST(Test_Milestone83_IoRingVmTheme83_And_296Wdk_ABI);
+    RUN_TEST(Test_Milestone84_CfgHidAuthzPdh84_And_304Wdk_ABI);
 
     std::cout << "\n------------------------------------------------------------------------\n";
     std::cout << "Summary: " << g_Passed << " Passed, " << g_Failed << " Failed\n";
