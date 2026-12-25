@@ -47,6 +47,7 @@ REQUIRED_CANONICAL_FILES = [
     "include/micant/shared/abi/ioring_vm_theme83.hpp",
     "include/micant/shared/abi/cfg_hid_authz_pdh84.hpp",
     "include/micant/shared/abi/wininet_avrt_imm_msimg85.hpp",
+    "include/micant/shared/abi/cab_mpr_xinput_dsound86.hpp",
     "include/micant/shared/prismx_rt.hpp",
     "include/micant/shared/ntdef.hpp",
     "include/micant/shared/ntstatus.hpp",

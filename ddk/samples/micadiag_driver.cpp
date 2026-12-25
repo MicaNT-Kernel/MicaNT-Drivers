@@ -560,6 +560,24 @@ __declspec(dllimport) int32_t   RtlSetGroupSecurityDescriptor(void* sd, void* gr
 __declspec(dllimport) int32_t   RtlGetGroupSecurityDescriptor(const void* sd, void** group, uint8_t* groupDefaulted) noexcept;
 __declspec(dllimport) int32_t   RtlCopySid(uint32_t destLength, void* destSid, const void* srcSid) noexcept;
 __declspec(dllimport) uint8_t   RtlEqualPrefixSid(const void* sid1, const void* sid2) noexcept;
+// Milestone 86: Landmark 320-Export Unique WDK (+8 Compression, Splay Tree & PRNG Helpers -> 316 micadiag.sys IAT!)
+__declspec(dllimport) int32_t   RtlGetCompressionWorkSpaceSize(
+    uint16_t formatAndEngine, uint32_t* compressBufferWorkSpaceSize, uint32_t* compressFragmentWorkSpaceSize
+) noexcept;
+__declspec(dllimport) int32_t   RtlCompressBuffer(
+    uint16_t formatAndEngine, const uint8_t* uncompressedBuf, uint32_t uncompressedSize,
+    uint8_t* compressedBuf, uint32_t compressedSize, uint32_t chunkSize,
+    uint32_t* finalCompressedSize, void* workSpace
+) noexcept;
+__declspec(dllimport) int32_t   RtlDecompressBuffer(
+    uint16_t format, uint8_t* uncompressedBuf, uint32_t uncompressedSize,
+    const uint8_t* compressedBuf, uint32_t compressedSize, uint32_t* finalUncompressedSize
+) noexcept;
+__declspec(dllimport) micant::abi::MicaRtlSplayLinks* RtlSplay(micant::abi::MicaRtlSplayLinks* links) noexcept;
+__declspec(dllimport) micant::abi::MicaRtlSplayLinks* RtlDelete(micant::abi::MicaRtlSplayLinks* links) noexcept;
+__declspec(dllimport) micant::abi::MicaRtlSplayLinks* RtlSubtreePredecessor(micant::abi::MicaRtlSplayLinks* links) noexcept;
+__declspec(dllimport) micant::abi::MicaRtlSplayLinks* RtlSubtreeSuccessor(micant::abi::MicaRtlSplayLinks* links) noexcept;
+__declspec(dllimport) uint32_t  RtlRandomEx(uint32_t* seed) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -4208,6 +4226,115 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM85WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    // Milestone 86: Landmark 320-Export Unique WDK Audit (+8 Compression, Splay Tree & PRNG Helpers -> 316 IAT!)
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M86_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM86WdkAuditReply)) {
+            irp->ioStatus.status      = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // 1. RtlGetCompressionWorkSpaceSize + RtlCompressBuffer + RtlDecompressBuffer
+        uint32_t wsBuf = 0u, wsFrag = 0u;
+        int32_t stWs = RtlGetCompressionWorkSpaceSize(2u, &wsBuf, &wsFrag);
+        bool wsOk = (stWs == 0 && wsBuf >= 1024u && wsFrag >= 256u);
+
+        uint8_t raw256[256]{};
+        for (uint32_t i = 0u; i < 256u; ++i) {
+            raw256[i] = static_cast<uint8_t>((i < 100u) ? 'Z' : ((i < 200u) ? '8' : '6'));
+        }
+        raw256[17] = 'M'; raw256[117] = 'N'; raw256[217] = 'T';
+        uint8_t compBuf[256]{};
+        uint8_t decBuf[256]{};
+        uint32_t compSz = 0u, decSz = 0u;
+        int32_t stComp = RtlCompressBuffer(2u, raw256, 256u, compBuf, sizeof(compBuf), 4096u, &compSz, nullptr);
+        int32_t stDec  = (stComp == 0) ? RtlDecompressBuffer(2u, decBuf, sizeof(decBuf), compBuf, compSz, &decSz) : -1;
+        bool compOk = (stComp == 0 && compSz > 8u && compSz < 64u);
+        bool decOk  = (stDec == 0 && decSz == 256u);
+        for (uint32_t i = 0u; i < 256u && decOk; ++i) {
+            if (decBuf[i] != raw256[i]) decOk = false;
+        }
+
+        // 2. RtlSplay + RtlSubtreePredecessor + RtlSubtreeSuccessor + RtlDelete on 5-node BST
+        struct SplayNode { micant::abi::MicaRtlSplayLinks link; uint32_t key; };
+        SplayNode nodes[5]{};
+        for (uint32_t i = 0u; i < 5u; ++i) nodes[i].key = (i + 1u) * 10u; // 10,20,30,40,50
+        nodes[2].link = { &nodes[2].link, &nodes[1].link, &nodes[3].link }; // root=30
+        nodes[1].link = { &nodes[2].link, &nodes[0].link, nullptr };        // 20
+        nodes[0].link = { &nodes[1].link, nullptr,        nullptr };        // 10
+        nodes[3].link = { &nodes[2].link, nullptr,        &nodes[4].link }; // 40
+        nodes[4].link = { &nodes[3].link, nullptr,        nullptr };        // 50
+
+        auto collectInOrder = [](micant::abi::MicaRtlSplayLinks* root, uint32_t* dst, uint32_t maxN) noexcept -> uint32_t {
+            micant::abi::MicaRtlSplayLinks* stk[16]{};
+            uint32_t sp = 0u, cnt = 0u;
+            auto* cur = root;
+            uint32_t guard = 0u;
+            while ((cur || sp > 0u) && guard++ < 64u) {
+                while (cur && sp < 16u) { stk[sp++] = cur; cur = cur->leftChild; }
+                if (sp == 0u) break;
+                cur = stk[--sp];
+                if (cnt < maxN) dst[cnt++] = reinterpret_cast<const SplayNode*>(cur)->key;
+                cur = cur->rightChild;
+            }
+            return cnt;
+        };
+
+        auto* pred30 = RtlSubtreePredecessor(&nodes[2].link);
+        auto* succ30 = RtlSubtreeSuccessor(&nodes[2].link);
+        bool predSuccOk = (pred30 == &nodes[1].link && succ30 == &nodes[3].link);
+
+        auto* r1 = RtlSplay(&nodes[0].link); // Splay leaf 10 to root
+        bool r1RootOk = (r1 == &nodes[0].link && r1->parent == r1);
+        uint32_t ord1[8]{};
+        uint32_t n1 = collectInOrder(r1, ord1, 8u);
+        auto* r2 = RtlSplay(&nodes[2].link); // Splay 30 back to root
+        auto* pred30b = RtlSubtreePredecessor(r2);
+        auto* succ30b = RtlSubtreeSuccessor(r2);
+        bool splayOk = (r1RootOk && n1 == 5u &&
+                        ord1[0] == 10u && ord1[1] == 20u && ord1[2] == 30u && ord1[3] == 40u && ord1[4] == 50u &&
+                        r2 == &nodes[2].link && r2->parent == r2 &&
+                        pred30b == &nodes[1].link && succ30b == &nodes[3].link);
+
+        auto* rDel = RtlDelete(&nodes[2].link); // Delete 30
+        uint32_t ordDel[8]{};
+        uint32_t nDel = collectInOrder(rDel, ordDel, 8u);
+        bool delOk = (rDel != nullptr && rDel->parent == rDel && nDel == 4u &&
+                      ordDel[0] == 10u && ordDel[1] == 20u && ordDel[2] == 40u && ordDel[3] == 50u);
+
+        // 3. RtlRandomEx determinism + distinct spread
+        uint32_t seedA = 0x12345678u;
+        uint32_t rnd1  = RtlRandomEx(&seedA);
+        uint32_t rnd2  = RtlRandomEx(&seedA);
+        uint32_t seedB = 0x12345678u;
+        uint32_t rnd1b = RtlRandomEx(&seedB);
+        bool rndOk = (rnd1 != 0u && rnd2 != 0u && rnd1 != rnd2 && rnd1 == rnd1b);
+
+        auto* out = static_cast<micant::abi::MicaM86WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic             = micant::abi::MICA_M86_MAGIC;
+        out->wdkExportCount    = 320u;
+        out->workspaceSizeOk   = wsOk ? 1u : 0u;
+        out->compressRatioOk   = compOk ? 1u : 0u;
+        out->decompressExactOk = decOk ? 1u : 0u;
+        out->compressedBytes   = compSz;
+        out->decompressedBytes = decSz;
+        out->splayRotateOk     = splayOk ? 1u : 0u;
+        out->splayPredSuccOk   = predSuccOk ? 1u : 0u;
+        out->splayDeleteOk     = delOk ? 1u : 0u;
+        out->randomExOk        = rndOk ? 1u : 0u;
+        out->randomSample1     = rnd1;
+        out->randomSample2     = rnd2;
+        out->wdkCallsTotal     = 13u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM86WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }

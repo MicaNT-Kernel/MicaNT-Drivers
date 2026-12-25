@@ -658,7 +658,21 @@ void Test_Milestone85_WinInetAvrtImmMsImg85_And_312Wdk_ABI() {
     TEST_ASSERT(sizeof(MicaWinInetAvrtImmMsImgOpReq) == 256u, "MicaWinInetAvrtImmMsImgOpReq must be 256 bytes");
     TEST_ASSERT(sizeof(MicaM85Telemetry) == 96u, "MicaM85Telemetry must be 96 bytes");
     TEST_ASSERT(sizeof(MicaM85WdkAuditReply) == 64u, "MicaM85WdkAuditReply must be 64 bytes");
-    TEST_ASSERT(MICA_APISET_CONTRACT_COUNT == 69u, "API-Set v6 count must be 69");
+    TEST_ASSERT(MICA_APISET_CONTRACT_COUNT >= 69u, "API-Set v6 count must be >= 69");
+}
+
+void Test_Milestone86_CabMprXInputDsound86_And_320Wdk_ABI() {
+    using namespace micant::abi;
+    TEST_ASSERT(MICA_M86_MAGIC == 0x4D383630u, "M860 magic mismatch");
+    TEST_ASSERT(MICA_IOCTL_DIAG_M86_WDK_AUDIT == 0x00220120u, "M86 IOCTL code mismatch");
+    TEST_ASSERT(MICA_CAB_HANDLE_TAG == 0x8C000000ULL, "CAB handle tag mismatch");
+    TEST_ASSERT(MICA_MPR_HANDLE_TAG == 0x8E000000ULL, "MPR handle tag mismatch");
+    TEST_ASSERT(MICA_DSOUND_HANDLE_TAG == 0x90000000ULL, "DSOUND handle tag mismatch");
+    TEST_ASSERT(sizeof(MicaRtlSplayLinks) == 24u, "MicaRtlSplayLinks must be 24 bytes");
+    TEST_ASSERT(sizeof(MicaCabMprXInputDsoundOpReq) == 256u, "MicaCabMprXInputDsoundOpReq must be 256 bytes");
+    TEST_ASSERT(sizeof(MicaM86Telemetry) == 96u, "MicaM86Telemetry must be 96 bytes");
+    TEST_ASSERT(sizeof(MicaM86WdkAuditReply) == 64u, "MicaM86WdkAuditReply must be 64 bytes");
+    TEST_ASSERT(MICA_APISET_CONTRACT_COUNT == 73u, "API-Set v6 count must be 73");
 }
 
 } // namespace
@@ -691,6 +705,7 @@ int main() {
     RUN_TEST(Test_Milestone83_IoRingVmTheme83_And_296Wdk_ABI);
     RUN_TEST(Test_Milestone84_CfgHidAuthzPdh84_And_304Wdk_ABI);
     RUN_TEST(Test_Milestone85_WinInetAvrtImmMsImg85_And_312Wdk_ABI);
+    RUN_TEST(Test_Milestone86_CabMprXInputDsound86_And_320Wdk_ABI);
 
     std::cout << "\n------------------------------------------------------------------------\n";
     std::cout << "Summary: " << g_Passed << " Passed, " << g_Failed << " Failed\n";

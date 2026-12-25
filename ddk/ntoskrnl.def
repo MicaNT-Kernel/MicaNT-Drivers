@@ -312,3 +312,11 @@ EXPORTS
     RtlGetGroupSecurityDescriptor
     RtlCopySid
     RtlEqualPrefixSid
+    RtlCompressBuffer
+    RtlDecompressBuffer
+    RtlGetCompressionWorkSpaceSize
+    RtlSplay
+    RtlDelete
+    RtlSubtreePredecessor
+    RtlSubtreeSuccessor
+    RtlRandomEx

@@ -149,6 +149,7 @@ inline constexpr MicaApiSetStaticMapping kMicaApiSetContracts[] = {
 
     // Security, Service, Eventing, RPC, Shell, Terminal Services, LAN Manager, PnP, Power, DNS, Trust, COM/WinRT & DWM/DXGI API-Sets
     { "api-ms-win-core-com-l1-1-0",                "combase.dll"  },
+    { "api-ms-win-core-compression-l1-1-0",        "cabinet.dll"  },
     { "api-ms-win-core-dns-l1-1-0",                "dnsapi.dll"   },
     { "api-ms-win-core-power-l1-1-0",              "powrprof.dll" },
     { "api-ms-win-core-rpc-l1-1-0",                "rpcrt4.dll"   },
@@ -161,6 +162,7 @@ inline constexpr MicaApiSetStaticMapping kMicaApiSetContracts[] = {
     { "api-ms-win-d3d12-l1-1-0",                   "d3d12.dll"    },
     { "api-ms-win-devices-config-l1-1-1",          "setupapi.dll" },
     { "api-ms-win-devices-config-l1-1-2",          "cfgmgr32.dll" },
+    { "api-ms-win-dsound-l1-1-0",                  "dsound.dll"   },
     { "api-ms-win-dwmapi-l1-1-0",                  "dwmapi.dll"   },
     { "api-ms-win-dwrite-l1-1-0",                  "dwrite.dll"   },
     { "api-ms-win-dxgi-l1-1-0",                    "dxgi.dll"     },
@@ -172,6 +174,7 @@ inline constexpr MicaApiSetStaticMapping kMicaApiSetContracts[] = {
     { "api-ms-win-imm-l1-1-0",                     "imm32.dll"    },
     { "api-ms-win-ktmw32-l1-1-0",                  "ktmw32.dll"   },
     { "api-ms-win-mm-avrt-l1-1-0",                 "avrt.dll"     },
+    { "api-ms-win-mpr-l1-1-0",                     "mpr.dll"      },
     { "api-ms-win-net-lanman-l1-1-0",              "netapi32.dll" },
     { "api-ms-win-perf-pdh-l1-1-0",                "pdh.dll"      },
     { "api-ms-win-security-authz-l1-1-0",          "authz.dll"    },
@@ -184,6 +187,7 @@ inline constexpr MicaApiSetStaticMapping kMicaApiSetContracts[] = {
     { "api-ms-win-shcore-scaling-l1-1-1",          "shcore.dll"   },
     { "api-ms-win-uxtheme-themes-l1-1-0",          "uxtheme.dll"  },
     { "api-ms-win-wininet-l1-1-0",                 "wininet.dll"  },
+    { "api-ms-win-xinput-l1-4-0",                  "xinput1_4.dll"},
 };
 
 inline constexpr uint32_t MICA_APISET_CONTRACT_COUNT =
