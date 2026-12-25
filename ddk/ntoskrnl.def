@@ -568,3 +568,11 @@ EXPORTS
     KeGetCurrentProcessorIndex
     IoRegisterPlugPlayNotification
     IoUnregisterPlugPlayNotification
+    IoOpenDeviceRegistryKey
+    MmGetVirtualForPhysical
+    IoGetConfigurationInformation
+    KeGetProcessorIndexFromNumber
+    KeGetProcessorNumberFromIndex
+    IoInitializeRemoveLockEx
+    IoAcquireRemoveLockEx
+    IoReleaseRemoveLockEx

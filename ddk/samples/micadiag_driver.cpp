@@ -935,6 +935,14 @@ __declspec(dllimport) int32_t                     IoRegisterPlugPlayNotification
     void* context, void** notificationEntry
 ) noexcept;
 __declspec(dllimport) int32_t                     IoUnregisterPlugPlayNotification(void* notificationEntry) noexcept;
+__declspec(dllimport) int32_t                     IoOpenDeviceRegistryKey(micant::abi::MicaDeviceObject* devObj, uint32_t devInstKeyType, uint32_t desiredAccess, void** devRegKeyHandle) noexcept;
+__declspec(dllimport) void*                       MmGetVirtualForPhysical(int64_t physicalAddress) noexcept;
+__declspec(dllimport) micant::abi::MicaConfigInfo* IoGetConfigurationInformation() noexcept;
+__declspec(dllimport) uint32_t                    KeGetProcessorIndexFromNumber(const micant::abi::MicaDdkProcessorNumber* procNum) noexcept;
+__declspec(dllimport) int32_t                     KeGetProcessorNumberFromIndex(uint32_t procIndex, micant::abi::MicaDdkProcessorNumber* procNum) noexcept;
+__declspec(dllimport) void                        IoInitializeRemoveLockEx(micant::abi::MicaIoRemoveLock* lock, uint32_t allocateTag, uint32_t maxLockedMinutes, uint32_t highWatermark, uint32_t remLockSize) noexcept;
+__declspec(dllimport) int32_t                     IoAcquireRemoveLockEx(micant::abi::MicaIoRemoveLock* lock, void* tag, const char* file, uint32_t line, uint32_t remLockSize) noexcept;
+__declspec(dllimport) void                        IoReleaseRemoveLockEx(micant::abi::MicaIoRemoveLock* lock, void* tag, uint32_t remLockSize) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -6879,6 +6887,55 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM117WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M118_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM118WdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 8 new Milestone 118 LANDMARK 576 Ring-0 WDK Exports (568 -> 576 WDK, 572 micadiag.sys IAT!)
+        void* regKey = nullptr;
+        int32_t regSt = IoOpenDeviceRegistryKey(dev, 1u, 0x20019u, &regKey);
+        void* vaPhys = MmGetVirtualForPhysical(0x00200000LL);
+        bool regAndPhysOk = (regSt == 0 && regKey != nullptr &&
+                             reinterpret_cast<uint64_t>(vaPhys) == 0xFFFF880000200000ULL);
+
+        auto* cfg = IoGetConfigurationInformation();
+        bool configInfoOk = (cfg != nullptr && cfg->diskCount >= 2u && cfg->serialCount >= 1u);
+
+        micant::abi::MicaDdkProcessorNumber pn{};
+        int32_t numSt = KeGetProcessorNumberFromIndex(3u, &pn);
+        uint32_t idxBack = KeGetProcessorIndexFromNumber(&pn);
+        bool procIndexMapOk = (numSt == 0 && pn.group == 0u && pn.number == 3u && idxBack == 3u);
+
+        micant::abi::MicaIoRemoveLock rlock{};
+        IoInitializeRemoveLockEx(&rlock, 0x4D313138u, 5u, 16u, sizeof(rlock));
+        int32_t acqSt = IoAcquireRemoveLockEx(&rlock, dev, "micadiag.cpp", 118u, sizeof(rlock));
+        uint32_t cntDuring = rlock.ioCount;
+        IoReleaseRemoveLockEx(&rlock, dev, sizeof(rlock));
+        bool removeLockOk = (acqSt == 0 && cntDuring == 2u && rlock.ioCount == 1u && rlock.allocateTag == 0x4D313138u);
+
+        auto* out = static_cast<micant::abi::MicaM118WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic          = micant::abi::MICA_M118_MAGIC;
+        out->statusCode     = (regAndPhysOk && configInfoOk && procIndexMapOk && removeLockOk) ? 0u : 1u;
+        out->regAndPhysOk   = regAndPhysOk ? 1u : 0u;
+        out->configInfoOk   = configInfoOk ? 1u : 0u;
+        out->procIndexMapOk = procIndexMapOk ? 1u : 0u;
+        out->removeLockOk   = removeLockOk ? 1u : 0u;
+        out->diskCount      = cfg ? cfg->diskCount : 0u;
+        out->wdkCallCount   = 8u;
+        out->wdkExportCount = 576u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM118WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }
