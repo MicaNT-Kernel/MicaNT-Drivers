@@ -746,6 +746,15 @@ __declspec(dllimport) int32_t   RtlOemToUnicodeN(uint16_t* unicodeString, uint32
 __declspec(dllimport) int32_t   RtlUnicodeToOemN(char* oemString, uint32_t maxBytesInOemString, uint32_t* bytesInOemString, const uint16_t* unicodeString, uint32_t bytesInUnicodeString) noexcept;
 __declspec(dllimport) int32_t   RtlUpcaseUnicodeToMultiByteN(char* multiByteString, uint32_t maxBytesInMultiByteString, uint32_t* bytesInMultiByteString, const uint16_t* unicodeString, uint32_t bytesInUnicodeString) noexcept;
 __declspec(dllimport) int32_t   RtlUpcaseUnicodeToOemN(char* oemString, uint32_t maxBytesInOemString, uint32_t* bytesInOemString, const uint16_t* unicodeString, uint32_t bytesInUnicodeString) noexcept;
+// Milestone 98: LANDMARK 416-Export Unique WDK (+8 UNICODE_PREFIX_TABLE & Unicode Helpers -> 412 micadiag.sys IAT!)
+__declspec(dllimport) void      RtlInitializeUnicodePrefix(micant::abi::MicaUnicodePrefixTable* table) noexcept;
+__declspec(dllimport) uint8_t   RtlInsertUnicodePrefix(micant::abi::MicaUnicodePrefixTable* table, const micant::abi::MicaDdkUnicodeString* prefix, micant::abi::MicaUnicodePrefixEntry* entry) noexcept;
+__declspec(dllimport) micant::abi::MicaUnicodePrefixEntry* RtlFindUnicodePrefix(micant::abi::MicaUnicodePrefixTable* table, const micant::abi::MicaDdkUnicodeString* fullName, uint8_t caseInsensitiveIndex) noexcept;
+__declspec(dllimport) void      RtlRemoveUnicodePrefix(micant::abi::MicaUnicodePrefixTable* table, micant::abi::MicaUnicodePrefixEntry* entry) noexcept;
+__declspec(dllimport) micant::abi::MicaUnicodePrefixEntry* RtlNextUnicodePrefix(micant::abi::MicaUnicodePrefixTable* table, uint8_t restart) noexcept;
+__declspec(dllimport) int32_t   RtlUnicodeStringToInt64(const micant::abi::MicaDdkUnicodeString* str, uint32_t base, int64_t* value, uint16_t** endPointer) noexcept;
+__declspec(dllimport) int32_t   RtlFindCharInUnicodeString(uint32_t flags, const micant::abi::MicaDdkUnicodeString* searchString, const micant::abi::MicaDdkUnicodeString* matchString, uint16_t* positionBytes) noexcept;
+__declspec(dllimport) uint8_t   RtlCreateUnicodeStringFromAsciiz(micant::abi::MicaDdkUnicodeString* dest, const char* src) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -5427,6 +5436,80 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM97WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    // Milestone 98: LANDMARK 416-Export Unique WDK Audit (+8 UNICODE_PREFIX_TABLE & Unicode Helpers -> 412 IAT!)
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M98_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM98WdkAuditReply)) {
+            irp->ioStatus.status      = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // 1. UNICODE_PREFIX_TABLE: Initialize, Insert 3 paths, Find longest prefix match
+        micant::abi::MicaUnicodePrefixTable tbl{};
+        RtlInitializeUnicodePrefix(&tbl);
+        uint16_t wP1[] = { '\\','D','e','v','i','c','e',0 };
+        uint16_t wP2[] = { '\\','D','e','v','i','c','e','\\','H','a','r','d','d','i','s','k',0 };
+        uint16_t wP3[] = { '\\','S','y','s','t','e','m','R','o','o','t',0 };
+        uint16_t wQ[]  = { '\\','d','e','v','i','c','e','\\','h','a','r','d','d','i','s','k','\\','p','a','r','t','1',0 };
+        micant::abi::MicaDdkUnicodeString uP1{ 14u, 16u, 0u, wP1 };
+        micant::abi::MicaDdkUnicodeString uP2{ 32u, 34u, 0u, wP2 };
+        micant::abi::MicaDdkUnicodeString uP3{ 22u, 24u, 0u, wP3 };
+        micant::abi::MicaDdkUnicodeString uQ { 44u, 46u, 0u, wQ  };
+        micant::abi::MicaUnicodePrefixEntry e1{}, e2{}, e3{};
+        e1.userContext = 101ULL; e2.userContext = 202ULL; e3.userContext = 303ULL;
+        uint8_t i1 = RtlInsertUnicodePrefix(&tbl, &uP1, &e1);
+        uint8_t i2 = RtlInsertUnicodePrefix(&tbl, &uP2, &e2);
+        uint8_t i3 = RtlInsertUnicodePrefix(&tbl, &uP3, &e3);
+        auto* found = RtlFindUnicodePrefix(&tbl, &uQ, 1u);
+        bool insFindOk = (i1 == 1u && i2 == 1u && i3 == 1u && found == &e2 && found->userContext == 202ULL);
+
+        // 2. Enumerate all 3 entries, remove e2, re-find -> falls back to e1 (\Device)!
+        uint32_t enumCnt = 0u;
+        for (auto* it = RtlNextUnicodePrefix(&tbl, 1u); it != nullptr && enumCnt < 8u; it = RtlNextUnicodePrefix(&tbl, 0u)) {
+            ++enumCnt;
+        }
+        RtlRemoveUnicodePrefix(&tbl, &e2);
+        auto* foundAfter = RtlFindUnicodePrefix(&tbl, &uQ, 1u);
+        bool enumRemOk = (enumCnt == 3u && foundAfter == &e1);
+
+        // 3. RtlUnicodeStringToInt64 (signed decimal & hex)
+        uint16_t wNum[] = { '-','9','8','4','1','6','0','0','0',0 };
+        micant::abi::MicaDdkUnicodeString uNum{ 18u, 20u, 0u, wNum };
+        int64_t parsed = 0;
+        uint16_t* endP = nullptr;
+        int32_t sInt = RtlUnicodeStringToInt64(&uNum, 10u, &parsed, &endP);
+        bool intOk = (sInt == 0 && parsed == -98416000LL);
+
+        // 4. RtlCreateUnicodeStringFromAsciiz + RtlFindCharInUnicodeString + ExFreePool (0 leak!)
+        micant::abi::MicaDdkUnicodeString dynU{};
+        uint8_t crOk = RtlCreateUnicodeStringFromAsciiz(&dynU, "MicaNT\\416\\WDK");
+        uint16_t wSep[] = { '\\',0 };
+        micant::abi::MicaDdkUnicodeString uSep{ 2u, 4u, 0u, wSep };
+        uint16_t posBytes = 0u;
+        int32_t sFind = crOk ? RtlFindCharInUnicodeString(1u /*fromEnd*/, &dynU, &uSep, &posBytes) : -1;
+        bool fcOk = (crOk == 1u && dynU.length == 28u && sFind == 0 && posBytes == 20u);
+        if (dynU.buffer) ExFreePool(dynU.buffer);
+
+        auto* out = static_cast<micant::abi::MicaM98WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic              = micant::abi::MICA_M98_MAGIC;
+        out->wdkExportCount     = 416u;
+        out->prefixInsertFindOk = insFindOk ? 1u : 0u;
+        out->prefixEnumRemoveOk = enumRemOk ? 1u : 0u;
+        out->strToInt64Ok       = intOk ? 1u : 0u;
+        out->findCharCreateOk   = fcOk ? 1u : 0u;
+        out->entriesEnumerated  = enumCnt;
+        out->parsedInt64        = parsed;
+        out->wdkCallsTotal      = 14u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM98WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }

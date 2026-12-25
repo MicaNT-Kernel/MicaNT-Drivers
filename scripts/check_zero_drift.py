@@ -59,6 +59,7 @@ REQUIRED_CANONICAL_FILES = [
     "include/micant/shared/abi/acm_glu_d3d10_clfs95.hpp",
     "include/micant/shared/abi/usp_vfw_ntds_lz96.hpp",
     "include/micant/shared/abi/rm_slc_sfc_sens97.hpp",
+    "include/micant/shared/abi/ese_tdh_dxva_wic98.hpp",
     "include/micant/shared/prismx_rt.hpp",
     "include/micant/shared/ntdef.hpp",
     "include/micant/shared/ntstatus.hpp",

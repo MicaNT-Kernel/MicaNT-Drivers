@@ -408,3 +408,11 @@ EXPORTS
     RtlUnicodeToOemN
     RtlUpcaseUnicodeToMultiByteN
     RtlUpcaseUnicodeToOemN
+    RtlInitializeUnicodePrefix
+    RtlInsertUnicodePrefix
+    RtlFindUnicodePrefix
+    RtlRemoveUnicodePrefix
+    RtlNextUnicodePrefix
+    RtlUnicodeStringToInt64
+    RtlFindCharInUnicodeString
+    RtlCreateUnicodeStringFromAsciiz
