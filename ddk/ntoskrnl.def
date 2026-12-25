@@ -384,3 +384,11 @@ EXPORTS
     RtlAbsoluteToSelfRelativeSD
     RtlSelfRelativeToAbsoluteSD
     RtlIpv6StringToAddressW
+    RtlCreateAtomTable
+    RtlDestroyAtomTable
+    RtlAddAtomToAtomTable
+    RtlLookupAtomInAtomTable
+    RtlDeleteAtomFromAtomTable
+    RtlQueryAtomInAtomTable
+    RtlEmptyAtomTable
+    RtlPinAtomInAtomTable

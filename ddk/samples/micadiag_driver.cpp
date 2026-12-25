@@ -712,6 +712,22 @@ __declspec(dllimport) int32_t RtlSelfRelativeToAbsoluteSD(
 __declspec(dllimport) int32_t RtlIpv6StringToAddressW(
     const uint16_t* s, const uint16_t** terminator, uint8_t* outAddr16
 ) noexcept;
+// Milestone 95: Landmark 392-Export Unique WDK (+8 NT Kernel RTL_ATOM_TABLE -> 388 micadiag.sys IAT!)
+__declspec(dllimport) int32_t RtlCreateAtomTable(uint32_t numberOfBuckets, void** atomTableHandle) noexcept;
+__declspec(dllimport) int32_t RtlDestroyAtomTable(void* atomTableHandle) noexcept;
+__declspec(dllimport) int32_t RtlAddAtomToAtomTable(
+    void* atomTableHandle, const uint16_t* atomName, uint16_t* atomOut
+) noexcept;
+__declspec(dllimport) int32_t RtlLookupAtomInAtomTable(
+    void* atomTableHandle, const uint16_t* atomName, uint16_t* atomOut
+) noexcept;
+__declspec(dllimport) int32_t RtlDeleteAtomFromAtomTable(void* atomTableHandle, uint16_t atom) noexcept;
+__declspec(dllimport) int32_t RtlQueryAtomInAtomTable(
+    void* atomTableHandle, uint16_t atom, uint32_t* refCount, uint32_t* pinCount,
+    uint16_t* atomName, uint32_t* nameLengthBytes
+) noexcept;
+__declspec(dllimport) int32_t RtlEmptyAtomTable(void* atomTableHandle, uint8_t includePinnedAtoms) noexcept;
+__declspec(dllimport) int32_t RtlPinAtomInAtomTable(void* atomTableHandle, uint16_t atom) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -5181,6 +5197,76 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM94WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    // Milestone 95: Landmark 392-Export Unique WDK Audit (+8 RTL_ATOM_TABLE -> 388 IAT!)
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M95_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM95WdkAuditReply)) {
+            irp->ioStatus.status      = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        void* tbl = nullptr;
+        int32_t cSt = RtlCreateAtomTable(37u, &tbl);
+        const uint16_t n1[]   = { 'M','i','c','a','A','t','o','m', 0 };
+        const uint16_t n1Ci[] = { 'm','i','c','a','a','t','o','m', 0 };
+        const uint16_t n2[]   = { 'S','o','v','e','r','e','i','g','n','9','5', 0 };
+        uint16_t a1 = 0u, a1Dup = 0u, a1Lkp = 0u, a2 = 0u;
+        bool addLkpOk = false;
+        bool pinProtOk = false;
+        bool delEmpOk = false;
+        uint32_t qRef = 0u, qPin = 0u;
+        int32_t dSt = -1;
+
+        if (cSt == 0 && tbl) {
+            int32_t s1 = RtlAddAtomToAtomTable(tbl, n1, &a1);
+            int32_t s2 = RtlAddAtomToAtomTable(tbl, n1Ci, &a1Dup); // case-insensitive refcount=2!
+            int32_t s3 = RtlAddAtomToAtomTable(tbl, n2, &a2);
+            int32_t s4 = RtlLookupAtomInAtomTable(tbl, n1Ci, &a1Lkp);
+            uint16_t qBuf[32]{}; uint32_t qLen = sizeof(qBuf);
+            int32_t s5 = RtlQueryAtomInAtomTable(tbl, a1, &qRef, &qPin, qBuf, &qLen);
+            addLkpOk = (s1 == 0 && s2 == 0 && s3 == 0 && s4 == 0 && s5 == 0 &&
+                        a1 >= 0xC000u && a1Dup == a1 && a1Lkp == a1 && a2 != a1 &&
+                        qRef == 2u && qPin == 0u && qLen == 16u && qBuf[0] == 'M');
+
+            // Pin a1, delete a2, empty non-pinned -> a1 MUST survive, a2 MUST be gone!
+            int32_t pSt   = RtlPinAtomInAtomTable(tbl, a1);
+            int32_t delP  = RtlDeleteAtomFromAtomTable(tbl, a1); // must refuse pinned!
+            int32_t emp0  = RtlEmptyAtomTable(tbl, 0u);          // empties unpinned a2, keeps pinned a1!
+            uint16_t chk1 = 0u, chk2 = 0u;
+            int32_t l1    = RtlLookupAtomInAtomTable(tbl, n1, &chk1);
+            int32_t l2    = RtlLookupAtomInAtomTable(tbl, n2, &chk2);
+            (void)RtlQueryAtomInAtomTable(tbl, a1, &qRef, &qPin, nullptr, nullptr);
+            pinProtOk = (pSt == 0 && delP != 0 && emp0 == 0 && l1 == 0 && chk1 == a1 && l2 != 0 && qPin == 1u);
+
+            // Empty including pinned -> a1 MUST be gone, then destroy cleanly
+            int32_t emp1 = RtlEmptyAtomTable(tbl, 1u);
+            int32_t l1Gone = RtlLookupAtomInAtomTable(tbl, n1, &chk1);
+            dSt = RtlDestroyAtomTable(tbl);
+            delEmpOk = (emp1 == 0 && l1Gone != 0 && dSt == 0);
+        }
+
+        auto* out = static_cast<micant::abi::MicaM95WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic             = micant::abi::MICA_M95_MAGIC;
+        out->wdkExportCount    = 392u;
+        out->createDestroyOk   = (cSt == 0 && dSt == 0) ? 1u : 0u;
+        out->addLookupQueryOk  = addLkpOk ? 1u : 0u;
+        out->pinEmptyProtectOk = pinProtOk ? 1u : 0u;
+        out->deleteEmptyAllOk  = delEmpOk ? 1u : 0u;
+        out->atom1Observed     = a1;
+        out->atom2Observed     = a2;
+        out->refCountObserved  = qRef;
+        out->pinCountObserved  = qPin;
+        out->wdkCallsTotal     = 15u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM95WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }

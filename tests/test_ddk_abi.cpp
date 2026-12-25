@@ -788,7 +788,20 @@ void Test_Milestone94_Xa2LdapOdbcWusb94_And_384Wdk_ABI() {
     TEST_ASSERT(sizeof(MicaXa2LdapOdbcWusbOpReq) == 256u, "MicaXa2LdapOdbcWusbOpReq must be 256 bytes");
     TEST_ASSERT(sizeof(MicaM94Telemetry) == 96u, "MicaM94Telemetry must be 96 bytes");
     TEST_ASSERT(sizeof(MicaM94WdkAuditReply) == 64u, "MicaM94WdkAuditReply must be 64 bytes");
-    TEST_ASSERT(MICA_APISET_CONTRACT_COUNT == 105u, "API-Set v6 count must be 105");
+    TEST_ASSERT(MICA_APISET_CONTRACT_COUNT >= 105u, "API-Set v6 count must be >= 105");
+}
+
+void Test_Milestone95_AcmGluD3d10Clfs95_And_392Wdk_ABI() {
+    using namespace micant::abi;
+    TEST_ASSERT(MICA_M95_MAGIC == 0x4D393530u, "M950 magic mismatch");
+    TEST_ASSERT(MICA_IOCTL_DIAG_M95_WDK_AUDIT == 0x00220144u, "M95 IOCTL code mismatch");
+    TEST_ASSERT(MICA_ACM_HANDLE_TAG == 0xC4000000ULL, "ACM handle tag mismatch");
+    TEST_ASSERT(MICA_D3D10_HANDLE_TAG == 0xC6000000ULL, "D3D10 handle tag mismatch");
+    TEST_ASSERT(MICA_CLFS_HANDLE_TAG == 0xC8000000ULL, "CLFS handle tag mismatch");
+    TEST_ASSERT(sizeof(MicaAcmGluD3d10ClfsOpReq) == 256u, "MicaAcmGluD3d10ClfsOpReq must be 256 bytes");
+    TEST_ASSERT(sizeof(MicaM95Telemetry) == 96u, "MicaM95Telemetry must be 96 bytes");
+    TEST_ASSERT(sizeof(MicaM95WdkAuditReply) == 64u, "MicaM95WdkAuditReply must be 64 bytes");
+    TEST_ASSERT(MICA_APISET_CONTRACT_COUNT == 109u, "API-Set v6 count must be 109");
 }
 
 } // namespace
@@ -830,6 +843,7 @@ int main() {
     RUN_TEST(Test_Milestone92_MfMsiTapiSnmp92_And_368Wdk_ABI);
     RUN_TEST(Test_Milestone93_D3dcXmlFltWfp93_And_376Wdk_ABI);
     RUN_TEST(Test_Milestone94_Xa2LdapOdbcWusb94_And_384Wdk_ABI);
+    RUN_TEST(Test_Milestone95_AcmGluD3d10Clfs95_And_392Wdk_ABI);
 
     std::cout << "\n------------------------------------------------------------------------\n";
     std::cout << "Summary: " << g_Passed << " Passed, " << g_Failed << " Failed\n";
