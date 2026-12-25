@@ -400,3 +400,11 @@ EXPORTS
     RtlIpv4StringToAddressExW
     RtlIpv6AddressToStringExW
     RtlIpv6StringToAddressExW
+    RtlUnicodeToMultiByteSize
+    RtlMultiByteToUnicodeSize
+    RtlUnicodeToMultiByteN
+    RtlMultiByteToUnicodeN
+    RtlOemToUnicodeN
+    RtlUnicodeToOemN
+    RtlUpcaseUnicodeToMultiByteN
+    RtlUpcaseUnicodeToOemN

@@ -737,6 +737,15 @@ __declspec(dllimport) int32_t   RtlIpv4AddressToStringExW(const uint32_t* addrNe
 __declspec(dllimport) int32_t   RtlIpv4StringToAddressExW(const uint16_t* s, uint8_t strict, uint32_t* outAddrNet, uint16_t* outPortNet) noexcept;
 __declspec(dllimport) int32_t   RtlIpv6AddressToStringExW(const uint8_t* addr16, uint32_t scopeId, uint16_t portNet, uint16_t* outStr, uint32_t* inOutLenChars) noexcept;
 __declspec(dllimport) int32_t   RtlIpv6StringToAddressExW(const uint16_t* s, uint8_t* outAddr16, uint32_t* outScopeId, uint16_t* outPortNet) noexcept;
+// Milestone 97: LANDMARK 408-Export Unique WDK (+8 NT Kernel NLS Unicode/MultiByte/OEM -> 404 micadiag.sys IAT!)
+__declspec(dllimport) int32_t   RtlUnicodeToMultiByteSize(uint32_t* bytesInMultiByteString, const uint16_t* unicodeString, uint32_t bytesInUnicodeString) noexcept;
+__declspec(dllimport) int32_t   RtlMultiByteToUnicodeSize(uint32_t* bytesInUnicodeString, const char* multiByteString, uint32_t bytesInMultiByteString) noexcept;
+__declspec(dllimport) int32_t   RtlUnicodeToMultiByteN(char* multiByteString, uint32_t maxBytesInMultiByteString, uint32_t* bytesInMultiByteString, const uint16_t* unicodeString, uint32_t bytesInUnicodeString) noexcept;
+__declspec(dllimport) int32_t   RtlMultiByteToUnicodeN(uint16_t* unicodeString, uint32_t maxBytesInUnicodeString, uint32_t* bytesInUnicodeString, const char* multiByteString, uint32_t bytesInMultiByteString) noexcept;
+__declspec(dllimport) int32_t   RtlOemToUnicodeN(uint16_t* unicodeString, uint32_t maxBytesInUnicodeString, uint32_t* bytesInUnicodeString, const char* oemString, uint32_t bytesInOemString) noexcept;
+__declspec(dllimport) int32_t   RtlUnicodeToOemN(char* oemString, uint32_t maxBytesInOemString, uint32_t* bytesInOemString, const uint16_t* unicodeString, uint32_t bytesInUnicodeString) noexcept;
+__declspec(dllimport) int32_t   RtlUpcaseUnicodeToMultiByteN(char* multiByteString, uint32_t maxBytesInMultiByteString, uint32_t* bytesInMultiByteString, const uint16_t* unicodeString, uint32_t bytesInUnicodeString) noexcept;
+__declspec(dllimport) int32_t   RtlUpcaseUnicodeToOemN(char* oemString, uint32_t maxBytesInOemString, uint32_t* bytesInOemString, const uint16_t* unicodeString, uint32_t bytesInUnicodeString) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -5342,6 +5351,82 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM96WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    // Milestone 97: LANDMARK 408-Export Unique WDK Audit (+8 NT Kernel NLS Unicode/MultiByte/OEM -> 404 IAT!)
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M97_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM97WdkAuditReply)) {
+            irp->ioStatus.status      = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        const uint16_t srcW[11] = { 'M','i','c','a','N','T','-','1','0','2','!' }; // 11 chars = 22 bytes
+        const char     srcA[11] = { 'M','i','c','a','N','T','-','1','0','2','!' };
+
+        // 1. Size queries
+        uint32_t mbSize = 0u, uniSize = 0u;
+        int32_t sSz1 = RtlUnicodeToMultiByteSize(&mbSize, srcW, 22u);
+        int32_t sSz2 = RtlMultiByteToUnicodeSize(&uniSize, srcA, 11u);
+        bool szOk = (sSz1 == 0 && sSz2 == 0 && mbSize == 11u && uniSize == 22u);
+
+        // 2. Unicode <-> MultiByte round-trip
+        char mbBuf[16]{}; uint32_t mbWritten = 0u;
+        int32_t sU2M = RtlUnicodeToMultiByteN(mbBuf, sizeof(mbBuf), &mbWritten, srcW, 22u);
+        uint16_t uniBuf[16]{}; uint32_t uniWritten = 0u;
+        int32_t sM2U = RtlMultiByteToUnicodeN(uniBuf, sizeof(uniBuf), &uniWritten, mbBuf, mbWritten);
+        bool mbOk = (sU2M == 0 && sM2U == 0 && mbWritten == 11u && uniWritten == 22u);
+        for (int i = 0; i < 11 && mbOk; ++i) {
+            if (mbBuf[i] != srcA[i] || uniBuf[i] != srcW[i]) mbOk = false;
+        }
+
+        // 3. Unicode <-> OEM round-trip
+        char oemBuf[16]{}; uint32_t oemWritten = 0u;
+        int32_t sU2O = RtlUnicodeToOemN(oemBuf, sizeof(oemBuf), &oemWritten, srcW, 22u);
+        uint16_t oemUni[16]{}; uint32_t oemUniWritten = 0u;
+        int32_t sO2U = RtlOemToUnicodeN(oemUni, sizeof(oemUni), &oemUniWritten, oemBuf, oemWritten);
+        bool oemOk = (sU2O == 0 && sO2U == 0 && oemWritten == 11u && oemUniWritten == 22u);
+        for (int i = 0; i < 11 && oemOk; ++i) {
+            if (oemBuf[i] != srcA[i] || oemUni[i] != srcW[i]) oemOk = false;
+        }
+
+        // 4. Upcase Unicode -> MultiByte & OEM
+        const char expectUp[11] = { 'M','I','C','A','N','T','-','1','0','2','!' };
+        char upMb[16]{}; uint32_t upMbLen = 0u;
+        int32_t sUpM = RtlUpcaseUnicodeToMultiByteN(upMb, sizeof(upMb), &upMbLen, srcW, 22u);
+        char upOem[16]{}; uint32_t upOemLen = 0u;
+        int32_t sUpO = RtlUpcaseUnicodeToOemN(upOem, sizeof(upOem), &upOemLen, srcW, 22u);
+        bool upOk = (sUpM == 0 && sUpO == 0 && upMbLen == 11u && upOemLen == 11u);
+        for (int i = 0; i < 11 && upOk; ++i) {
+            if (upMb[i] != expectUp[i] || upOem[i] != expectUp[i]) upOk = false;
+        }
+
+        // 5. Truncation clamp check (maxBytes = 4 -> writes exactly 4 bytes cleanly)
+        char truncBuf[8]{}; uint32_t truncLen = 0u;
+        int32_t sTr = RtlUnicodeToMultiByteN(truncBuf, 4u, &truncLen, srcW, 22u);
+        bool truncOk = (sTr == 0 && truncLen == 4u &&
+                        truncBuf[0] == 'M' && truncBuf[1] == 'i' && truncBuf[2] == 'c' && truncBuf[3] == 'a' &&
+                        truncBuf[4] == '\0');
+
+        auto* out = static_cast<micant::abi::MicaM97WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic             = micant::abi::MICA_M97_MAGIC;
+        out->wdkExportCount    = 408u;
+        out->sizeQueriesOk     = szOk ? 1u : 0u;
+        out->mbRoundTripOk     = mbOk ? 1u : 0u;
+        out->oemRoundTripOk    = oemOk ? 1u : 0u;
+        out->upcaseRoundTripOk = upOk ? 1u : 0u;
+        out->truncClampOk      = truncOk ? 1u : 0u;
+        out->mbBytesObserved   = mbWritten;
+        out->uniBytesObserved  = uniWritten;
+        out->wdkCallsTotal     = 9u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM97WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }

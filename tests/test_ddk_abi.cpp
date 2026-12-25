@@ -814,7 +814,20 @@ void Test_Milestone96_UspVfwNtdsLz96_And_Landmark400Wdk_ABI() {
     TEST_ASSERT(sizeof(MicaUspVfwNtdsLzOpReq) == 256u, "MicaUspVfwNtdsLzOpReq must be 256 bytes");
     TEST_ASSERT(sizeof(MicaM96Telemetry) == 96u, "MicaM96Telemetry must be 96 bytes");
     TEST_ASSERT(sizeof(MicaM96WdkAuditReply) == 64u, "MicaM96WdkAuditReply must be 64 bytes");
-    TEST_ASSERT(MICA_APISET_CONTRACT_COUNT == 113u, "API-Set v6 count must be 113");
+    TEST_ASSERT(MICA_APISET_CONTRACT_COUNT >= 113u, "API-Set v6 count must be >= 113");
+}
+
+void Test_Milestone97_RmSlcSfcSens97_And_Landmark408Wdk_ABI() {
+    using namespace micant::abi;
+    TEST_ASSERT(MICA_M97_MAGIC == 0x4D393730u, "M970 magic mismatch");
+    TEST_ASSERT(MICA_IOCTL_DIAG_M97_WDK_AUDIT == 0x0022014Cu, "M97 IOCTL code mismatch");
+    TEST_ASSERT(MICA_RM_HANDLE_TAG == 0xD0000000ULL, "RM handle tag mismatch");
+    TEST_ASSERT(MICA_SLC_HANDLE_TAG == 0xD2000000ULL, "SLC handle tag mismatch");
+    TEST_ASSERT(MICA_SENS_HANDLE_TAG == 0xD4000000ULL, "SENS handle tag mismatch");
+    TEST_ASSERT(sizeof(MicaRmSlcSfcSensOpReq) == 256u, "MicaRmSlcSfcSensOpReq must be 256 bytes");
+    TEST_ASSERT(sizeof(MicaM97Telemetry) == 96u, "MicaM97Telemetry must be 96 bytes");
+    TEST_ASSERT(sizeof(MicaM97WdkAuditReply) == 64u, "MicaM97WdkAuditReply must be 64 bytes");
+    TEST_ASSERT(MICA_APISET_CONTRACT_COUNT == 117u, "API-Set v6 count must be 117");
 }
 
 } // namespace
@@ -858,6 +871,7 @@ int main() {
     RUN_TEST(Test_Milestone94_Xa2LdapOdbcWusb94_And_384Wdk_ABI);
     RUN_TEST(Test_Milestone95_AcmGluD3d10Clfs95_And_392Wdk_ABI);
     RUN_TEST(Test_Milestone96_UspVfwNtdsLz96_And_Landmark400Wdk_ABI);
+    RUN_TEST(Test_Milestone97_RmSlcSfcSens97_And_Landmark408Wdk_ABI);
 
     std::cout << "\n------------------------------------------------------------------------\n";
     std::cout << "Summary: " << g_Passed << " Passed, " << g_Failed << " Failed\n";
