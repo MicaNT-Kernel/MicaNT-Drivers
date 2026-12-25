@@ -560,3 +560,11 @@ EXPORTS
     KeReadStateEvent
     KeReadStateMutex
     KeClearEvent
+    MmIsNonPagedSystemAddressValid
+    IoThreadToProcess
+    IoIsWdmVersionAvailable
+    KeGetCurrentNodeNumber
+    KeQueryHighestNodeNumber
+    KeGetCurrentProcessorIndex
+    IoRegisterPlugPlayNotification
+    IoUnregisterPlugPlayNotification

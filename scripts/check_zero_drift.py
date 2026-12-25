@@ -78,6 +78,7 @@ REQUIRED_CANONICAL_FILES = [
     "include/micant/shared/abi/xaudio_d3dc43_xi3_sspi114.hpp",
     "include/micant/shared/abi/mi_uia_di_qtz115.hpp",
     "include/micant/shared/abi/dxof_csp_d3dc46_xi2_116.hpp",
+    "include/micant/shared/abi/d3dc42_xi1_sfc_cat117.hpp",
     "include/micant/shared/prismx_rt.hpp",
     "include/micant/shared/ntdef.hpp",
     "include/micant/shared/ntstatus.hpp",

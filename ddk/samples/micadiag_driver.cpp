@@ -922,6 +922,19 @@ __declspec(dllimport) void                        IoQueueWorkItemEx(
 __declspec(dllimport) int32_t                     KeReadStateEvent(const micant::abi::MicaKEvent* ev) noexcept;
 __declspec(dllimport) int32_t                     KeReadStateMutex(const micant::abi::MicaKMutex* mtx) noexcept;
 __declspec(dllimport) void                        KeClearEvent(micant::abi::MicaKEvent* ev) noexcept;
+__declspec(dllimport) uint8_t                     MmIsNonPagedSystemAddressValid(void* virtualAddress) noexcept;
+__declspec(dllimport) void*                       IoThreadToProcess(void* thread) noexcept;
+__declspec(dllimport) uint8_t                     IoIsWdmVersionAvailable(uint8_t majorVersion, uint8_t minorVersion) noexcept;
+__declspec(dllimport) uint16_t                    KeGetCurrentNodeNumber() noexcept;
+__declspec(dllimport) uint16_t                    KeQueryHighestNodeNumber() noexcept;
+__declspec(dllimport) uint32_t                    KeGetCurrentProcessorIndex() noexcept;
+__declspec(dllimport) int32_t                     IoRegisterPlugPlayNotification(
+    uint32_t eventCategory, uint32_t eventCategoryFlags, void* eventCategoryData,
+    micant::abi::MicaDriverObject* driverObject,
+    int32_t (*callbackRoutine)(void*, void*) noexcept,
+    void* context, void** notificationEntry
+) noexcept;
+__declspec(dllimport) int32_t                     IoUnregisterPlugPlayNotification(void* notificationEntry) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -6818,6 +6831,54 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM116WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M117_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM117WdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 8 new Milestone 117 DOUBLE LANDMARK 568 Ring-0 WDK Exports (560 -> 568 WDK, 564 micadiag.sys IAT!)
+        uint8_t hiValid = MmIsNonPagedSystemAddressValid(dev);
+        uint8_t loValid = MmIsNonPagedSystemAddressValid(reinterpret_cast<void*>(0x0000000000400000ULL));
+        void* procPtr   = IoThreadToProcess(reinterpret_cast<void*>(0xFFFFF80000010000ULL));
+        bool vaAndThreadProcOk = (hiValid == 1u && loValid == 0u && procPtr != nullptr);
+
+        uint8_t wdm110 = IoIsWdmVersionAvailable(1u, 0x10u);
+        uint8_t wdm600 = IoIsWdmVersionAvailable(6u, 0x00u);
+        uint8_t wdm900 = IoIsWdmVersionAvailable(9u, 0x00u);
+        uint16_t curNode  = KeGetCurrentNodeNumber();
+        uint16_t hiNode   = KeQueryHighestNodeNumber();
+        uint32_t curCpu   = KeGetCurrentProcessorIndex();
+        bool wdmAndNumaOk = (wdm110 == 1u && wdm600 == 1u && wdm900 == 0u &&
+                             hiNode >= 1u && curNode <= hiNode && curCpu < 64u);
+
+        void* pnpEntry = nullptr;
+        auto pnpCb = [](void*, void*) noexcept -> int32_t { return 0; };
+        int32_t regSt   = IoRegisterPlugPlayNotification(1u, 0u, nullptr, dev->driverObject, pnpCb, nullptr, &pnpEntry);
+        int32_t unregSt = (regSt == 0 && pnpEntry != nullptr) ? IoUnregisterPlugPlayNotification(pnpEntry) : -1;
+        bool pnpNotifyOk = (regSt == 0 && pnpEntry != nullptr && unregSt == 0);
+
+        auto* out = static_cast<micant::abi::MicaM117WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic             = micant::abi::MICA_M117_MAGIC;
+        out->statusCode        = (vaAndThreadProcOk && wdmAndNumaOk && pnpNotifyOk) ? 0u : 1u;
+        out->vaAndThreadProcOk = vaAndThreadProcOk ? 1u : 0u;
+        out->wdmAndNumaOk      = wdmAndNumaOk ? 1u : 0u;
+        out->pnpNotifyOk       = pnpNotifyOk ? 1u : 0u;
+        out->highestNode       = hiNode;
+        out->curProcIdx        = curCpu;
+        out->wdkCallCount      = 8u;
+        out->wdkExportCount    = 568u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM117WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }
