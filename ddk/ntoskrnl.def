@@ -328,3 +328,11 @@ EXPORTS
     RtlIsGenericTableEmptyAvl
     RtlSecondsSince1970ToTime
     RtlTimeToSecondsSince1970
+    RtlEnumerateGenericTableAvl
+    RtlEnumerateGenericTableWithoutSplayingAvl
+    RtlGetElementGenericTableAvl
+    RtlTimeFieldsToTime
+    RtlCheckBit
+    RtlFindMostSignificantBit
+    RtlFindLeastSignificantBit
+    RtlUlongByteSwap

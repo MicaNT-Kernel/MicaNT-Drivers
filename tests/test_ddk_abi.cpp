@@ -687,7 +687,20 @@ void Test_Milestone87_PropSysWerCryptNetOleAcc87_And_328Wdk_ABI() {
     TEST_ASSERT(sizeof(MicaPropWerCryptAccOpReq) == 256u, "MicaPropWerCryptAccOpReq must be 256 bytes");
     TEST_ASSERT(sizeof(MicaM87Telemetry) == 96u, "MicaM87Telemetry must be 96 bytes");
     TEST_ASSERT(sizeof(MicaM87WdkAuditReply) == 64u, "MicaM87WdkAuditReply must be 64 bytes");
-    TEST_ASSERT(MICA_APISET_CONTRACT_COUNT == 77u, "API-Set v6 count must be 77");
+    TEST_ASSERT(MICA_APISET_CONTRACT_COUNT >= 77u, "API-Set v6 count must be >= 77");
+}
+
+void Test_Milestone88_NetWlanBth88_And_336Wdk_ABI() {
+    using namespace micant::abi;
+    TEST_ASSERT(MICA_M88_MAGIC == 0x4D383830u, "M880 magic mismatch");
+    TEST_ASSERT(MICA_IOCTL_DIAG_M88_WDK_AUDIT == 0x00220128u, "M88 IOCTL code mismatch");
+    TEST_ASSERT(MICA_WLAN_HANDLE_TAG == 0x98000000ULL, "WLAN handle tag mismatch");
+    TEST_ASSERT(MICA_BTH_HANDLE_TAG == 0x9A000000ULL, "BTH handle tag mismatch");
+    TEST_ASSERT(MICA_DHCP_HANDLE_TAG == 0x9C000000ULL, "DHCP handle tag mismatch");
+    TEST_ASSERT(sizeof(MicaNetWlanBthOpReq) == 256u, "MicaNetWlanBthOpReq must be 256 bytes");
+    TEST_ASSERT(sizeof(MicaM88Telemetry) == 96u, "MicaM88Telemetry must be 96 bytes");
+    TEST_ASSERT(sizeof(MicaM88WdkAuditReply) == 64u, "MicaM88WdkAuditReply must be 64 bytes");
+    TEST_ASSERT(MICA_APISET_CONTRACT_COUNT == 81u, "API-Set v6 count must be 81");
 }
 
 } // namespace
@@ -722,6 +735,7 @@ int main() {
     RUN_TEST(Test_Milestone85_WinInetAvrtImmMsImg85_And_312Wdk_ABI);
     RUN_TEST(Test_Milestone86_CabMprXInputDsound86_And_320Wdk_ABI);
     RUN_TEST(Test_Milestone87_PropSysWerCryptNetOleAcc87_And_328Wdk_ABI);
+    RUN_TEST(Test_Milestone88_NetWlanBth88_And_336Wdk_ABI);
 
     std::cout << "\n------------------------------------------------------------------------\n";
     std::cout << "Summary: " << g_Passed << " Passed, " << g_Failed << " Failed\n";

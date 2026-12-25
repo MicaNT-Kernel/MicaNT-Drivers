@@ -599,6 +599,15 @@ __declspec(dllimport) uint32_t RtlNumberGenericTableElementsAvl(micant::abi::Mic
 __declspec(dllimport) uint8_t  RtlIsGenericTableEmptyAvl(micant::abi::MicaRtlAvlTable* table) noexcept;
 __declspec(dllimport) void     RtlSecondsSince1970ToTime(uint32_t elapsedSeconds, int64_t* time) noexcept;
 __declspec(dllimport) uint8_t  RtlTimeToSecondsSince1970(const int64_t* time, uint32_t* elapsedSeconds) noexcept;
+// Milestone 88: Landmark 336-Export Unique WDK (+8 AVL Enum, TimeFields & BitScan Helpers -> 332 micadiag.sys IAT!)
+__declspec(dllimport) void*    RtlEnumerateGenericTableAvl(micant::abi::MicaRtlAvlTable* table, uint8_t restart) noexcept;
+__declspec(dllimport) void*    RtlEnumerateGenericTableWithoutSplayingAvl(micant::abi::MicaRtlAvlTable* table, void** restartKey) noexcept;
+__declspec(dllimport) void*    RtlGetElementGenericTableAvl(micant::abi::MicaRtlAvlTable* table, uint32_t i) noexcept;
+__declspec(dllimport) uint8_t  RtlTimeFieldsToTime(const micant::abi::MicaTimeFields* timeFields, int64_t* time) noexcept;
+__declspec(dllimport) uint8_t  RtlCheckBit(const micant::abi::MicaRtlBitMap* bitMapHeader, uint32_t bitPosition) noexcept;
+__declspec(dllimport) int8_t   RtlFindMostSignificantBit(uint64_t set) noexcept;
+__declspec(dllimport) int8_t   RtlFindLeastSignificantBit(uint64_t set) noexcept;
+__declspec(dllimport) uint32_t RtlUlongByteSwap(uint32_t source) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -4470,6 +4479,146 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM87WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    // Milestone 88: Landmark 336-Export Unique WDK Audit (+8 AVL Enum, TimeFields & BitScan Helpers -> 332 IAT!)
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M88_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM88WdkAuditReply)) {
+            irp->ioStatus.status      = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // 1. AVL Generic Table In-Order Enumerators & Indexed Lookup
+        struct AvlRec { uint32_t key; uint32_t val; };
+        auto cmpFn = +[](micant::abi::MicaRtlAvlTable*, void* a, void* b) noexcept -> uint32_t {
+            uint32_t ka = static_cast<const AvlRec*>(a)->key;
+            uint32_t kb = static_cast<const AvlRec*>(b)->key;
+            if (ka < kb) return micant::abi::MICA_RTL_GENERIC_LESS_THAN;
+            if (ka > kb) return micant::abi::MICA_RTL_GENERIC_GREATER_THAN;
+            return micant::abi::MICA_RTL_GENERIC_EQUAL;
+        };
+        auto allocFn = +[](micant::abi::MicaRtlAvlTable*, uint32_t sz) noexcept -> void* {
+            return ExAllocatePoolWithTag(0u, sz, 0x38387641u /*'Av88'*/);
+        };
+        auto freeFn = +[](micant::abi::MicaRtlAvlTable*, void* buf) noexcept {
+            ExFreePoolWithTag(buf, 0x38387641u);
+        };
+
+        micant::abi::MicaRtlAvlTable tbl{};
+        RtlInitializeGenericTableAvl(&tbl, cmpFn, allocFn, freeFn, nullptr);
+        static constexpr uint32_t kKeys[12] = { 70u, 20u, 110u, 10u, 50u, 90u, 120u, 30u, 60u, 80u, 40u, 100u };
+        for (uint32_t i = 0u; i < 12u; ++i) {
+            AvlRec r{ kKeys[i], kKeys[i] * 3u + 1u };
+            uint8_t isNew = 0u;
+            (void)RtlInsertElementGenericTableAvl(&tbl, &r, sizeof(r), &isNew);
+        }
+
+        bool enumRestartOk = true;
+        uint32_t enumCnt = 0u;
+        uint32_t prevKey = 0u;
+        for (void* p = RtlEnumerateGenericTableAvl(&tbl, 1u); p != nullptr; p = RtlEnumerateGenericTableAvl(&tbl, 0u)) {
+            const auto* rec = static_cast<const AvlRec*>(p);
+            if (rec->key <= prevKey || rec->val != rec->key * 3u + 1u) enumRestartOk = false;
+            prevKey = rec->key;
+            enumCnt++;
+            if (enumCnt > 20u) { enumRestartOk = false; break; }
+        }
+        if (enumCnt != 12u || prevKey != 120u) enumRestartOk = false;
+
+        bool enumNoSplayOk = true;
+        uint32_t nsCnt = 0u;
+        prevKey = 0u;
+        void* restartKey = nullptr;
+        for (void* p = RtlEnumerateGenericTableWithoutSplayingAvl(&tbl, &restartKey);
+             p != nullptr;
+             p = RtlEnumerateGenericTableWithoutSplayingAvl(&tbl, &restartKey)) {
+            const auto* rec = static_cast<const AvlRec*>(p);
+            if (rec->key <= prevKey || rec->val != rec->key * 3u + 1u) enumNoSplayOk = false;
+            prevKey = rec->key;
+            nsCnt++;
+            if (nsCnt > 20u) { enumNoSplayOk = false; break; }
+        }
+        if (nsCnt != 12u || prevKey != 120u) enumNoSplayOk = false;
+
+        const auto* e0   = static_cast<const AvlRec*>(RtlGetElementGenericTableAvl(&tbl, 0u));
+        const auto* e5   = static_cast<const AvlRec*>(RtlGetElementGenericTableAvl(&tbl, 5u));
+        const auto* e11  = static_cast<const AvlRec*>(RtlGetElementGenericTableAvl(&tbl, 11u));
+        const auto* eOob = static_cast<const AvlRec*>(RtlGetElementGenericTableAvl(&tbl, 12u));
+        bool getElOk = (e0 && e0->key == 10u && e5 && e5->key == 60u && e11 && e11->key == 120u && eOob == nullptr);
+
+        // Drain all 12 AVL nodes cleanly (0 pool leaks)
+        for (uint32_t i = 0u; i < 12u; ++i) {
+            AvlRec q{ kKeys[i], 0u };
+            (void)RtlDeleteElementGenericTableAvl(&tbl, &q);
+        }
+
+        // 2. RtlTimeFieldsToTime roundtrip + leap year (2024-02-29) + invalid date (2025-02-29) reject
+        micant::abi::MicaTimeFields tfEpoch{ 1970u, 1u, 1u, 0u, 0u, 0u, 0u, 0u };
+        int64_t tEpoch = 0LL;
+        uint8_t okEpoch = RtlTimeFieldsToTime(&tfEpoch, &tEpoch);
+
+        micant::abi::MicaTimeFields tf2024Leap{ 2024u, 2u, 29u, 12u, 34u, 56u, 789u, 0u };
+        int64_t tLeap = 0LL;
+        uint8_t okLeap = RtlTimeFieldsToTime(&tf2024Leap, &tLeap);
+        micant::abi::MicaTimeFields tfBack{};
+        uint64_t tLeapU = static_cast<uint64_t>(tLeap);
+        RtlTimeToTimeFields(&tLeapU, &tfBack);
+
+        micant::abi::MicaTimeFields tfBadLeap{ 2025u, 2u, 29u, 0u, 0u, 0u, 0u, 0u };
+        int64_t tBad = 0LL;
+        uint8_t okBad = RtlTimeFieldsToTime(&tfBadLeap, &tBad);
+
+        bool tfOk = (okEpoch == 1u && tEpoch == 116444736000000000LL &&
+                     okLeap == 1u && tfBack.year == 2024u && tfBack.month == 2u && tfBack.day == 29u &&
+                     tfBack.hour == 12u && tfBack.minute == 34u && tfBack.second == 56u && tfBack.milliseconds == 789u &&
+                     okBad == 0u);
+
+        // 3. RtlCheckBit
+        uint32_t bmBuf[4]{};
+        micant::abi::MicaRtlBitMap bm{};
+        RtlInitializeBitMap(&bm, bmBuf, 128u);
+        RtlSetBits(&bm, 5u, 3u);   // bits 5,6,7
+        RtlSetBits(&bm, 73u, 1u);  // bit 73
+        bool chkBitOk = (RtlCheckBit(&bm, 4u) == 0u && RtlCheckBit(&bm, 5u) == 1u &&
+                         RtlCheckBit(&bm, 7u) == 1u && RtlCheckBit(&bm, 8u) == 0u &&
+                         RtlCheckBit(&bm, 73u) == 1u && RtlCheckBit(&bm, 128u) == 0u);
+
+        // 4. RtlFindMostSignificantBit & RtlFindLeastSignificantBit
+        int8_t msb0 = RtlFindMostSignificantBit(0ULL);
+        int8_t lsb0 = RtlFindLeastSignificantBit(0ULL);
+        int8_t msb1 = RtlFindMostSignificantBit(1ULL);
+        int8_t lsb1 = RtlFindLeastSignificantBit(1ULL);
+        uint64_t pat = (1ULL << 59) | (1ULL << 13);
+        int8_t msbP = RtlFindMostSignificantBit(pat);
+        int8_t lsbP = RtlFindLeastSignificantBit(pat);
+        bool bitScanOk = (msb0 == -1 && lsb0 == -1 && msb1 == 0 && lsb1 == 0 && msbP == 59 && lsbP == 13);
+
+        // 5. RtlUlongByteSwap
+        uint32_t sw1 = RtlUlongByteSwap(0x12345678u);
+        uint32_t sw2 = RtlUlongByteSwap(sw1);
+        bool swapOk = (sw1 == 0x78563412u && sw2 == 0x12345678u);
+
+        auto* out = static_cast<micant::abi::MicaM88WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic              = micant::abi::MICA_M88_MAGIC;
+        out->wdkExportCount     = 336u;
+        out->avlEnumRestartOk   = enumRestartOk ? 1u : 0u;
+        out->avlEnumNoSplayOk   = enumNoSplayOk ? 1u : 0u;
+        out->avlGetElementOk    = getElOk ? 1u : 0u;
+        out->avlEnumCount       = enumCnt;
+        out->timeFieldsToTimeOk = tfOk ? 1u : 0u;
+        out->rtlCheckBitOk      = chkBitOk ? 1u : 0u;
+        out->bitScanMsbLsbOk    = bitScanOk ? 1u : 0u;
+        out->ulongByteSwapOk    = swapOk ? 1u : 0u;
+        out->wdkCallsTotal      = 45u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM88WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }
