@@ -480,3 +480,11 @@ EXPORTS
     RtlLargeIntegerArithmeticShift
     RtlLargeIntegerNegate
     RtlConvertLongToLargeInteger
+    RtlExtendedMagicDivide
+    RtlConvertUlongToLargeInteger
+    RtlCopyBytes
+    RtlZeroBytes
+    RtlFillBytes
+    RtlMoveMemory
+    RtlRandom
+    KeQueryTimeIncrement

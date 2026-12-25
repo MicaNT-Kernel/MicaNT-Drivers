@@ -955,7 +955,20 @@ void Test_Milestone106_ScardMqQosNdf106_And_Landmark480Wdk_ABI() {
     TEST_ASSERT(sizeof(MicaScMqQosNdfOpReq) == 256u, "MicaScMqQosNdfOpReq must be 256 bytes");
     TEST_ASSERT(sizeof(MicaM106Telemetry) == 96u, "MicaM106Telemetry must be 96 bytes");
     TEST_ASSERT(sizeof(MicaM106WdkAuditReply) == 64u, "MicaM106WdkAuditReply must be 64 bytes");
-    TEST_ASSERT(MICA_APISET_CONTRACT_COUNT == 153u, "API-Set v6 count must be 153");
+    TEST_ASSERT(MICA_APISET_CONTRACT_COUNT >= 153u, "API-Set v6 count must be >= 153");
+}
+
+void Test_Milestone107_AclAdsClusTc107_And_Landmark488Wdk_ABI() {
+    using namespace micant::abi;
+    TEST_ASSERT(MICA_M107_MAGIC == 0x4D313037u, "M107 magic mismatch");
+    TEST_ASSERT(MICA_IOCTL_DIAG_M107_WDK_AUDIT == 0x00220174u, "M107 IOCTL code mismatch");
+    TEST_ASSERT(MICA_ACLUI_HANDLE_TAG == 0xFF070000ULL, "ACLUI handle tag mismatch");
+    TEST_ASSERT(MICA_CLUS_HANDLE_TAG == 0xFF080000ULL, "CLUS handle tag mismatch");
+    TEST_ASSERT(MICA_TC_HANDLE_TAG == 0xFF090000ULL, "TC handle tag mismatch");
+    TEST_ASSERT(sizeof(MicaAclAdsClusTcOpReq) == 256u, "MicaAclAdsClusTcOpReq must be 256 bytes");
+    TEST_ASSERT(sizeof(MicaM107Telemetry) == 96u, "MicaM107Telemetry must be 96 bytes");
+    TEST_ASSERT(sizeof(MicaM107WdkAuditReply) == 64u, "MicaM107WdkAuditReply must be 64 bytes");
+    TEST_ASSERT(MICA_APISET_CONTRACT_COUNT == 157u, "API-Set v6 count must be 157");
 }
 
 } // namespace
@@ -1009,6 +1022,7 @@ int main() {
     RUN_TEST(Test_Milestone104_HlinkIcmTxfGp104_And_Landmark464Wdk_ABI);
     RUN_TEST(Test_Milestone105_AviCapShfUrlRas105_And_Landmark472Wdk_ABI);
     RUN_TEST(Test_Milestone106_ScardMqQosNdf106_And_Landmark480Wdk_ABI);
+    RUN_TEST(Test_Milestone107_AclAdsClusTc107_And_Landmark488Wdk_ABI);
 
     std::cout << "\n------------------------------------------------------------------------\n";
     std::cout << "Summary: " << g_Passed << " Passed, " << g_Failed << " Failed\n";

@@ -827,6 +827,15 @@ __declspec(dllimport) uint64_t  RtlLargeIntegerShiftRight(uint64_t val, uint8_t 
 __declspec(dllimport) int64_t   RtlLargeIntegerArithmeticShift(int64_t val, uint8_t shift) noexcept;
 __declspec(dllimport) int64_t   RtlLargeIntegerNegate(int64_t val) noexcept;
 __declspec(dllimport) int64_t   RtlConvertLongToLargeInteger(int32_t val) noexcept;
+// Milestone 107: LANDMARK 488-Export Unique WDK (+8 MagicDivide / Bytes / MoveMem / Random / TimeIncrement -> 484 micadiag.sys IAT!)
+__declspec(dllimport) int64_t   RtlExtendedMagicDivide(int64_t dividend, int64_t magicDivisor, int8_t shiftCount) noexcept;
+__declspec(dllimport) uint64_t  RtlConvertUlongToLargeInteger(uint32_t val) noexcept;
+__declspec(dllimport) void      RtlCopyBytes(void* dst, const void* src, size_t len) noexcept;
+__declspec(dllimport) void      RtlZeroBytes(void* dst, size_t len) noexcept;
+__declspec(dllimport) void      RtlFillBytes(void* dst, size_t len, uint8_t fill) noexcept;
+__declspec(dllimport) void      RtlMoveMemory(void* dst, const void* src, size_t len) noexcept;
+__declspec(dllimport) uint32_t  RtlRandom(uint32_t* seed) noexcept;
+__declspec(dllimport) uint32_t  KeQueryTimeIncrement() noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -6139,6 +6148,59 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM106WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M107_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM107WdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 8 new Milestone 107 Ring-0 WDK Exports (480 -> LANDMARK 488 WDK, 484 micadiag.sys IAT!)
+        int64_t  qPos = RtlExtendedMagicDivide(1000LL, static_cast<int64_t>(0xCCCCCCCCCCCCCCCDULL), 3);
+        int64_t  qNeg = RtlExtendedMagicDivide(-1000LL, static_cast<int64_t>(0xCCCCCCCCCCCCCCCDULL), 3);
+        uint64_t ul64 = RtlConvertUlongToLargeInteger(0xCAFEBABEu);
+
+        uint8_t buf[16]{};
+        RtlFillBytes(buf, 16u, 0x5Au);
+        bool fillOk = (buf[0] == 0x5Au && buf[15] == 0x5Au);
+        RtlZeroBytes(buf + 4, 8u);
+        bool zeroOk = (buf[3] == 0x5Au && buf[4] == 0u && buf[11] == 0u && buf[12] == 0x5Au);
+        uint8_t src[6] = { 'M','I','C','A','0','7' };
+        RtlCopyBytes(buf, src, 6u);
+        RtlMoveMemory(buf + 2, buf, 6u); // overlapping forward shift: buf[2..7] == "MICA07"
+        bool copyMoveOk = (buf[0] == 'M' && buf[1] == 'I' && buf[2] == 'M' && buf[3] == 'I' &&
+                           buf[4] == 'C' && buf[5] == 'A' && buf[6] == '0' && buf[7] == '7');
+
+        uint32_t seed = 0x1070142u;
+        uint32_t r1 = RtlRandom(&seed);
+        uint32_t r2 = RtlRandom(&seed);
+        bool randOk = (r1 != 0u && r2 != 0u && r1 != r2 && r1 < 0x7FFFFFFFu && r2 < 0x7FFFFFFFu);
+
+        uint32_t inc = KeQueryTimeIncrement();
+        bool timeIncOk = (inc == 156250u);
+        bool magicDivConvOk = (qPos == 100LL && qNeg == -100LL && ul64 == 0x00000000CAFEBABEULL);
+        bool bytesMemOk = (fillOk && zeroOk && copyMoveOk);
+
+        auto* out = static_cast<micant::abi::MicaM107WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic              = micant::abi::MICA_M107_MAGIC;
+        out->statusCode         = (magicDivConvOk && bytesMemOk && randOk && timeIncOk) ? 0u : 1u;
+        out->magicDivConvOk     = magicDivConvOk ? 1u : 0u;
+        out->bytesMemOk         = bytesMemOk ? 1u : 0u;
+        out->randOk             = randOk ? 1u : 0u;
+        out->timeIncOk          = timeIncOk ? 1u : 0u;
+        out->timeIncrement100ns = inc;
+        out->wdkCallCount       = 10u;
+        out->wdkExportCount     = 488u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM107WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }
