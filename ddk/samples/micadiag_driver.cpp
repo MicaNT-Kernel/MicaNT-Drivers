@@ -845,6 +845,15 @@ __declspec(dllimport) micant::abi::MicaSListEntry* RtlInterlockedPopEntrySList(m
 __declspec(dllimport) micant::abi::MicaSListEntry* RtlInterlockedFlushSList(micant::abi::MicaSListHeader* head) noexcept;
 __declspec(dllimport) uint16_t                    ExQueryDepthSList(micant::abi::MicaSListHeader* head) noexcept;
 __declspec(dllimport) uint32_t                    KeGetRecommendedSharedDataAlignment() noexcept;
+// Milestone 109 DOUBLE LANDMARK: 504-Export Unique WDK (500+!) -> 500 micadiag.sys ntoskrnl.exe IAT!
+__declspec(dllimport) void*                       MmGetSystemRoutineAddress(const micant::abi::MicaDdkUnicodeString* routineName) noexcept;
+__declspec(dllimport) uint32_t                    MmQuerySystemSize() noexcept;
+__declspec(dllimport) uint8_t                     ExIsProcessorFeaturePresent(uint32_t feature) noexcept;
+__declspec(dllimport) uint32_t                    KeQueryMaximumProcessorCount() noexcept;
+__declspec(dllimport) int32_t                     KeQueryDpcWatchdogInformation(micant::abi::MicaDpcWatchdogInfo* info) noexcept;
+__declspec(dllimport) int32_t                     IoGetDeviceObjectPointer(const micant::abi::MicaDdkUnicodeString* objName, uint32_t access, void** fileObj, void** devObj) noexcept;
+__declspec(dllimport) uint8_t                     RtlIsNameLegalDOS8Dot3(const micant::abi::MicaDdkUnicodeString* name, void* oemName, uint8_t* containsSpaces) noexcept;
+__declspec(dllimport) int32_t                     RtlUpcaseUnicodeStringToAnsiString(micant::abi::MicaDdkAnsiString* dst, const micant::abi::MicaDdkUnicodeString* src, uint8_t allocDst) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -6256,6 +6265,76 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM108WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M109_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM109WdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 8 new Milestone 109 Ring-0 WDK Exports (496 -> LANDMARK 504 WDK (500+!), 500 micadiag.sys IAT!)
+        static constexpr uint16_t kFnName[] = {
+            'K','e','Q','u','e','r','y','T','i','m','e','I','n','c','r','e','m','e','n','t',0
+        };
+        micant::abi::MicaDdkUnicodeString fnUs{ 40u, 42u, 0u, const_cast<uint16_t*>(kFnName) };
+        using FnTimeInc = uint32_t (*)() noexcept;
+        void* pFn = MmGetSystemRoutineAddress(&fnUs);
+        bool dynRoutineOk = (pFn != nullptr && reinterpret_cast<FnTimeInc>(pFn)() == 156250u);
+
+        uint32_t sysSz = MmQuerySystemSize();
+        uint8_t  hasSse2 = ExIsProcessorFeaturePresent(10u /*PF_XMMI64_INSTRUCTIONS_AVAILABLE*/);
+        uint8_t  hasNx   = ExIsProcessorFeaturePresent(12u /*PF_NX_ENABLED*/);
+        uint32_t maxCpus = KeQueryMaximumProcessorCount();
+        bool sysSizeCpuOk = (sysSz == 2u && hasSse2 == 1u && hasNx == 1u && maxCpus >= 4u);
+
+        micant::abi::MicaDpcWatchdogInfo wd{};
+        int32_t wdSt = KeQueryDpcWatchdogInformation(&wd);
+        static constexpr uint16_t kDevName[] = {
+            '\\','D','e','v','i','c','e','\\','M','i','c','a','D','i','a','g',0
+        };
+        micant::abi::MicaDdkUnicodeString devUs{ 32u, 34u, 0u, const_cast<uint16_t*>(kDevName) };
+        void* fObj = nullptr; void* dObj = nullptr;
+        int32_t devSt = IoGetDeviceObjectPointer(&devUs, 0x00120089u, &fObj, &dObj);
+        bool watchdogDevOk = (wdSt == 0 && wd.dpcTimeLimit > 0u && wd.dpcWatchdogLimit > 0u &&
+                              devSt == 0 && fObj != nullptr && dObj != nullptr);
+
+        static constexpr uint16_t kGood83[] = { 'M','I','C','A','1','0','9','.','S','Y','S',0 };
+        static constexpr uint16_t kBad83[]  = { 'T','O','O','L','O','N','G','N','A','M','E','.','T','X','T',0 };
+        micant::abi::MicaDdkUnicodeString g83{ 22u, 24u, 0u, const_cast<uint16_t*>(kGood83) };
+        micant::abi::MicaDdkUnicodeString b83{ 30u, 32u, 0u, const_cast<uint16_t*>(kBad83) };
+        uint8_t sp = 1u;
+        uint8_t ok83 = RtlIsNameLegalDOS8Dot3(&g83, nullptr, &sp);
+        uint8_t no83 = RtlIsNameLegalDOS8Dot3(&b83, nullptr, nullptr);
+
+        static constexpr uint16_t kMix[] = { 'm','i','c','a','5','0','4',0 };
+        micant::abi::MicaDdkUnicodeString srcU{ 14u, 16u, 0u, const_cast<uint16_t*>(kMix) };
+        char ansiBuf[16]{};
+        micant::abi::MicaDdkAnsiString dstA{ 0u, sizeof(ansiBuf), 0u, ansiBuf };
+        int32_t upSt = RtlUpcaseUnicodeStringToAnsiString(&dstA, &srcU, 0u);
+        bool dosAnsiOk = (ok83 == 1u && sp == 0u && no83 == 0u && upSt == 0 && dstA.length == 7u &&
+                          ansiBuf[0] == 'M' && ansiBuf[1] == 'I' && ansiBuf[2] == 'C' && ansiBuf[3] == 'A' &&
+                          ansiBuf[4] == '5' && ansiBuf[5] == '0' && ansiBuf[6] == '4');
+
+        auto* out = static_cast<micant::abi::MicaM109WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic          = micant::abi::MICA_M109_MAGIC;
+        out->statusCode     = (dynRoutineOk && sysSizeCpuOk && watchdogDevOk && dosAnsiOk) ? 0u : 1u;
+        out->dynRoutineOk   = dynRoutineOk ? 1u : 0u;
+        out->sysSizeCpuOk   = sysSizeCpuOk ? 1u : 0u;
+        out->watchdogDevOk  = watchdogDevOk ? 1u : 0u;
+        out->dosAnsiOk      = dosAnsiOk ? 1u : 0u;
+        out->maxProcessors  = maxCpus;
+        out->wdkCallCount   = 10u;
+        out->wdkExportCount = 504u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM109WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }

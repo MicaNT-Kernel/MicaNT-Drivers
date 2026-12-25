@@ -70,6 +70,7 @@ REQUIRED_CANONICAL_FILES = [
     "include/micant/shared/abi/scard_mq_qos_ndf106.hpp",
     "include/micant/shared/abi/acl_ads_clus_tc107.hpp",
     "include/micant/shared/abi/ws_cps_wsk_mfrw108.hpp",
+    "include/micant/shared/abi/wds_evr_p2p_sch109.hpp",
     "include/micant/shared/prismx_rt.hpp",
     "include/micant/shared/ntdef.hpp",
     "include/micant/shared/ntstatus.hpp",

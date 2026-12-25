@@ -496,3 +496,11 @@ EXPORTS
     RtlInterlockedFlushSList
     ExQueryDepthSList
     KeGetRecommendedSharedDataAlignment
+    MmGetSystemRoutineAddress
+    MmQuerySystemSize
+    ExIsProcessorFeaturePresent
+    KeQueryMaximumProcessorCount
+    KeQueryDpcWatchdogInformation
+    IoGetDeviceObjectPointer
+    RtlIsNameLegalDOS8Dot3
+    RtlUpcaseUnicodeStringToAnsiString
