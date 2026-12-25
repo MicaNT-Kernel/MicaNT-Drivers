@@ -456,3 +456,11 @@ EXPORTS
     RtlSetControlSecurityDescriptor
     RtlValidRelativeSecurityDescriptor
     RtlInitUTF8StringEx
+    RtlInitUTF8String
+    ExSystemTimeToLocalTime
+    ExLocalTimeToSystemTime
+    RtlFirstFreeAce
+    RtlDeleteAce
+    RtlSetSaclSecurityDescriptor
+    RtlGetSaclSecurityDescriptor
+    RtlLargeIntegerToChar

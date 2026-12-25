@@ -800,6 +800,15 @@ __declspec(dllimport) int32_t   RtlGetControlSecurityDescriptor(const void* sd, 
 __declspec(dllimport) int32_t   RtlSetControlSecurityDescriptor(void* sd, uint16_t controlBitsOfInterest, uint16_t controlBitsToSet) noexcept;
 __declspec(dllimport) uint8_t   RtlValidRelativeSecurityDescriptor(const void* sd, uint32_t sdLen, uint32_t requiredInfo) noexcept;
 __declspec(dllimport) int32_t   RtlInitUTF8StringEx(micant::abi::MicaDdkAnsiString* dst, const char* src) noexcept;
+// Milestone 104: LANDMARK 464-Export Unique WDK (+8 UTF8, System/Local Time, ACL FirstFree/DeleteAce, SD SACL & LargeIntToChar -> 460 micadiag.sys IAT!)
+__declspec(dllimport) void      RtlInitUTF8String(micant::abi::MicaDdkAnsiString* dst, const char* src) noexcept;
+__declspec(dllimport) void      ExSystemTimeToLocalTime(const int64_t* sysTime, int64_t* localTime) noexcept;
+__declspec(dllimport) void      ExLocalTimeToSystemTime(const int64_t* localTime, int64_t* sysTime) noexcept;
+__declspec(dllimport) uint8_t   RtlFirstFreeAce(const void* acl, void** firstFree) noexcept;
+__declspec(dllimport) int32_t   RtlDeleteAce(void* acl, uint32_t aceIndex) noexcept;
+__declspec(dllimport) int32_t   RtlSetSaclSecurityDescriptor(void* sd, uint8_t saclPresent, void* sacl, uint8_t saclDefaulted) noexcept;
+__declspec(dllimport) int32_t   RtlGetSaclSecurityDescriptor(const void* sd, uint8_t* saclPresent, void** sacl, uint8_t* saclDefaulted) noexcept;
+__declspec(dllimport) int32_t   RtlLargeIntegerToChar(const uint64_t* value, uint32_t base, int32_t outputLength, char* str) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -5933,6 +5942,78 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM103WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M104_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM104WdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 8 new Milestone 104 Ring-0 WDK Exports (456 -> LANDMARK 464 WDK, 460 micadiag.sys IAT!)
+        micant::abi::MicaDdkAnsiString u8{};
+        RtlInitUTF8String(&u8, "MicaNT-M104-501");
+        bool u8Ok = (u8.length == 15u && u8.maximumLength == 16u && u8.buffer != nullptr);
+
+        int64_t sysT = 133800000000000000LL;
+        int64_t locT = 0LL, backT = 0LL;
+        ExSystemTimeToLocalTime(&sysT, &locT);
+        ExLocalTimeToSystemTime(&locT, &backT);
+        bool timeOk = (locT != sysT && backT == sysT);
+
+        // Build real ACL with 2 ACEs, verify RtlFirstFreeAce, then RtlDeleteAce(0) -> aceCount==1!
+        uint8_t sidBuf[12]{};
+        micant::abi::MicaSidIdentifierAuthority auth{ {0,0,0,0,0,5} };
+        (void)RtlInitializeSid(sidBuf, &auth, 1u);
+        *RtlSubAuthoritySid(sidBuf, 0u) = 18u;
+        uint8_t aclBuf[128]{};
+        (void)RtlCreateAcl(aclBuf, sizeof(aclBuf), 2u);
+        (void)RtlAddAccessAllowedAce(aclBuf, 2u, 0x001F0000u, sidBuf);
+        (void)RtlAddAccessAllowedAce(aclBuf, 2u, 0x00100000u, sidBuf);
+        void* ffPtr = nullptr;
+        uint8_t ffOk = RtlFirstFreeAce(aclBuf, &ffPtr);
+        uint32_t ffOff = (ffOk && ffPtr) ? static_cast<uint32_t>(static_cast<uint8_t*>(ffPtr) - aclBuf) : 0u;
+        int32_t delSt = RtlDeleteAce(aclBuf, 0u);
+        uint16_t cntAfter = static_cast<uint16_t>(aclBuf[4]) | static_cast<uint16_t>(static_cast<uint16_t>(aclBuf[5]) << 8);
+        bool aclOk = (ffOk == 1u && ffOff > 8u && delSt == 0 && cntAfter == 1u);
+
+        // Build absolute SD and attach SACL via RtlSetSaclSecurityDescriptor / RtlGetSaclSecurityDescriptor
+        uint8_t sdBuf[40]{};
+        (void)RtlCreateSecurityDescriptor(sdBuf, 1u);
+        int32_t setS = RtlSetSaclSecurityDescriptor(sdBuf, 1u, aclBuf, 0u);
+        uint8_t saclPres = 0u, saclDef = 1u;
+        void* saclOut = nullptr;
+        int32_t getS = RtlGetSaclSecurityDescriptor(sdBuf, &saclPres, &saclOut, &saclDef);
+        bool saclOk = (setS == 0 && getS == 0 && saclPres == 1u && saclDef == 0u && saclOut == aclBuf);
+
+        // RtlLargeIntegerToChar base 16
+        uint64_t bigVal = 0x1040501ULL;
+        char hexOut[32]{};
+        int32_t liSt = RtlLargeIntegerToChar(&bigVal, 16u, sizeof(hexOut), hexOut);
+        uint32_t hexLen = 0u;
+        while (hexOut[hexLen]) ++hexLen;
+        bool liOk = (liSt == 0 && hexLen == 7u && hexOut[0] == '1' && hexOut[6] == '1');
+
+        auto* out = static_cast<micant::abi::MicaM104WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic              = micant::abi::MICA_M104_MAGIC;
+        out->statusCode         = (u8Ok && timeOk && aclOk && saclOk && liOk) ? 0u : 1u;
+        out->utf8Len            = u8.length;
+        out->timeRoundTripOk    = timeOk ? 1u : 0u;
+        out->firstFreeAceOffset = ffOff;
+        out->aceCountAfterDelete= cntAfter;
+        out->saclPresentOut     = saclPres;
+        out->largeIntHexLen     = hexLen;
+        out->wdkCallCount       = 8u;
+        out->wdkExportCount     = 464u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM104WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }
