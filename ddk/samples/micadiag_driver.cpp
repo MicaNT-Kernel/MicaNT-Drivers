@@ -617,6 +617,21 @@ __declspec(dllimport) uint8_t  RtlTestBit(const micant::abi::MicaRtlBitMap* bitM
 __declspec(dllimport) void     RtlSetBit(micant::abi::MicaRtlBitMap* bitMapHeader, uint32_t bitPosition) noexcept;
 __declspec(dllimport) void     RtlClearBit(micant::abi::MicaRtlBitMap* bitMapHeader, uint32_t bitPosition) noexcept;
 __declspec(dllimport) uint32_t RtlFindNextForwardRunClear(const micant::abi::MicaRtlBitMap* bitMapHeader, uint32_t fromIndex, uint32_t* startingRunIndex) noexcept;
+// Milestone 90: Landmark 352-Export Unique WDK (+8 UTF-8/UTF-16LE, Ex-Init, Radix, Backward RunClear & ElapsedTime -> 348 micadiag.sys IAT!)
+__declspec(dllimport) int32_t  RtlUnicodeToUTF8N(
+    char* utf8Dest, uint32_t utf8MaxBytes, uint32_t* utf8ActualBytes,
+    const uint16_t* unicodeSrc, uint32_t unicodeByteCount
+) noexcept;
+__declspec(dllimport) int32_t  RtlUTF8ToUnicodeN(
+    uint16_t* unicodeDest, uint32_t unicodeMaxBytes, uint32_t* unicodeActualBytes,
+    const char* utf8Src, uint32_t utf8ByteCount
+) noexcept;
+__declspec(dllimport) int32_t  RtlInitUnicodeStringEx(micant::abi::MicaDdkUnicodeString* dst, const uint16_t* src) noexcept;
+__declspec(dllimport) int32_t  RtlInitAnsiStringEx(micant::abi::MicaDdkAnsiString* dst, const char* src) noexcept;
+__declspec(dllimport) int32_t  RtlCharToInteger(const char* str, uint32_t base, uint32_t* value) noexcept;
+__declspec(dllimport) int32_t  RtlIntegerToChar(uint32_t value, uint32_t base, int32_t outputLength, char* str) noexcept;
+__declspec(dllimport) uint32_t RtlFindLastBackwardRunClear(const micant::abi::MicaRtlBitMap* bitMapHeader, uint32_t fromIndex, uint32_t* startingRunIndex) noexcept;
+__declspec(dllimport) void     RtlTimeToElapsedTimeFields(const int64_t* time, micant::abi::MicaTimeFields* timeFields) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -4699,6 +4714,98 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM89WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    // Milestone 90: Landmark 352-Export Unique WDK Audit (+8 UTF-8/UTF-16LE, Ex-Init, Radix, Backward RunClear & ElapsedTime -> 348 IAT!)
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M90_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM90WdkAuditReply)) {
+            irp->ioStatus.status      = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // 1. RtlUnicodeToUTF8N <-> RtlUTF8ToUnicodeN incl. Latin-1 (U+00FC) & Astral surrogate pair (U+1F680 rocket!)
+        const uint16_t srcU16[] = { 'M', 0x00FCu, 'n', 0xD83Du, 0xDE80u }; // 5 UTF-16 code units = 10 bytes
+        uint32_t u8Probe = 0u, u8Actual = 0u;
+        char u8Buf[32]{};
+        int32_t stP1 = RtlUnicodeToUTF8N(nullptr, 0u, &u8Probe, srcU16, sizeof(srcU16));
+        int32_t stE1 = RtlUnicodeToUTF8N(u8Buf, sizeof(u8Buf), &u8Actual, srcU16, sizeof(srcU16));
+        // Expected UTF-8 bytes: 'M'(1) + 0xC3 0xBC(2) + 'n'(1) + 0xF0 0x9F 0x9A 0x80(4) = 8 bytes
+        uint32_t u16Probe = 0u, u16Actual = 0u;
+        uint16_t dstU16[16]{};
+        int32_t stP2 = RtlUTF8ToUnicodeN(nullptr, 0u, &u16Probe, u8Buf, u8Actual);
+        int32_t stD1 = RtlUTF8ToUnicodeN(dstU16, sizeof(dstU16), &u16Actual, u8Buf, u8Actual);
+        bool utf8Ok = (stP1 == 0 && u8Probe == 8u && stE1 == 0 && u8Actual == 8u &&
+                       static_cast<uint8_t>(u8Buf[1]) == 0xC3u && static_cast<uint8_t>(u8Buf[2]) == 0xBCu &&
+                       static_cast<uint8_t>(u8Buf[4]) == 0xF0u && static_cast<uint8_t>(u8Buf[7]) == 0x80u &&
+                       stP2 == 0 && u16Probe == 10u && stD1 == 0 && u16Actual == 10u &&
+                       dstU16[0] == 'M' && dstU16[1] == 0x00FCu && dstU16[3] == 0xD83Du && dstU16[4] == 0xDE80u);
+
+        // 2. RtlInitUnicodeStringEx & RtlInitAnsiStringEx
+        const uint16_t uStrLit[] = { 'M', 'i', 'c', 'a', '9', '0', 0 };
+        micant::abi::MicaDdkUnicodeString uStr{};
+        micant::abi::MicaDdkAnsiString aStr{};
+        int32_t stIu = RtlInitUnicodeStringEx(&uStr, uStrLit);
+        int32_t stIa = RtlInitAnsiStringEx(&aStr, "MicaNT90");
+        bool initExOk = (stIu == 0 && uStr.length == 12u && uStr.maximumLength == 14u &&
+                         stIa == 0 && aStr.length == 8u && aStr.maximumLength == 9u);
+
+        // 3. RtlCharToInteger & RtlIntegerToChar (base 0/16/10/2)
+        uint32_t vHex = 0u, vDec = 0u, vBin = 0u;
+        int32_t stC1 = RtlCharToInteger("  0x90CAFE", 0u, &vHex);
+        int32_t stC2 = RtlCharToInteger("352", 10u, &vDec);
+        int32_t stC3 = RtlCharToInteger("0b1011010", 0u, &vBin); // 90
+        char hexOut[16]{};
+        char decOut[16]{};
+        int32_t stI1 = RtlIntegerToChar(0x90CAFEu, 16u, sizeof(hexOut), hexOut);
+        int32_t stI2 = RtlIntegerToChar(352u, 10u, sizeof(decOut), decOut);
+        bool radixOk = (stC1 == 0 && vHex == 0x90CAFEu && stC2 == 0 && vDec == 352u &&
+                        stC3 == 0 && vBin == 90u && stI1 == 0 && stI2 == 0 &&
+                        hexOut[0] == '9' && hexOut[1] == '0' && hexOut[5] == 'E' &&
+                        decOut[0] == '3' && decOut[1] == '5' && decOut[2] == '2' && decOut[3] == '\0');
+
+        // 4. RtlFindLastBackwardRunClear
+        uint32_t bmBuf[2]{};
+        micant::abi::MicaRtlBitMap bm{};
+        RtlInitializeBitMap(&bm, bmBuf, 64u);
+        // Set bits 0..19, 28..49, 58..63 -> Clear runs: [20..27] (len 8) and [50..57] (len 8)
+        for (uint32_t i = 0u; i < 64u; ++i) {
+            if (i <= 19u || (i >= 28u && i <= 49u) || i >= 58u) RtlSetBit(&bm, i);
+        }
+        uint32_t bStart1 = 0u, bStart2 = 0u;
+        uint32_t bLen1 = RtlFindLastBackwardRunClear(&bm, 63u, &bStart1);
+        uint32_t bLen2 = RtlFindLastBackwardRunClear(&bm, 49u, &bStart2);
+        bool backRunOk = (bStart1 == 50u && bLen1 == 8u && bStart2 == 20u && bLen2 == 8u);
+
+        // 5. RtlTimeToElapsedTimeFields (3 days, 14 hours, 25 min, 36 sec, 789 ms)
+        int64_t durTicks = ((((3LL * 24LL + 14LL) * 60LL + 25LL) * 60LL + 36LL) * 1000LL + 789LL) * 10000LL;
+        micant::abi::MicaTimeFields tf{};
+        RtlTimeToElapsedTimeFields(&durTicks, &tf);
+        bool elOk = (tf.day == 3u && tf.hour == 14u && tf.minute == 25u && tf.second == 36u && tf.milliseconds == 789u);
+
+        auto* out = static_cast<micant::abi::MicaM90WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic              = micant::abi::MICA_M90_MAGIC;
+        out->wdkExportCount     = 352u;
+        out->utf8RoundtripOk    = utf8Ok ? 1u : 0u;
+        out->initStrExOk        = initExOk ? 1u : 0u;
+        out->charIntRadixOk     = radixOk ? 1u : 0u;
+        out->backwardRunClearOk = backRunOk ? 1u : 0u;
+        out->elapsedTimeOk      = elOk ? 1u : 0u;
+        out->backRunStart       = bStart1;
+        out->backRunLen         = bLen1;
+        out->elapsedDays        = tf.day;
+        out->elapsedHours       = tf.hour;
+        out->elapsedMins        = tf.minute;
+        out->elapsedSecs        = tf.second;
+        out->wdkCallsTotal      = 14u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM90WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }

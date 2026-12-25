@@ -344,3 +344,11 @@ EXPORTS
     RtlSetBit
     RtlClearBit
     RtlFindNextForwardRunClear
+    RtlUnicodeToUTF8N
+    RtlUTF8ToUnicodeN
+    RtlInitUnicodeStringEx
+    RtlInitAnsiStringEx
+    RtlCharToInteger
+    RtlIntegerToChar
+    RtlFindLastBackwardRunClear
+    RtlTimeToElapsedTimeFields

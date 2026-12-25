@@ -51,6 +51,7 @@ REQUIRED_CANONICAL_FILES = [
     "include/micant/shared/abi/propsys_wer_cryptnet_oleacc87.hpp",
     "include/micant/shared/abi/net_wlan_bth88.hpp",
     "include/micant/shared/abi/http_url_cred_scard89.hpp",
+    "include/micant/shared/abi/ras_norm_cms_vhd90.hpp",
     "include/micant/shared/prismx_rt.hpp",
     "include/micant/shared/ntdef.hpp",
     "include/micant/shared/ntstatus.hpp",

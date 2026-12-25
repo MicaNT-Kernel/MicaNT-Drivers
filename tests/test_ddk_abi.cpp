@@ -713,7 +713,20 @@ void Test_Milestone89_HttpUrlCredScard89_And_344Wdk_ABI() {
     TEST_ASSERT(sizeof(MicaHttpUrlCredScardOpReq) == 256u, "MicaHttpUrlCredScardOpReq must be 256 bytes");
     TEST_ASSERT(sizeof(MicaM89Telemetry) == 96u, "MicaM89Telemetry must be 96 bytes");
     TEST_ASSERT(sizeof(MicaM89WdkAuditReply) == 64u, "MicaM89WdkAuditReply must be 64 bytes");
-    TEST_ASSERT(MICA_APISET_CONTRACT_COUNT == 85u, "API-Set v6 count must be 85");
+    TEST_ASSERT(MICA_APISET_CONTRACT_COUNT >= 85u, "API-Set v6 count must be >= 85");
+}
+
+void Test_Milestone90_RasNormCmsVhd90_And_352Wdk_ABI() {
+    using namespace micant::abi;
+    TEST_ASSERT(MICA_M90_MAGIC == 0x4D393030u, "M900 magic mismatch");
+    TEST_ASSERT(MICA_IOCTL_DIAG_M90_WDK_AUDIT == 0x00220130u, "M90 IOCTL code mismatch");
+    TEST_ASSERT(MICA_RAS_HANDLE_TAG == 0xA4000000ULL, "RAS handle tag mismatch");
+    TEST_ASSERT(MICA_CMS_HANDLE_TAG == 0xA6000000ULL, "CMS handle tag mismatch");
+    TEST_ASSERT(MICA_VHD_HANDLE_TAG == 0xA8000000ULL, "VHD handle tag mismatch");
+    TEST_ASSERT(sizeof(MicaRasNormCmsVhdOpReq) == 256u, "MicaRasNormCmsVhdOpReq must be 256 bytes");
+    TEST_ASSERT(sizeof(MicaM90Telemetry) == 96u, "MicaM90Telemetry must be 96 bytes");
+    TEST_ASSERT(sizeof(MicaM90WdkAuditReply) == 64u, "MicaM90WdkAuditReply must be 64 bytes");
+    TEST_ASSERT(MICA_APISET_CONTRACT_COUNT == 89u, "API-Set v6 count must be 89");
 }
 
 } // namespace
@@ -750,6 +763,7 @@ int main() {
     RUN_TEST(Test_Milestone87_PropSysWerCryptNetOleAcc87_And_328Wdk_ABI);
     RUN_TEST(Test_Milestone88_NetWlanBth88_And_336Wdk_ABI);
     RUN_TEST(Test_Milestone89_HttpUrlCredScard89_And_344Wdk_ABI);
+    RUN_TEST(Test_Milestone90_RasNormCmsVhd90_And_352Wdk_ABI);
 
     std::cout << "\n------------------------------------------------------------------------\n";
     std::cout << "Summary: " << g_Passed << " Passed, " << g_Failed << " Failed\n";
