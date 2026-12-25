@@ -520,3 +520,11 @@ EXPORTS
     MmGetMdlByteCount
     MmGetMdlByteOffset
     MmGetMdlVirtualAddress
+    IoSizeOfIrp
+    IoInitializeIrp
+    IoGetCurrentIrpStackLocation
+    IoGetNextIrpStackLocation
+    IoSetNextIrpStackLocation
+    IoBuildSynchronousFsdRequest
+    IoBuildAsynchronousFsdRequest
+    IoBuildDeviceIoControlRequest

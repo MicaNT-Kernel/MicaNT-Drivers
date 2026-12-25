@@ -870,6 +870,14 @@ __declspec(dllimport) uint32_t                    KeQueryRuntimeThread(void* thr
 __declspec(dllimport) uint32_t                    MmGetMdlByteCount(const micant::abi::MicaWdkMdl* mdl) noexcept;
 __declspec(dllimport) uint32_t                    MmGetMdlByteOffset(const micant::abi::MicaWdkMdl* mdl) noexcept;
 __declspec(dllimport) void*                       MmGetMdlVirtualAddress(const micant::abi::MicaWdkMdl* mdl) noexcept;
+__declspec(dllimport) uint16_t                    IoSizeOfIrp(int8_t stackSize) noexcept;
+__declspec(dllimport) void                        IoInitializeIrp(micant::abi::MicaIrp* irp, uint16_t packetSize, int8_t stackSize) noexcept;
+__declspec(dllimport) micant::abi::MicaIoStackFrame* IoGetCurrentIrpStackLocation(micant::abi::MicaIrp* irp) noexcept;
+__declspec(dllimport) micant::abi::MicaIoStackFrame* IoGetNextIrpStackLocation(micant::abi::MicaIrp* irp) noexcept;
+__declspec(dllimport) void                        IoSetNextIrpStackLocation(micant::abi::MicaIrp* irp) noexcept;
+__declspec(dllimport) micant::abi::MicaIrp*       IoBuildSynchronousFsdRequest(uint32_t majorFn, micant::abi::MicaDeviceObject* devObj, void* buf, uint32_t len, int64_t* startOff, void* evt, micant::abi::MicaIoStatusBlock* iosb) noexcept;
+__declspec(dllimport) micant::abi::MicaIrp*       IoBuildAsynchronousFsdRequest(uint32_t majorFn, micant::abi::MicaDeviceObject* devObj, void* buf, uint32_t len, int64_t* startOff, micant::abi::MicaIoStatusBlock* iosb) noexcept;
+__declspec(dllimport) micant::abi::MicaIrp*       IoBuildDeviceIoControlRequest(uint32_t ioctl, micant::abi::MicaDeviceObject* devObj, void* inBuf, uint32_t inLen, void* outBuf, uint32_t outLen, uint8_t internalDevIoctl, void* evt, micant::abi::MicaIoStatusBlock* iosb) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -6461,6 +6469,63 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM111WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M112_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM112WdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 8 new Milestone 112 LANDMARK 528 Ring-0 WDK Exports (520 -> 528 WDK, 524 micadiag.sys IAT!)
+        uint16_t irpSz = IoSizeOfIrp(2);
+        micant::abi::MicaIrp localIrp{};
+        IoInitializeIrp(&localIrp, irpSz, 2);
+        bool irpSizeInitOk = (irpSz >= sizeof(micant::abi::MicaIrp) && localIrp.type == 6u &&
+                              localIrp.stackCount == 2u && localIrp.currentLocation == 3u);
+
+        auto* nextSp = IoGetNextIrpStackLocation(&localIrp);
+        if (nextSp) nextSp->majorFunction = 3u; // IRP_MJ_READ
+        IoSetNextIrpStackLocation(&localIrp);
+        auto* curSp = IoGetCurrentIrpStackLocation(&localIrp);
+        bool stackLocOk = (nextSp != nullptr && curSp == nextSp && curSp->majorFunction == 3u && localIrp.currentLocation == 2u);
+
+        uint8_t dummyBuf[16]{};
+        int64_t fsdOff = 4096;
+        micant::abi::MicaIoStatusBlock iosb{};
+        auto* syncIrp  = IoBuildSynchronousFsdRequest(3u, dev, dummyBuf, 16u, &fsdOff, nullptr, &iosb);
+        auto* asyncIrp = IoBuildAsynchronousFsdRequest(4u, dev, dummyBuf, 16u, &fsdOff, &iosb);
+        bool fsdBuildOk = (syncIrp != nullptr && (syncIrp->flags & 1u) != 0u &&
+                           asyncIrp != nullptr && (asyncIrp->flags & 2u) != 0u);
+        if (asyncIrp) IoFreeIrp(asyncIrp);
+        if (syncIrp)  IoFreeIrp(syncIrp);
+
+        auto* ioctlIrp = IoBuildDeviceIoControlRequest(0x00220188u, dev, dummyBuf, 8u, dummyBuf, 16u, 0u, nullptr, &iosb);
+        auto* ioSp = ioctlIrp ? IoGetNextIrpStackLocation(ioctlIrp) : nullptr;
+        bool ioctlBuildOk = (ioctlIrp != nullptr && ioSp != nullptr &&
+                             ioSp->majorFunction == 14u && ioSp->ioControlCode == 0x00220188u &&
+                             ioSp->inputLength == 8u && ioSp->outputLength == 16u);
+        if (ioctlIrp) IoFreeIrp(ioctlIrp);
+
+        auto* out = static_cast<micant::abi::MicaM112WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic          = micant::abi::MICA_M112_MAGIC;
+        out->statusCode     = (irpSizeInitOk && stackLocOk && fsdBuildOk && ioctlBuildOk) ? 0u : 1u;
+        out->irpSizeInitOk  = irpSizeInitOk ? 1u : 0u;
+        out->stackLocOk     = stackLocOk ? 1u : 0u;
+        out->fsdBuildOk     = fsdBuildOk ? 1u : 0u;
+        out->ioctlBuildOk   = ioctlBuildOk ? 1u : 0u;
+        out->irpPacketSize  = irpSz;
+        out->wdkCallCount   = 9u;
+        out->wdkExportCount = 528u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM112WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }
