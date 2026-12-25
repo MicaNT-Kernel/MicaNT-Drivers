@@ -641,7 +641,7 @@ private:
     // Locate an unused MFT record (record >= 16 where signature != "FILE" or InUse flag == 0)
     bool allocateMftRecord(uint64_t& outRecNum) noexcept {
         outRecNum = 0;
-        uint64_t maxRec = (m_mftRecordCount < 512) ? m_mftRecordCount : 512;
+        uint64_t maxRec = (m_mftRecordCount < 4096) ? m_mftRecordCount : 4096;
         uint16_t recSectors = static_cast<uint16_t>(m_mftRecordSize / m_bytesPerSector);
         for (uint64_t r = 16; r < maxRec; ++r) {
             uint64_t relLba = mftRecordToRelLba(r);
@@ -1486,7 +1486,7 @@ public:
         }
 
         // 2. Fallback: scan active MFT records referencing parent == dirMftRec
-        uint64_t maxRec = (m_mftRecordCount < 512) ? m_mftRecordCount : 512;
+        uint64_t maxRec = (m_mftRecordCount < 4096) ? m_mftRecordCount : 4096;
         for (uint64_t r = 16; r < maxRec; ++r) {
             if (!readMftRecord(r, s_ntfsMftBuf, sizeof(s_ntfsMftBuf))) continue;
             const auto* rh = reinterpret_cast<const MftRecordHeader*>(s_ntfsMftBuf);
@@ -1645,7 +1645,7 @@ public:
 
         // Fallback MFT parent scan if index was empty
         if (yielded == 0) {
-            uint64_t maxRec = (m_mftRecordCount < 512) ? m_mftRecordCount : 512;
+            uint64_t maxRec = (m_mftRecordCount < 4096) ? m_mftRecordCount : 4096;
             for (uint64_t r = 16; r < maxRec; ++r) {
                 if (!readMftRecord(r, s_ntfsMftBuf, sizeof(s_ntfsMftBuf))) continue;
                 const auto* rh = reinterpret_cast<const MftRecordHeader*>(s_ntfsMftBuf);

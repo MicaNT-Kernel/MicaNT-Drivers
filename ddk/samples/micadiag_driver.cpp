@@ -862,6 +862,14 @@ __declspec(dllimport) uint8_t                     ExVerifySuite(uint32_t suiteTy
 __declspec(dllimport) uint8_t                     KeGetPreviousMode() noexcept;
 __declspec(dllimport) uint64_t                    KeQueryUnbiasedInterruptTime() noexcept;
 __declspec(dllimport) size_t                      MmSizeOfMdl(void* base, size_t length) noexcept;
+__declspec(dllimport) int32_t                     RtlGenerate8dot3Name(const micant::abi::MicaDdkUnicodeString* name, uint8_t allowExt, void* ctx, micant::abi::MicaDdkUnicodeString* out83) noexcept;
+__declspec(dllimport) int32_t                     RtlUpcaseUnicodeStringToCountedOemString(micant::abi::MicaDdkAnsiString* dst, const micant::abi::MicaDdkUnicodeString* src, uint8_t allocDst) noexcept;
+__declspec(dllimport) uint32_t                    RtlOemStringToUnicodeSize(const micant::abi::MicaDdkAnsiString* oem) noexcept;
+__declspec(dllimport) uint32_t                    RtlUnicodeStringToOemSize(const micant::abi::MicaDdkUnicodeString* uni) noexcept;
+__declspec(dllimport) uint32_t                    KeQueryRuntimeThread(void* thread, uint32_t* userTime) noexcept;
+__declspec(dllimport) uint32_t                    MmGetMdlByteCount(const micant::abi::MicaWdkMdl* mdl) noexcept;
+__declspec(dllimport) uint32_t                    MmGetMdlByteOffset(const micant::abi::MicaWdkMdl* mdl) noexcept;
+__declspec(dllimport) void*                       MmGetMdlVirtualAddress(const micant::abi::MicaWdkMdl* mdl) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -6395,6 +6403,64 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM110WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M111_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM111WdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 8 new Milestone 111 LANDMARK 520 Ring-0 WDK Exports (512 -> 520 WDK, 516 micadiag.sys IAT!)
+        static constexpr uint16_t kLongNm[] = { 'M','i','c','a','L','o','n','g','N','a','m','e','.','d','l','l',0 };
+        micant::abi::MicaDdkUnicodeString uLong{ 32u, 34u, 0u, const_cast<uint16_t*>(kLongNm) };
+        uint16_t out83Buf[16]{};
+        micant::abi::MicaDdkUnicodeString u83{ 0u, sizeof(out83Buf), 0u, out83Buf };
+        int32_t gSt = RtlGenerate8dot3Name(&uLong, 0u, nullptr, &u83);
+        char oemBuf[16]{};
+        micant::abi::MicaDdkAnsiString oemA{ 0u, sizeof(oemBuf), 0u, oemBuf };
+        int32_t oSt = RtlUpcaseUnicodeStringToCountedOemString(&oemA, &u83, 0u);
+        bool gen83OemOk = (gSt == 0 && u83.length == 24u && oSt == 0 && oemA.length == 12u &&
+                           oemBuf[0] == 'M' && oemBuf[6] == '~' && oemBuf[7] == '1' && oemBuf[8] == '.' && oemBuf[9] == 'D');
+
+        uint32_t uSz = RtlOemStringToUnicodeSize(&oemA);  // (12 + 1) * 2 = 26
+        uint32_t oSz = RtlUnicodeStringToOemSize(&u83);   // 12 + 1 = 13
+        bool oemSizesOk = (uSz == 26u && oSz == 13u);
+
+        uint32_t uTicks = 0u;
+        uint32_t kTicks = KeQueryRuntimeThread(nullptr, &uTicks);
+        bool runtimeThrOk = (kTicks >= 10u && uTicks >= 20u);
+
+        micant::abi::MicaWdkMdl mdl{};
+        mdl.magic      = 0x4D444C36u;
+        mdl.startVa    = 0xFFFFFA8000100000ULL;
+        mdl.byteOffset = 0x240u;
+        mdl.byteCount  = 8192u;
+        uint32_t bc = MmGetMdlByteCount(&mdl);
+        uint32_t bo = MmGetMdlByteOffset(&mdl);
+        void*    va = MmGetMdlVirtualAddress(&mdl);
+        bool mdlGettersOk = (bc == 8192u && bo == 0x240u &&
+                             reinterpret_cast<uint64_t>(va) == 0xFFFFFA8000100240ULL);
+
+        auto* out = static_cast<micant::abi::MicaM111WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic          = micant::abi::MICA_M111_MAGIC;
+        out->statusCode     = (gen83OemOk && oemSizesOk && runtimeThrOk && mdlGettersOk) ? 0u : 1u;
+        out->gen83OemOk     = gen83OemOk ? 1u : 0u;
+        out->oemSizesOk     = oemSizesOk ? 1u : 0u;
+        out->runtimeThrOk   = runtimeThrOk ? 1u : 0u;
+        out->mdlGettersOk   = mdlGettersOk ? 1u : 0u;
+        out->mdlByteCount   = bc;
+        out->wdkCallCount   = 8u;
+        out->wdkExportCount = 520u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM111WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }

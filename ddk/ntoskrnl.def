@@ -512,3 +512,11 @@ EXPORTS
     KeGetPreviousMode
     KeQueryUnbiasedInterruptTime
     MmSizeOfMdl
+    RtlGenerate8dot3Name
+    RtlUpcaseUnicodeStringToCountedOemString
+    RtlOemStringToUnicodeSize
+    RtlUnicodeStringToOemSize
+    KeQueryRuntimeThread
+    MmGetMdlByteCount
+    MmGetMdlByteOffset
+    MmGetMdlVirtualAddress
