@@ -672,3 +672,11 @@ EXPORTS
     HvlGetHypervisorFeatures
     HvlInvokeHypercall
     KeQueryCpuSecurityMitigations
+    CiValidateFileObject
+    CiCheckSignedFile
+    TbsiContextCreate
+    TbsipSubmitCommand
+    PoSetHiberRange
+    PoRegisterSystemState
+    HalQueryDisplayParameters
+    ExQueryBootEntropyInformation

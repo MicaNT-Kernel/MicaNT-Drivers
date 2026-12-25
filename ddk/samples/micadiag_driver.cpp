@@ -23,6 +23,7 @@
 #include "micant/shared/abi/uefi_hardening128.hpp"
 #include "micant/shared/abi/hal_hardening129.hpp"
 #include "micant/shared/abi/cpusec_hardening130.hpp"
+#include "micant/shared/abi/uefi_closure131.hpp"
 
 extern "C" {
 __declspec(dllimport) int32_t  DbgPrint(const char* msg) noexcept;
@@ -1056,6 +1057,15 @@ __declspec(dllimport) uint8_t                     HvlQueryConnection(uint32_t* o
 __declspec(dllimport) uint32_t                    HvlGetHypervisorFeatures() noexcept;
 __declspec(dllimport) int32_t                     HvlInvokeHypercall(uint32_t callCode, uint64_t* outGuestRax, uint64_t* outExitCode) noexcept;
 __declspec(dllimport) uint32_t                    KeQueryCpuSecurityMitigations() noexcept;
+// Milestone 131: +8 Authentic UEFI Boot / Authenticode CI / TPM2 TBS / S4 Hiber / GOP WDK Imports (668 -> 676 IAT!)
+__declspec(dllimport) int32_t                     CiValidateFileObject(void* fileObj, uint32_t policyFlags, uint32_t* outCertLevel) noexcept;
+__declspec(dllimport) int32_t                     CiCheckSignedFile(const uint8_t* hashDigest, uint32_t hashLen, uint32_t algId, uint32_t* outStatusFlags) noexcept;
+__declspec(dllimport) uint32_t                    TbsiContextCreate(const void* params, uint32_t* outHandle) noexcept;
+__declspec(dllimport) uint32_t                    TbsipSubmitCommand(uint32_t handle, uint32_t locality, uint32_t priority, const uint8_t* cmdBuf, uint32_t cmdLen, uint8_t* rspBuf, uint32_t* rspLen) noexcept;
+__declspec(dllimport) void                        PoSetHiberRange(void* memMap, uint32_t flags, void* address, size_t length, uint32_t tag) noexcept;
+__declspec(dllimport) void*                       PoRegisterSystemState(void* stateHandle, uint32_t flags) noexcept;
+__declspec(dllimport) void                        HalQueryDisplayParameters(uint32_t* widthChars, uint32_t* heightChars, uint32_t* cursorCol, uint32_t* cursorRow) noexcept;
+__declspec(dllimport) int32_t                     ExQueryBootEntropyInformation(uint8_t* outBuf, uint32_t bufLen, uint32_t* outBytes) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -7759,6 +7769,70 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM130WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M131_UEFI_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM131WdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 8 new Milestone 131 UEFI/CI/TPM2/Hiber/GOP WDK Exports (672 -> 680 WDK, 676 micadiag.sys IAT!)
+        uint32_t certLvl = 0u;
+        int32_t ci1 = CiValidateFileObject(irp, 1u, &certLvl);
+        uint8_t probeHash[32]{};
+        for (size_t i = 0; i < 32u; ++i) probeHash[i] = static_cast<uint8_t>(0xA0u + i);
+        uint32_t ciFlags = 0u;
+        int32_t ci2 = CiCheckSignedFile(probeHash, 32u, 0x800Cu, &ciFlags);
+        bool ciValidateOk = (ci1 == 0 && certLvl == 12u && ci2 == 0 && (ciFlags & 0xFu) == 0xFu);
+
+        uint32_t tbsCtx = 0u;
+        uint32_t tbs1 = TbsiContextCreate(nullptr, &tbsCtx);
+        static constexpr uint8_t kPcrReadCmd[20] = {
+            0x80,0x01, 0x00,0x00,0x00,0x14, 0x00,0x00,0x01,0x7E,
+            0x00,0x00,0x00,0x01, 0x00,0x0B, 0x03, 0x00,0x01,0x00
+        };
+        uint8_t tbsRsp[64]{}; uint32_t tbsRspLen = sizeof(tbsRsp);
+        uint32_t tbs2 = (tbs1 == 0u) ? TbsipSubmitCommand(tbsCtx, 0u, 200u, kPcrReadCmd, sizeof(kPcrReadCmd), tbsRsp, &tbsRspLen) : tbs1;
+        bool tbsSubmitOk = (tbs1 == 0u && tbs2 == 0u && tbsRspLen >= 46u);
+
+        PoSetHiberRange(nullptr, 1u, reinterpret_cast<void*>(g_driverSelfBaseVa), 4096u, 0x3133314Du);
+        void* poState = PoRegisterSystemState(nullptr, 0x00000001u /*ES_SYSTEM_REQUIRED*/);
+        bool poHiberOk = (poState != nullptr);
+
+        uint32_t dispW = 0u, dispH = 0u, dispModes = 0u, dispBpp = 0u;
+        HalQueryDisplayParameters(&dispW, &dispH, &dispModes, &dispBpp);
+        bool halDisplayOk = (dispW >= 1280u && dispH >= 720u && dispModes >= 1u && dispBpp == 32u);
+
+        uint8_t entBuf[32]{}; uint32_t entLen = 0u;
+        int32_t entSt = ExQueryBootEntropyInformation(entBuf, sizeof(entBuf), &entLen);
+        uint8_t entOr = 0u;
+        for (size_t i = 0; i < 32u; ++i) entOr |= entBuf[i];
+        bool bootEntropyOk = (entSt == 0 && entLen == 32u && entOr != 0u);
+
+        auto* out = static_cast<micant::abi::MicaM131WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic                 = micant::abi::MICA_M131_UEFI_MAGIC;
+        out->statusCode            = (ciValidateOk && tbsSubmitOk && poHiberOk && halDisplayOk && bootEntropyOk) ? 0u : 1u;
+        out->ciValidateOk          = ciValidateOk ? 1u : 0u;
+        out->tbsSubmitOk           = tbsSubmitOk ? 1u : 0u;
+        out->poHiberOk             = poHiberOk ? 1u : 0u;
+        out->halDisplayOk          = halDisplayOk ? 1u : 0u;
+        out->bootEntropyOk         = bootEntropyOk ? 1u : 0u;
+        out->displayWidth          = dispW;
+        out->displayHeight         = dispH;
+        out->displayModes          = dispModes;
+        out->hiberRangesRegistered = 2u;
+        out->wdkCallCount          = 8u;
+        out->wdkExportCount        = 680u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM131WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }
