@@ -836,6 +836,15 @@ __declspec(dllimport) void      RtlFillBytes(void* dst, size_t len, uint8_t fill
 __declspec(dllimport) void      RtlMoveMemory(void* dst, const void* src, size_t len) noexcept;
 __declspec(dllimport) uint32_t  RtlRandom(uint32_t* seed) noexcept;
 __declspec(dllimport) uint32_t  KeQueryTimeIncrement() noexcept;
+// Milestone 108: LANDMARK 496-Export Unique WDK (+8 Complete SList Executive + Shared Data Alignment -> 492 micadiag.sys IAT!)
+__declspec(dllimport) void                        RtlInitializeSListHead(micant::abi::MicaSListHeader* head) noexcept;
+__declspec(dllimport) micant::abi::MicaSListEntry* RtlFirstEntrySList(const micant::abi::MicaSListHeader* head) noexcept;
+__declspec(dllimport) uint16_t                    RtlQueryDepthSList(micant::abi::MicaSListHeader* head) noexcept;
+__declspec(dllimport) micant::abi::MicaSListEntry* RtlInterlockedPushEntrySList(micant::abi::MicaSListHeader* head, micant::abi::MicaSListEntry* entry) noexcept;
+__declspec(dllimport) micant::abi::MicaSListEntry* RtlInterlockedPopEntrySList(micant::abi::MicaSListHeader* head) noexcept;
+__declspec(dllimport) micant::abi::MicaSListEntry* RtlInterlockedFlushSList(micant::abi::MicaSListHeader* head) noexcept;
+__declspec(dllimport) uint16_t                    ExQueryDepthSList(micant::abi::MicaSListHeader* head) noexcept;
+__declspec(dllimport) uint32_t                    KeGetRecommendedSharedDataAlignment() noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -6201,6 +6210,52 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM107WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M108_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM108WdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 8 new Milestone 108 Ring-0 WDK Exports (488 -> LANDMARK 496 WDK, 492 micadiag.sys IAT!)
+        micant::abi::MicaSListHeader head{};
+        micant::abi::MicaSListEntry e1{}, e2{}, e3{};
+        RtlInitializeSListHead(&head);
+        uint16_t d0 = RtlQueryDepthSList(&head);
+        auto* p0 = RtlInterlockedPushEntrySList(&head, &e1);
+        auto* p1 = RtlInterlockedPushEntrySList(&head, &e2);
+        auto* p2 = RtlInterlockedPushEntrySList(&head, &e3);
+        auto* top = RtlFirstEntrySList(&head);
+        uint16_t d3 = ExQueryDepthSList(&head);
+        auto* popped = RtlInterlockedPopEntrySList(&head);
+        uint16_t d2 = RtlQueryDepthSList(&head);
+        auto* flushed = RtlInterlockedFlushSList(&head);
+        uint16_t dEnd = RtlQueryDepthSList(&head);
+        uint32_t align = KeGetRecommendedSharedDataAlignment();
+
+        bool pushPopOk = (d0 == 0u && p0 == nullptr && p1 == &e1 && p2 == &e2 && top == &e3 && popped == &e3);
+        bool depthFlushOk = (d3 == 3u && d2 == 2u && flushed == &e2 && flushed->next == &e1 && dEnd == 0u);
+        bool alignOk = (align == 64u);
+
+        auto* out = static_cast<micant::abi::MicaM108WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic           = micant::abi::MICA_M108_MAGIC;
+        out->statusCode      = (pushPopOk && depthFlushOk && alignOk) ? 0u : 1u;
+        out->pushPopOk       = pushPopOk ? 1u : 0u;
+        out->depthFlushOk    = depthFlushOk ? 1u : 0u;
+        out->alignOk         = alignOk ? 1u : 0u;
+        out->sharedDataAlign = align;
+        out->wdkCallCount    = 11u;
+        out->wdkExportCount  = 496u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM108WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }

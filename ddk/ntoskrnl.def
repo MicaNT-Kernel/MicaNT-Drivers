@@ -488,3 +488,11 @@ EXPORTS
     RtlMoveMemory
     RtlRandom
     KeQueryTimeIncrement
+    RtlInitializeSListHead
+    RtlFirstEntrySList
+    RtlQueryDepthSList
+    RtlInterlockedPushEntrySList
+    RtlInterlockedPopEntrySList
+    RtlInterlockedFlushSList
+    ExQueryDepthSList
+    KeGetRecommendedSharedDataAlignment
