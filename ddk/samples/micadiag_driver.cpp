@@ -22,6 +22,7 @@
 #include "micant/shared/abi/storage_stack.hpp"
 #include "micant/shared/abi/uefi_hardening128.hpp"
 #include "micant/shared/abi/hal_hardening129.hpp"
+#include "micant/shared/abi/cpusec_hardening130.hpp"
 
 extern "C" {
 __declspec(dllimport) int32_t  DbgPrint(const char* msg) noexcept;
@@ -1046,6 +1047,15 @@ __declspec(dllimport) micant::abi::MicaDmaAdapter* HalGetAdapter(const void* dev
 __declspec(dllimport) int32_t                     WheaReportHwError(const micant::abi::MicaWheaErrorPacket* pkt) noexcept;
 __declspec(dllimport) void*                       KeRegisterNmiCallback(uint8_t (*cb)(void*, uint8_t) noexcept, void* ctx) noexcept;
 __declspec(dllimport) int32_t                     KeDeregisterNmiCallback(void* handle) noexcept;
+// Milestone 130: 672-Export Unique WDK (+8 Deep CPU Security, VBS/SVM Hypervisor & HVCI Exports -> 668 micadiag.sys IAT!)
+__declspec(dllimport) int32_t                     ExQuerySpeculationControlInformation(void* infoBuf, uint32_t infoLen, uint32_t* retLen) noexcept;
+__declspec(dllimport) void                        KeFlushEntireTb(uint8_t invalid, uint8_t allProcessors) noexcept;
+__declspec(dllimport) int32_t                     MmProtectDriverSection(void* addressWithinSection, size_t size, uint32_t flags) noexcept;
+__declspec(dllimport) int32_t                     SeCodeIntegrityQueryInformation(void* infoBuf, uint32_t infoLen, uint32_t* retLen) noexcept;
+__declspec(dllimport) uint8_t                     HvlQueryConnection(uint32_t* outVendorCode) noexcept;
+__declspec(dllimport) uint32_t                    HvlGetHypervisorFeatures() noexcept;
+__declspec(dllimport) int32_t                     HvlInvokeHypercall(uint32_t callCode, uint64_t* outGuestRax, uint64_t* outExitCode) noexcept;
+__declspec(dllimport) uint32_t                    KeQueryCpuSecurityMitigations() noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -7688,6 +7698,67 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM129WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M130_CPUSEC_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM130WdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 8 new Milestone 130 Deep CPU Security / VBS / HVCI Ring-0 WDK Exports (664 -> 672 WDK, 668 micadiag.sys IAT!)
+        uint32_t specFlags = 0u, specRet = 0u;
+        int32_t specSt = ExQuerySpeculationControlInformation(&specFlags, sizeof(specFlags), &specRet);
+        bool specCtrlInfoOk = (specSt == 0 && specRet == sizeof(specFlags) && (specFlags & 0x07u) == 0x07u);
+
+        KeFlushEntireTb(1u, 1u);
+        bool flushTbOk = true;
+
+        int32_t protSt = MmProtectDriverSection(reinterpret_cast<void*>(g_driverSelfBaseVa), 4096u, 0u);
+        bool protectDriverSecOk = (protSt == 0);
+
+        uint32_t ciFlags = 0u, ciRet = 0u;
+        int32_t ciSt = SeCodeIntegrityQueryInformation(&ciFlags, sizeof(ciFlags), &ciRet);
+        bool codeIntegrityOk = (ciSt == 0 && ciRet == sizeof(ciFlags) && (ciFlags & 0x0401u) == 0x0401u);
+
+        uint32_t hvlVendor = 0u;
+        uint8_t  hvlConn   = HvlQueryConnection(&hvlVendor);
+        bool hvlConnectionOk = (hvlConn != 0u && hvlVendor != 0u);
+
+        uint32_t hvlFeat = HvlGetHypervisorFeatures();
+
+        uint64_t gRax = 0ULL, gExit = 0ULL;
+        int32_t hvlSt = HvlInvokeHypercall(0x130u, &gRax, &gExit);
+        bool hvlHypercallOk = (hvlSt == 0 &&
+                               gRax == micant::abi::MICA_SVM_VBS_MAGIC_RAX &&
+                               gExit == micant::abi::MICA_SVM_VMEXIT_VMMCALL);
+
+        uint32_t mitMask = KeQueryCpuSecurityMitigations();
+
+        auto* out = static_cast<micant::abi::MicaM130WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic              = micant::abi::MICA_M130_CPUSEC_MAGIC;
+        out->statusCode         = (specCtrlInfoOk && flushTbOk && protectDriverSecOk && codeIntegrityOk &&
+                                   hvlConnectionOk && hvlHypercallOk && (mitMask & 0x7Fu) == 0x7Fu) ? 0u : 1u;
+        out->specCtrlInfoOk     = specCtrlInfoOk ? 1u : 0u;
+        out->flushTbOk          = flushTbOk ? 1u : 0u;
+        out->protectDriverSecOk = protectDriverSecOk ? 1u : 0u;
+        out->codeIntegrityOk    = codeIntegrityOk ? 1u : 0u;
+        out->hvlConnectionOk    = hvlConnectionOk ? 1u : 0u;
+        out->hvlFeaturesMask    = hvlFeat;
+        out->hvlHypercallOk     = hvlHypercallOk ? 1u : 0u;
+        out->mitigationsMask    = mitMask;
+        out->hvlHypercallResult = gRax;
+        out->wdkCallCount       = 8u;
+        out->wdkExportCount     = 672u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM130WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }

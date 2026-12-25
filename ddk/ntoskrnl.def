@@ -664,3 +664,11 @@ EXPORTS
     WheaReportHwError
     KeRegisterNmiCallback
     KeDeregisterNmiCallback
+    ExQuerySpeculationControlInformation
+    KeFlushEntireTb
+    MmProtectDriverSection
+    SeCodeIntegrityQueryInformation
+    HvlQueryConnection
+    HvlGetHypervisorFeatures
+    HvlInvokeHypercall
+    KeQueryCpuSecurityMitigations
