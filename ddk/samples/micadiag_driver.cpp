@@ -955,6 +955,14 @@ __declspec(dllimport) void                        IoFreeController(micant::abi::
 __declspec(dllimport) uint64_t                    KeQueryInterruptTime() noexcept;
 __declspec(dllimport) int32_t                     KeDelayExecutionThread(uint8_t waitMode, uint8_t alertable, const int64_t* interval) noexcept;
 __declspec(dllimport) int32_t                     KeWaitForMultipleObjects(uint32_t count, void* objects[], uint32_t waitType, uint32_t waitReason, uint8_t waitMode, uint8_t alertable, const int64_t* timeout, void* waitBlockArray) noexcept;
+__declspec(dllimport) void                        KeInitializeQueue(micant::abi::MicaKQueue* q, uint32_t count) noexcept;
+__declspec(dllimport) int32_t                     KeInsertQueue(micant::abi::MicaKQueue* q, void* entry) noexcept;
+__declspec(dllimport) int32_t                     KeInsertHeadQueue(micant::abi::MicaKQueue* q, void* entry) noexcept;
+__declspec(dllimport) void*                       KeRemoveQueue(micant::abi::MicaKQueue* q, uint8_t waitMode, const int64_t* timeout) noexcept;
+__declspec(dllimport) int32_t                     KeReadStateQueue(const micant::abi::MicaKQueue* q) noexcept;
+__declspec(dllimport) void*                       KeRundownQueue(micant::abi::MicaKQueue* q) noexcept;
+__declspec(dllimport) void                        KeAcquireInStackQueuedSpinLock(uint64_t* spinLock, micant::abi::MicaKLockQueueHandle* lockHandle) noexcept;
+__declspec(dllimport) void                        KeReleaseInStackQueuedSpinLock(micant::abi::MicaKLockQueueHandle* lockHandle) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -7011,6 +7019,58 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM119WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M120_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM120WdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 8 new Milestone 120 LANDMARK 592 Ring-0 WDK Exports (584 -> 592 WDK, 588 micadiag.sys IAT!)
+        micant::abi::MicaKQueue q{};
+        KeInitializeQueue(&q, 4u);
+        int32_t p1 = KeInsertQueue(&q, reinterpret_cast<void*>(0x101ULL));
+        int32_t p2 = KeInsertHeadQueue(&q, reinterpret_cast<void*>(0x202ULL));
+        int32_t stBefore = KeReadStateQueue(&q);
+        void* r1 = KeRemoveQueue(&q, 0u, nullptr);
+        void* r2 = KeRemoveQueue(&q, 0u, nullptr);
+        int32_t stAfter = KeReadStateQueue(&q);
+        bool kqueueFifoHeadOk = (p1 == 0 && p2 == 1 && stBefore == 2 &&
+                                 reinterpret_cast<uint64_t>(r1) == 0x202ULL &&
+                                 reinterpret_cast<uint64_t>(r2) == 0x101ULL && stAfter == 0);
+
+        (void)KeInsertQueue(&q, reinterpret_cast<void*>(0x303ULL));
+        void* rdFirst = KeRundownQueue(&q);
+        int32_t insAfterRd = KeInsertQueue(&q, reinterpret_cast<void*>(0x404ULL));
+        bool kqueueRundownOk = (reinterpret_cast<uint64_t>(rdFirst) == 0x303ULL && q.runDown == 1u && insAfterRd < 0);
+
+        uint64_t qLock = 0ULL;
+        micant::abi::MicaKLockQueueHandle lh{};
+        KeAcquireInStackQueuedSpinLock(&qLock, &lh);
+        bool heldOk = (qLock == 1ULL && KeGetCurrentIrql() == 2u);
+        KeReleaseInStackQueuedSpinLock(&lh);
+        bool queuedSpinLockOk = (heldOk && qLock == 0ULL && KeGetCurrentIrql() == 0u);
+
+        auto* out = static_cast<micant::abi::MicaM120WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic            = micant::abi::MICA_M120_MAGIC;
+        out->statusCode       = (kqueueFifoHeadOk && kqueueRundownOk && queuedSpinLockOk) ? 0u : 1u;
+        out->kqueueFifoHeadOk = kqueueFifoHeadOk ? 1u : 0u;
+        out->kqueueRundownOk  = kqueueRundownOk ? 1u : 0u;
+        out->queuedSpinLockOk = queuedSpinLockOk ? 1u : 0u;
+        out->removedFirstVal  = static_cast<uint32_t>(reinterpret_cast<uint64_t>(r1));
+        out->removedSecondVal = static_cast<uint32_t>(reinterpret_cast<uint64_t>(r2));
+        out->wdkCallCount     = 11u;
+        out->wdkExportCount   = 592u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM120WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }

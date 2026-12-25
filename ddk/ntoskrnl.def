@@ -584,3 +584,11 @@ EXPORTS
     KeQueryInterruptTime
     KeDelayExecutionThread
     KeWaitForMultipleObjects
+    KeInitializeQueue
+    KeInsertQueue
+    KeInsertHeadQueue
+    KeRemoveQueue
+    KeReadStateQueue
+    KeRundownQueue
+    KeAcquireInStackQueuedSpinLock
+    KeReleaseInStackQueuedSpinLock
