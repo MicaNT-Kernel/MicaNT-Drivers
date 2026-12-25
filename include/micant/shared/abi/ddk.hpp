@@ -45,6 +45,7 @@
 #include "micant/shared/abi/rm_slc_sfc_sens97.hpp"
 #include "micant/shared/abi/ese_tdh_dxva_wic98.hpp"
 #include "micant/shared/abi/gdip_cui_t2e_frep99.hpp"
+#include "micant/shared/abi/oledlg_rt_mgmt_sr100.hpp"
 
 namespace micant::abi {
 

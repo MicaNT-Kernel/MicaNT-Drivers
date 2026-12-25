@@ -424,3 +424,11 @@ EXPORTS
     RtlAppendAsciizToString
     RtlAppendStringToString
     RtlDuplicateUnicodeString
+    RtlxUnicodeStringToAnsiSize
+    RtlxAnsiStringToUnicodeSize
+    RtlxUnicodeStringToOemSize
+    RtlxOemStringToUnicodeSize
+    RtlCustomCPToUnicodeN
+    RtlUnicodeToCustomCPN
+    RtlIsValidOemCharacter
+    RtlUpcaseUnicodeStringToOemString

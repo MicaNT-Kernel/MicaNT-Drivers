@@ -764,6 +764,15 @@ __declspec(dllimport) micant::abi::MicaPrefixTableEntry* PfxNextPrefix(micant::a
 __declspec(dllimport) int32_t   RtlAppendAsciizToString(micant::abi::MicaDdkAnsiString* dst, const char* src) noexcept;
 __declspec(dllimport) int32_t   RtlAppendStringToString(micant::abi::MicaDdkAnsiString* dst, const micant::abi::MicaDdkAnsiString* src) noexcept;
 __declspec(dllimport) int32_t   RtlDuplicateUnicodeString(uint32_t flags, const micant::abi::MicaDdkUnicodeString* src, micant::abi::MicaDdkUnicodeString* dst) noexcept;
+// Milestone 100 CENTURY SEAL: LANDMARK 432-Export Unique WDK (+8 Extended NLS / Custom CP / OEM -> 428 micadiag.sys IAT!)
+__declspec(dllimport) uint32_t  RtlxUnicodeStringToAnsiSize(const micant::abi::MicaDdkUnicodeString* uni) noexcept;
+__declspec(dllimport) uint32_t  RtlxAnsiStringToUnicodeSize(const micant::abi::MicaDdkAnsiString* ansi) noexcept;
+__declspec(dllimport) uint32_t  RtlxUnicodeStringToOemSize(const micant::abi::MicaDdkUnicodeString* uni) noexcept;
+__declspec(dllimport) uint32_t  RtlxOemStringToUnicodeSize(const micant::abi::MicaDdkAnsiString* oem) noexcept;
+__declspec(dllimport) int32_t   RtlCustomCPToUnicodeN(micant::abi::MicaCpTableInfo* cp, uint16_t* uniBuf, uint32_t maxBytesInUni, uint32_t* bytesInUni, const char* customStr, uint32_t bytesInCustom) noexcept;
+__declspec(dllimport) int32_t   RtlUnicodeToCustomCPN(micant::abi::MicaCpTableInfo* cp, char* customBuf, uint32_t maxBytesInCustom, uint32_t* bytesInCustom, const uint16_t* uniStr, uint32_t bytesInUni) noexcept;
+__declspec(dllimport) uint8_t   RtlIsValidOemCharacter(uint16_t* ch) noexcept;
+__declspec(dllimport) int32_t   RtlUpcaseUnicodeStringToOemString(micant::abi::MicaDdkAnsiString* dst, const micant::abi::MicaDdkUnicodeString* src, uint8_t allocateDestinationString) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -5592,6 +5601,91 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM99WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M100_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM100WdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 8 new Milestone 100 Ring-0 WDK Exports (424 -> LANDMARK 432 WDK, 428 micadiag.sys IAT!)
+        uint16_t uniSrcBuf[] = { 'm','i','c','a','n','t','1','0','0',0 };
+        micant::abi::MicaDdkUnicodeString uStr{ 18u, 20u, 0u, uniSrcBuf };
+        char ansiSrcBuf[] = "MicaNT100";
+        micant::abi::MicaDdkAnsiString aStr{ 9u, 10u, 0u, ansiSrcBuf };
+
+        uint32_t szAnsi   = RtlxUnicodeStringToAnsiSize(&uStr); // 10
+        uint32_t szUni    = RtlxAnsiStringToUnicodeSize(&aStr); // 20
+        uint32_t szOem    = RtlxUnicodeStringToOemSize(&uStr);  // 10
+        uint32_t szOemUni = RtlxOemStringToUnicodeSize(&aStr);  // 20
+
+        // Custom CP table (identity + special byte 0x80 <-> U+00E9)
+        uint16_t mbTbl[256]{};
+        uint8_t  wcTbl[256]{};
+        for (uint32_t i = 0u; i < 256u; ++i) { mbTbl[i] = static_cast<uint16_t>(i); wcTbl[i] = static_cast<uint8_t>(i); }
+        mbTbl[0x80] = 0x00E9u;
+        wcTbl[0xE9] = 0x80u;
+        micant::abi::MicaCpTableInfo cpInfo{};
+        cpInfo.codePage             = 1252u;
+        cpInfo.maximumCharacterSize = 1u;
+        cpInfo.defaultChar          = static_cast<uint16_t>('?');
+        cpInfo.uniDefaultChar       = static_cast<uint16_t>('?');
+        cpInfo.multiByteTable       = mbTbl;
+        cpInfo.wideCharTable        = wcTbl;
+
+        const char cpIn[5] = { 'M','1','0','0',static_cast<char>(0x80) };
+        uint16_t cpUni[8]{};
+        uint32_t cpUniBytes = 0u;
+        int32_t stDec = RtlCustomCPToUnicodeN(&cpInfo, cpUni, sizeof(cpUni), &cpUniBytes, cpIn, 5u);
+        char cpBack[8]{};
+        uint32_t cpBackBytes = 0u;
+        int32_t stEnc = RtlUnicodeToCustomCPN(&cpInfo, cpBack, sizeof(cpBack), &cpBackBytes, cpUni, cpUniBytes);
+        bool cpOk = (stDec == 0 && stEnc == 0 && cpUniBytes == 10u && cpUni[4] == 0x00E9u &&
+                     cpBackBytes == 5u && static_cast<uint8_t>(cpBack[4]) == 0x80u && cpBack[0] == 'M');
+
+        uint16_t chGood = static_cast<uint16_t>('z');
+        uint16_t chBad  = 0xD800u;
+        uint8_t vGood = RtlIsValidOemCharacter(&chGood);
+        uint8_t vBad  = RtlIsValidOemCharacter(&chBad);
+        bool oemValOk = (vGood == 1u && chGood == static_cast<uint16_t>('Z') && vBad == 0u);
+
+        micant::abi::MicaDdkAnsiString upOem{};
+        int32_t stUp = RtlUpcaseUnicodeStringToOemString(&upOem, &uStr, 1u);
+        uint64_t h = 0xCBF29CE484222325ULL;
+        bool upOk = (stUp == 0 && upOem.length == 9u && upOem.buffer != nullptr &&
+                     upOem.buffer[0] == 'M' && upOem.buffer[5] == 'T' && upOem.buffer[6] == '1' && upOem.buffer[8] == '0');
+        if (upOem.buffer) {
+            for (uint16_t i = 0u; i < upOem.length; ++i) {
+                h ^= static_cast<uint8_t>(upOem.buffer[i]);
+                h *= 0x100000001B3ULL;
+            }
+            ExFreePool(upOem.buffer);
+        }
+
+        auto* out = static_cast<micant::abi::MicaM100WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic           = micant::abi::MICA_M100_MAGIC;
+        out->statusCode      = (cpOk && oemValOk && upOk && szAnsi == 10u && szUni == 20u && szOem == 10u && szOemUni == 20u) ? 0u : 1u;
+        out->ansiSizeBytes   = szAnsi;
+        out->uniSizeBytes    = szUni;
+        out->oemSizeBytes    = szOem;
+        out->oemUniSizeBytes = szOemUni;
+        out->customCpDecLen  = cpUniBytes;
+        out->customCpEncLen  = cpBackBytes;
+        out->validOemOk      = oemValOk ? 1u : 0u;
+        out->upcaseOemOk     = upOk ? 1u : 0u;
+        out->wdkCallCount    = 9u;
+        out->wdkExportCount  = 432u;
+        out->upcaseOemHash   = h;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM100WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }

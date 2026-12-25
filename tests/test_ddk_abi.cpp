@@ -857,7 +857,21 @@ void Test_Milestone99_GdipCuiT2eFrep99_And_Landmark424Wdk_ABI() {
     TEST_ASSERT(sizeof(MicaGdipCuiT2eFrepOpReq) == 256u, "MicaGdipCuiT2eFrepOpReq must be 256 bytes");
     TEST_ASSERT(sizeof(MicaM99Telemetry) == 96u, "MicaM99Telemetry must be 96 bytes");
     TEST_ASSERT(sizeof(MicaM99WdkAuditReply) == 64u, "MicaM99WdkAuditReply must be 64 bytes");
-    TEST_ASSERT(MICA_APISET_CONTRACT_COUNT == 125u, "API-Set v6 count must be 125");
+    TEST_ASSERT(MICA_APISET_CONTRACT_COUNT >= 125u, "API-Set v6 count must be >= 125");
+}
+
+void Test_Milestone100_CenturySeal_OleRtMgmtSr100_And_Landmark432Wdk_ABI() {
+    using namespace micant::abi;
+    TEST_ASSERT(MICA_M100_MAGIC == 0x4D313030u, "M100 magic mismatch");
+    TEST_ASSERT(MICA_IOCTL_DIAG_M100_WDK_AUDIT == 0x00220158u, "M100 IOCTL code mismatch");
+    TEST_ASSERT(MICA_RTUTILS_HANDLE_TAG == 0xE2000000ULL, "RTUTILS handle tag mismatch");
+    TEST_ASSERT(MICA_MGMTAPI_HANDLE_TAG == 0xE4000000ULL, "MGMTAPI handle tag mismatch");
+    TEST_ASSERT(MICA_SRCLIENT_HANDLE_TAG == 0xE6000000ULL, "SRCLIENT handle tag mismatch");
+    TEST_ASSERT(sizeof(MicaCpTableInfo) == 64u, "MicaCpTableInfo must be 64 bytes");
+    TEST_ASSERT(sizeof(MicaOleRtMgmtSrOpReq) == 256u, "MicaOleRtMgmtSrOpReq must be 256 bytes");
+    TEST_ASSERT(sizeof(MicaM100Telemetry) == 96u, "MicaM100Telemetry must be 96 bytes");
+    TEST_ASSERT(sizeof(MicaM100WdkAuditReply) == 64u, "MicaM100WdkAuditReply must be 64 bytes");
+    TEST_ASSERT(MICA_APISET_CONTRACT_COUNT == 129u, "API-Set v6 count must be 129");
 }
 
 } // namespace
@@ -904,6 +918,7 @@ int main() {
     RUN_TEST(Test_Milestone97_RmSlcSfcSens97_And_Landmark408Wdk_ABI);
     RUN_TEST(Test_Milestone98_EseTdhDxvaWic98_And_Landmark416Wdk_ABI);
     RUN_TEST(Test_Milestone99_GdipCuiT2eFrep99_And_Landmark424Wdk_ABI);
+    RUN_TEST(Test_Milestone100_CenturySeal_OleRtMgmtSr100_And_Landmark432Wdk_ABI);
 
     std::cout << "\n------------------------------------------------------------------------\n";
     std::cout << "Summary: " << g_Passed << " Passed, " << g_Failed << " Failed\n";
