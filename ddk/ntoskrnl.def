@@ -616,3 +616,11 @@ EXPORTS
     MmFreeContiguousMemorySpecifyCache
     MmBuildMdlForNonPagedPool
     ExInitializePagedLookasideList
+    ExDeletePagedLookasideList
+    ExAllocateFromPagedLookasideList
+    ExFreeToPagedLookasideList
+    IoOpenDeviceInterfaceRegistryKey
+    IoReportTargetDeviceChange
+    IoSetHardErrorOrVerifyDevice
+    IoGetDeviceToVerify
+    IoSetDeviceToVerify

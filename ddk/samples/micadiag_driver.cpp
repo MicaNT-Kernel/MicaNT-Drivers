@@ -990,6 +990,15 @@ __declspec(dllimport) void*                       MmAllocateContiguousMemorySpec
 __declspec(dllimport) void                        MmFreeContiguousMemorySpecifyCache(void* baseAddr, size_t numBytes, uint32_t cacheType) noexcept;
 __declspec(dllimport) void                        MmBuildMdlForNonPagedPool(micant::abi::MicaWdkMdl* mdl) noexcept;
 __declspec(dllimport) void                        ExInitializePagedLookasideList(micant::abi::MicaPagedLookaside* lookaside, void* allocFn, void* freeFn, uint32_t flags, size_t size, uint32_t tag, uint16_t depth) noexcept;
+// Milestone 124 LANDMARK: 624-Export Unique WDK (+8 PagedLookaside Ops/IfaceRegKey/TargetDevChange/VerifyDevice -> 620 micadiag.sys IAT!)
+__declspec(dllimport) void                        ExDeletePagedLookasideList(micant::abi::MicaPagedLookaside* lookaside) noexcept;
+__declspec(dllimport) void*                       ExAllocateFromPagedLookasideList(micant::abi::MicaPagedLookaside* lookaside) noexcept;
+__declspec(dllimport) void                        ExFreeToPagedLookasideList(micant::abi::MicaPagedLookaside* lookaside, void* entry) noexcept;
+__declspec(dllimport) int32_t                     IoOpenDeviceInterfaceRegistryKey(const micant::abi::MicaDdkUnicodeString* symLinkName, uint32_t desiredAccess, void** regKeyHandle) noexcept;
+__declspec(dllimport) int32_t                     IoReportTargetDeviceChange(void* pdo, void* notificationStructure) noexcept;
+__declspec(dllimport) void                        IoSetHardErrorOrVerifyDevice(micant::abi::MicaIrp* irp, micant::abi::MicaDeviceObject* devObj) noexcept;
+__declspec(dllimport) micant::abi::MicaDeviceObject* IoGetDeviceToVerify(void* thread) noexcept;
+__declspec(dllimport) void                        IoSetDeviceToVerify(void* thread, micant::abi::MicaDeviceObject* devObj) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -7279,6 +7288,61 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM123WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M124_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM124WdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 8 new Milestone 124 LANDMARK 624 Ring-0 WDK Exports (616 -> 624 WDK, 620 micadiag.sys IAT!)
+        micant::abi::MicaPagedLookaside pla{};
+        ExInitializePagedLookasideList(&pla, nullptr, nullptr, 0u, 128u, 0x3432314Du, 4u);
+        void* p1 = ExAllocateFromPagedLookasideList(&pla);
+        void* p2 = ExAllocateFromPagedLookasideList(&pla);
+        uint32_t allocsSeen = pla.totalAllocs;
+        if (p1) ExFreeToPagedLookasideList(&pla, p1);
+        if (p2) ExFreeToPagedLookasideList(&pla, p2);
+        bool pagedOk = (p1 != nullptr && p2 != nullptr && p1 != p2 && allocsSeen == 2u && pla.totalFrees == 2u && pla.activeCount == 0u);
+        ExDeletePagedLookasideList(&pla);
+        if (pla.magic != 0u) pagedOk = false;
+
+        uint16_t symChars[] = { '\\','?','?','\\','M','i','c','a','1','2','4',0 };
+        micant::abi::MicaDdkUnicodeString symU{ 22u, 24u, 0u, symChars };
+        void* regKey = nullptr;
+        int32_t stKey = IoOpenDeviceInterfaceRegistryKey(&symU, 0x20019u, &regKey);
+        bool regKeyOk = (stKey == 0 && regKey != nullptr);
+
+        uint32_t dummyPdo = 0x124u, dummyNotif = 0x99u;
+        int32_t stChg = IoReportTargetDeviceChange(&dummyPdo, &dummyNotif);
+        bool targetChgOk = (stChg == 0);
+
+        IoSetHardErrorOrVerifyDevice(irp, dev);
+        auto* got1 = IoGetDeviceToVerify(nullptr);
+        IoSetDeviceToVerify(nullptr, nullptr);
+        auto* got2 = IoGetDeviceToVerify(nullptr);
+        bool verifyOk = (got1 == dev && got2 == nullptr);
+
+        auto* out = static_cast<micant::abi::MicaM124WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic               = micant::abi::MICA_M124_MAGIC;
+        out->statusCode          = (pagedOk && regKeyOk && targetChgOk && verifyOk) ? 0u : 1u;
+        out->pagedLookasideOpsOk = pagedOk ? 1u : 0u;
+        out->ifaceRegKeyOk       = regKeyOk ? 1u : 0u;
+        out->targetDevChangeOk   = targetChgOk ? 1u : 0u;
+        out->hardErrorVerifyOk   = verifyOk ? 1u : 0u;
+        out->lookasideAllocs     = allocsSeen;
+        out->wdkCallCount        = 9u;
+        out->wdkExportCount      = 624u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM124WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }
