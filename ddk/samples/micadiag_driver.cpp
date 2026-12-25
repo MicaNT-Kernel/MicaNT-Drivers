@@ -773,6 +773,15 @@ __declspec(dllimport) int32_t   RtlCustomCPToUnicodeN(micant::abi::MicaCpTableIn
 __declspec(dllimport) int32_t   RtlUnicodeToCustomCPN(micant::abi::MicaCpTableInfo* cp, char* customBuf, uint32_t maxBytesInCustom, uint32_t* bytesInCustom, const uint16_t* uniStr, uint32_t bytesInUni) noexcept;
 __declspec(dllimport) uint8_t   RtlIsValidOemCharacter(uint16_t* ch) noexcept;
 __declspec(dllimport) int32_t   RtlUpcaseUnicodeStringToOemString(micant::abi::MicaDdkAnsiString* dst, const micant::abi::MicaDdkUnicodeString* src, uint8_t allocateDestinationString) noexcept;
+// Milestone 101: LANDMARK 440-Export Unique WDK (+8 RTL Registry Runtime, AnsiChar, Altitudes & Counted OEM -> 436 micadiag.sys IAT!)
+__declspec(dllimport) int32_t   RtlCreateRegistryKey(uint32_t relativeTo, const uint16_t* path) noexcept;
+__declspec(dllimport) int32_t   RtlCheckRegistryKey(uint32_t relativeTo, const uint16_t* path) noexcept;
+__declspec(dllimport) int32_t   RtlWriteRegistryValue(uint32_t relativeTo, const uint16_t* path, const uint16_t* valueName, uint32_t valueType, void* valueData, uint32_t valueLength) noexcept;
+__declspec(dllimport) int32_t   RtlDeleteRegistryValue(uint32_t relativeTo, const uint16_t* path, const uint16_t* valueName) noexcept;
+__declspec(dllimport) int32_t   RtlQueryRegistryValues(uint32_t relativeTo, const uint16_t* path, micant::abi::MicaRtlQueryRegTable* queryTable, void* context, void* environment) noexcept;
+__declspec(dllimport) uint16_t  RtlAnsiCharToUnicodeChar(uint8_t** sourceCharacter) noexcept;
+__declspec(dllimport) int32_t   RtlCompareAltitudes(const micant::abi::MicaDdkUnicodeString* alt1, const micant::abi::MicaDdkUnicodeString* alt2) noexcept;
+__declspec(dllimport) int32_t   RtlUnicodeStringToCountedOemString(micant::abi::MicaDdkAnsiString* dst, const micant::abi::MicaDdkUnicodeString* src, uint8_t allocateDestinationString) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -5686,6 +5695,76 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM100WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M101_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM101WdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 8 new Milestone 101 Ring-0 WDK Exports (432 -> LANDMARK 440 WDK, 436 micadiag.sys IAT!)
+        uint16_t kPath[] = { 'M','i','c','a','M','1','0','1',0 };
+        uint16_t vName[] = { 'V','e','r',0 };
+        int32_t stCr  = RtlCreateRegistryKey(0u, kPath);
+        int32_t stChk = RtlCheckRegistryKey(0u, kPath);
+        uint32_t wVal = 0x1010440u;
+        int32_t stWr  = RtlWriteRegistryValue(0u, kPath, vName, 4u /*REG_DWORD*/, &wVal, sizeof(wVal));
+        uint32_t qVal = 0u;
+        micant::abi::MicaRtlQueryRegTable qTbl[2]{};
+        qTbl[0].flags        = 0x20u; // RTL_QUERY_REGISTRY_DIRECT
+        qTbl[0].name         = vName;
+        qTbl[0].entryContext = &qVal;
+        int32_t stQr  = RtlQueryRegistryValues(0u, kPath, qTbl, nullptr, nullptr);
+        int32_t stDel = RtlDeleteRegistryValue(0u, kPath, vName);
+        bool regOk = (stCr == 0 && stChk == 0 && stWr == 0 && stQr == 0 && qVal == 0x1010440u && stDel == 0);
+
+        uint8_t chBuf[2] = { 'M', '1' };
+        uint8_t* chPtr = chBuf;
+        uint16_t uniCh = RtlAnsiCharToUnicodeChar(&chPtr);
+        bool ansiOk = (uniCh == static_cast<uint16_t>('M') && chPtr == &chBuf[1]);
+
+        uint16_t aLo[] = { '3','2','0','0','0','0','.','5',0 };
+        uint16_t aEq[] = { '3','2','0','0','0','0','.','5','0',0 };
+        uint16_t aHi[] = { '3','2','0','0','0','0','.','1','2',0 };
+        micant::abi::MicaDdkUnicodeString uLo{ 16u, 18u, 0u, aLo };
+        micant::abi::MicaDdkUnicodeString uEq{ 18u, 20u, 0u, aEq };
+        micant::abi::MicaDdkUnicodeString uHi{ 18u, 20u, 0u, aHi };
+        // Note: fractional lexicographic comparison ("5" > "12" since 0.5 > 0.12 in decimal!)
+        int32_t cGt = RtlCompareAltitudes(&uLo, &uHi); // 320000.5 > 320000.12 -> +1
+        int32_t cEq = RtlCompareAltitudes(&uLo, &uEq); // 320000.5 == 320000.50 -> 0
+        int32_t cLt = RtlCompareAltitudes(&uHi, &uLo); // 320000.12 < 320000.5 -> -1
+
+        uint16_t srcW[] = { 'M','1','0','1','O','E','M',0 };
+        micant::abi::MicaDdkUnicodeString uSrc{ 14u, 16u, 0u, srcW };
+        micant::abi::MicaDdkAnsiString cOem{};
+        int32_t stOem = RtlUnicodeStringToCountedOemString(&cOem, &uSrc, 1u);
+        uint32_t oemLen = cOem.length;
+        bool oemOk = (stOem == 0 && oemLen == 7u && cOem.buffer != nullptr && cOem.buffer[0] == 'M' && cOem.buffer[6] == 'M');
+        if (cOem.buffer) ExFreePool(cOem.buffer);
+
+        auto* out = static_cast<micant::abi::MicaM101WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic              = micant::abi::MICA_M101_MAGIC;
+        out->statusCode         = (regOk && ansiOk && cLt == -1 && cEq == 0 && cGt == 1 && oemOk) ? 0u : 1u;
+        out->regCreateCheckOk   = (stCr == 0 && stChk == 0) ? 1u : 0u;
+        out->regWriteQueryDelOk = (stWr == 0 && stQr == 0 && qVal == 0x1010440u && stDel == 0) ? 1u : 0u;
+        out->queriedDwordVal    = qVal;
+        out->ansiCharUni        = uniCh;
+        out->altCmpLess         = cLt;
+        out->altCmpEqual        = cEq;
+        out->altCmpGreater      = cGt;
+        out->countedOemLen      = oemLen;
+        out->wdkCallCount       = 10u;
+        out->wdkExportCount     = 440u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM101WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }

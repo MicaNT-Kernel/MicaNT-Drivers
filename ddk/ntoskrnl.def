@@ -432,3 +432,11 @@ EXPORTS
     RtlUnicodeToCustomCPN
     RtlIsValidOemCharacter
     RtlUpcaseUnicodeStringToOemString
+    RtlCreateRegistryKey
+    RtlCheckRegistryKey
+    RtlWriteRegistryValue
+    RtlDeleteRegistryValue
+    RtlQueryRegistryValues
+    RtlAnsiCharToUnicodeChar
+    RtlCompareAltitudes
+    RtlUnicodeStringToCountedOemString
