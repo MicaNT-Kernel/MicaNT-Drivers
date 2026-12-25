@@ -55,6 +55,7 @@
 #include "micant/shared/abi/acl_ads_clus_tc107.hpp"
 #include "micant/shared/abi/ws_cps_wsk_mfrw108.hpp"
 #include "micant/shared/abi/wds_evr_p2p_sch109.hpp"
+#include "micant/shared/abi/mf_lan_sti_sam110.hpp"
 
 namespace micant::abi {
 

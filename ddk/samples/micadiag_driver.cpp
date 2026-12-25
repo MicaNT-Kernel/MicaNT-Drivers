@@ -854,6 +854,14 @@ __declspec(dllimport) int32_t                     KeQueryDpcWatchdogInformation(
 __declspec(dllimport) int32_t                     IoGetDeviceObjectPointer(const micant::abi::MicaDdkUnicodeString* objName, uint32_t access, void** fileObj, void** devObj) noexcept;
 __declspec(dllimport) uint8_t                     RtlIsNameLegalDOS8Dot3(const micant::abi::MicaDdkUnicodeString* name, void* oemName, uint8_t* containsSpaces) noexcept;
 __declspec(dllimport) int32_t                     RtlUpcaseUnicodeStringToAnsiString(micant::abi::MicaDdkAnsiString* dst, const micant::abi::MicaDdkUnicodeString* src, uint8_t allocDst) noexcept;
+__declspec(dllimport) uint8_t                     RtlSuffixUnicodeString(const micant::abi::MicaDdkUnicodeString* suffix, const micant::abi::MicaDdkUnicodeString* str, uint8_t caseInSensitive) noexcept;
+__declspec(dllimport) int32_t                     RtlInitStringEx(micant::abi::MicaDdkAnsiString* dst, const char* src) noexcept;
+__declspec(dllimport) uint32_t                    RtlAnsiStringToUnicodeSize(const micant::abi::MicaDdkAnsiString* ansi) noexcept;
+__declspec(dllimport) uint32_t                    RtlUnicodeStringToAnsiSize(const micant::abi::MicaDdkUnicodeString* uni) noexcept;
+__declspec(dllimport) uint8_t                     ExVerifySuite(uint32_t suiteType) noexcept;
+__declspec(dllimport) uint8_t                     KeGetPreviousMode() noexcept;
+__declspec(dllimport) uint64_t                    KeQueryUnbiasedInterruptTime() noexcept;
+__declspec(dllimport) size_t                      MmSizeOfMdl(void* base, size_t length) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -6335,6 +6343,58 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM109WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M110_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM110WdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 8 new Milestone 110 LANDMARK 512 (2^9!) Ring-0 WDK Exports (504 -> 512 WDK, 508 micadiag.sys IAT!)
+        static constexpr uint16_t kFull[] = { 'm','i','c','a','n','t','.','s','y','s',0 };
+        static constexpr uint16_t kSuf[]  = { '.','S','Y','S',0 };
+        micant::abi::MicaDdkUnicodeString uFull{ 20u, 22u, 0u, const_cast<uint16_t*>(kFull) };
+        micant::abi::MicaDdkUnicodeString uSuf{ 8u, 10u, 0u, const_cast<uint16_t*>(kSuf) };
+        uint8_t sufCi = RtlSuffixUnicodeString(&uSuf, &uFull, 1u);
+        uint8_t sufCs = RtlSuffixUnicodeString(&uSuf, &uFull, 0u);
+        micant::abi::MicaDdkAnsiString initA{};
+        int32_t initSt = RtlInitStringEx(&initA, "MicaNT512");
+        bool suffixInitOk = (sufCi == 1u && sufCs == 0u && initSt == 0 && initA.length == 9u && initA.maximumLength == 10u);
+
+        uint32_t uBytes = RtlAnsiStringToUnicodeSize(&initA);   // (9 + 1) * 2 = 20
+        uint32_t aBytes = RtlUnicodeStringToAnsiSize(&uFull);   // 10 + 1 = 11
+        bool strSizesOk = (uBytes == 20u && aBytes == 11u);
+
+        uint8_t hasEnt  = ExVerifySuite(1u /*Enterprise*/);
+        uint8_t hasEmb  = ExVerifySuite(6u /*EmbeddedNT*/);
+        uint8_t prevMd  = KeGetPreviousMode();
+        bool suiteModeOk = (hasEnt == 1u && hasEmb == 0u && prevMd == 0u);
+
+        uint64_t t1 = KeQueryUnbiasedInterruptTime();
+        uint64_t t2 = KeQueryUnbiasedInterruptTime();
+        size_t mdlSz = MmSizeOfMdl(reinterpret_cast<void*>(0x1234ULL), 8192u); // 3 spanned pages -> 48 + 24 = 72
+        bool timeMdlOk = (t1 > 0ULL && t2 > t1 && mdlSz == 72u);
+
+        auto* out = static_cast<micant::abi::MicaM110WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic          = micant::abi::MICA_M110_MAGIC;
+        out->statusCode     = (suffixInitOk && strSizesOk && suiteModeOk && timeMdlOk) ? 0u : 1u;
+        out->suffixInitOk   = suffixInitOk ? 1u : 0u;
+        out->strSizesOk     = strSizesOk ? 1u : 0u;
+        out->suiteModeOk    = suiteModeOk ? 1u : 0u;
+        out->timeMdlOk      = timeMdlOk ? 1u : 0u;
+        out->mdlSizeBytes   = static_cast<uint32_t>(mdlSz);
+        out->wdkCallCount   = 11u;
+        out->wdkExportCount = 512u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM110WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }

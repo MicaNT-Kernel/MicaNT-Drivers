@@ -504,3 +504,11 @@ EXPORTS
     IoGetDeviceObjectPointer
     RtlIsNameLegalDOS8Dot3
     RtlUpcaseUnicodeStringToAnsiString
+    RtlSuffixUnicodeString
+    RtlInitStringEx
+    RtlAnsiStringToUnicodeSize
+    RtlUnicodeStringToAnsiSize
+    ExVerifySuite
+    KeGetPreviousMode
+    KeQueryUnbiasedInterruptTime
+    MmSizeOfMdl
