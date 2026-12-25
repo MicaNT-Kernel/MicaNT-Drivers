@@ -1017,6 +1017,15 @@ __declspec(dllimport) uint8_t                     PsIsThreadTerminating(void* th
 __declspec(dllimport) void*                       PsGetThreadProcessId(void* thread) noexcept;
 __declspec(dllimport) void*                       PsGetThreadProcess(void* thread) noexcept;
 __declspec(dllimport) void*                       PsGetProcessPeb(void* process) noexcept;
+// Milestone 127 LANDMARK: 648-Export Unique WDK (+8 PsInherited/CurThread/ExitStatus/CreateTime/DebugPort/SecBase -> 644 micadiag.sys IAT!)
+__declspec(dllimport) void*                       PsGetProcessInheritedFromUniqueProcessId(void* process) noexcept;
+__declspec(dllimport) void*                       PsGetCurrentThreadProcess() noexcept;
+__declspec(dllimport) void*                       PsGetCurrentThreadProcessId() noexcept;
+__declspec(dllimport) int32_t                     PsGetThreadExitStatus(void* thread) noexcept;
+__declspec(dllimport) int64_t                     PsGetProcessCreateTimeQuadPart(void* process) noexcept;
+__declspec(dllimport) int64_t                     PsGetThreadCreateTime(void* thread) noexcept;
+__declspec(dllimport) void*                       PsGetProcessDebugPort(void* process) noexcept;
+__declspec(dllimport) void*                       PsGetProcessSectionBaseAddress(void* process) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -7462,6 +7471,54 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM126WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M127_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM127WdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 8 new Milestone 127 LANDMARK 648 Ring-0 WDK Exports (640 -> 648 WDK, 644 micadiag.sys IAT!)
+        uint32_t dummyProc = 0x127u;
+        uint32_t dummyTh   = 0x222u;
+        void* inhNonNull = PsGetProcessInheritedFromUniqueProcessId(&dummyProc);
+        void* inhNull    = PsGetProcessInheritedFromUniqueProcessId(nullptr);
+        void* curProc    = PsGetCurrentThreadProcess();
+        void* curPid     = PsGetCurrentThreadProcessId();
+        bool inhAndCurOk = (inhNonNull == reinterpret_cast<void*>(4ULL) && inhNull == nullptr &&
+                            curProc != nullptr && curPid != nullptr);
+
+        int32_t exitSt   = PsGetThreadExitStatus(&dummyTh);
+        bool exitStOk    = (exitSt == 0x00000103); // STATUS_PENDING
+
+        int64_t pTime    = PsGetProcessCreateTimeQuadPart(&dummyProc);
+        int64_t tTime    = PsGetThreadCreateTime(&dummyTh);
+        bool createTimeOk = (pTime > 0LL && tTime > 0LL);
+
+        void* dbgPort    = PsGetProcessDebugPort(&dummyProc);
+        void* secBase    = PsGetProcessSectionBaseAddress(&dummyProc);
+        bool dbgSecOk    = (dbgPort == nullptr && secBase == reinterpret_cast<void*>(0x0000000140000000ULL));
+
+        auto* out = static_cast<micant::abi::MicaM127WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic               = micant::abi::MICA_M127_MAGIC;
+        out->statusCode          = (inhAndCurOk && exitStOk && createTimeOk && dbgSecOk) ? 0u : 1u;
+        out->psInheritedAndCurOk = inhAndCurOk ? 1u : 0u;
+        out->psCreateTimeOk      = createTimeOk ? 1u : 0u;
+        out->psDebugAndSecBaseOk = dbgSecOk ? 1u : 0u;
+        out->psExitStatusOk      = exitStOk ? 1u : 0u;
+        out->createTimeLow       = static_cast<uint32_t>(static_cast<uint64_t>(pTime) & 0xFFFFFFFFu);
+        out->wdkCallCount        = 9u;
+        out->wdkExportCount      = 648u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM127WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }
