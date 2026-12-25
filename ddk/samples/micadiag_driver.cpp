@@ -943,6 +943,18 @@ __declspec(dllimport) int32_t                     KeGetProcessorNumberFromIndex(
 __declspec(dllimport) void                        IoInitializeRemoveLockEx(micant::abi::MicaIoRemoveLock* lock, uint32_t allocateTag, uint32_t maxLockedMinutes, uint32_t highWatermark, uint32_t remLockSize) noexcept;
 __declspec(dllimport) int32_t                     IoAcquireRemoveLockEx(micant::abi::MicaIoRemoveLock* lock, void* tag, const char* file, uint32_t line, uint32_t remLockSize) noexcept;
 __declspec(dllimport) void                        IoReleaseRemoveLockEx(micant::abi::MicaIoRemoveLock* lock, void* tag, uint32_t remLockSize) noexcept;
+__declspec(dllimport) void                        IoReleaseRemoveLockAndWaitEx(micant::abi::MicaIoRemoveLock* lock, void* tag, uint32_t remLockSize) noexcept;
+__declspec(dllimport) micant::abi::MicaControllerObject* IoCreateController(uint32_t size) noexcept;
+__declspec(dllimport) void                        IoDeleteController(micant::abi::MicaControllerObject* ctrl) noexcept;
+__declspec(dllimport) void                        IoAllocateController(
+    micant::abi::MicaControllerObject* ctrl, micant::abi::MicaDeviceObject* devObj,
+    uint32_t (*execRoutine)(micant::abi::MicaDeviceObject*, micant::abi::MicaIrp*, void*, void*) noexcept,
+    void* context
+) noexcept;
+__declspec(dllimport) void                        IoFreeController(micant::abi::MicaControllerObject* ctrl) noexcept;
+__declspec(dllimport) uint64_t                    KeQueryInterruptTime() noexcept;
+__declspec(dllimport) int32_t                     KeDelayExecutionThread(uint8_t waitMode, uint8_t alertable, const int64_t* interval) noexcept;
+__declspec(dllimport) int32_t                     KeWaitForMultipleObjects(uint32_t count, void* objects[], uint32_t waitType, uint32_t waitReason, uint8_t waitMode, uint8_t alertable, const int64_t* timeout, void* waitBlockArray) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -6936,6 +6948,69 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM118WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M119_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM119WdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 8 new Milestone 119 LANDMARK 584 Ring-0 WDK Exports (576 -> 584 WDK, 580 micadiag.sys IAT!)
+        micant::abi::MicaIoRemoveLock rlock{};
+        IoInitializeRemoveLockEx(&rlock, 0x4D313139u, 5u, 16u, sizeof(rlock));
+        (void)IoAcquireRemoveLockEx(&rlock, dev, "micadiag.cpp", 119u, sizeof(rlock));
+        IoReleaseRemoveLockAndWaitEx(&rlock, dev, sizeof(rlock));
+        int32_t afterWait = IoAcquireRemoveLockEx(&rlock, dev, "micadiag.cpp", 119u, sizeof(rlock));
+        bool remLockWaitOk = (rlock.removed == 1u && rlock.ioCount == 0u && afterWait == static_cast<int32_t>(0xC0000056u));
+
+        auto* ctrl = IoCreateController(64u);
+        uint32_t ctrlRan = 0u;
+        if (ctrl) {
+            auto ctrlExec = [](micant::abi::MicaDeviceObject*, micant::abi::MicaIrp*, void*, void* ctx) noexcept -> uint32_t {
+                if (ctx) *static_cast<uint32_t*>(ctx) = 0x119u;
+                return 0u; // KeepObject
+            };
+            IoAllocateController(ctrl, dev, ctrlExec, &ctrlRan);
+        }
+        bool busyAfter = ctrl ? (ctrl->busy == 1u && ctrl->allocCount == 1u && ctrl->controllerExtension != 0ULL) : false;
+        if (ctrl) IoFreeController(ctrl);
+        bool freeAfter = ctrl ? (ctrl->busy == 0u) : false;
+        if (ctrl) IoDeleteController(ctrl);
+        bool controllerOk = (ctrl != nullptr && ctrlRan == 0x119u && busyAfter && freeAfter);
+
+        uint64_t t1 = KeQueryInterruptTime();
+        int64_t dly = -1000LL;
+        int32_t dlySt = KeDelayExecutionThread(0u, 0u, &dly);
+        uint64_t t2 = KeQueryInterruptTime();
+        bool timeAndDelayOk = (dlySt == 0 && t2 > t1);
+
+        micant::abi::MicaKEvent ev1{}, ev2{};
+        KeInitializeEvent(&ev1, 0u, 1u);
+        KeInitializeEvent(&ev2, 0u, 1u);
+        void* objs[2] = { &ev1, &ev2 };
+        int32_t wmSt = KeWaitForMultipleObjects(2u, objs, 1u, 0u, 0u, 0u, nullptr, nullptr);
+        bool waitMultipleOk = (wmSt == 0);
+
+        auto* out = static_cast<micant::abi::MicaM119WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic           = micant::abi::MICA_M119_MAGIC;
+        out->statusCode      = (remLockWaitOk && controllerOk && timeAndDelayOk && waitMultipleOk) ? 0u : 1u;
+        out->remLockWaitOk   = remLockWaitOk ? 1u : 0u;
+        out->controllerOk    = controllerOk ? 1u : 0u;
+        out->timeAndDelayOk  = timeAndDelayOk ? 1u : 0u;
+        out->waitMultipleOk  = waitMultipleOk ? 1u : 0u;
+        out->interruptTimeLo = static_cast<uint32_t>(t2 & 0xFFFFFFFFULL);
+        out->wdkCallCount    = 9u;
+        out->wdkExportCount  = 584u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM119WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }

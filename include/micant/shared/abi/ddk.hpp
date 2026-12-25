@@ -64,6 +64,7 @@
 #include "micant/shared/abi/dxof_csp_d3dc46_xi2_116.hpp"
 #include "micant/shared/abi/d3dc42_xi1_sfc_cat117.hpp"
 #include "micant/shared/abi/d3dc41_dpnet_ntdsb_wmi118.hpp"
+#include "micant/shared/abi/d3dc40_dsui_rich_bcp119.hpp"
 
 namespace micant::abi {
 

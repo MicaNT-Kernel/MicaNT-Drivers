@@ -576,3 +576,11 @@ EXPORTS
     IoInitializeRemoveLockEx
     IoAcquireRemoveLockEx
     IoReleaseRemoveLockEx
+    IoReleaseRemoveLockAndWaitEx
+    IoCreateController
+    IoDeleteController
+    IoAllocateController
+    IoFreeController
+    KeQueryInterruptTime
+    KeDelayExecutionThread
+    KeWaitForMultipleObjects
