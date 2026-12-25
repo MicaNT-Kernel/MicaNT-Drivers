@@ -1008,6 +1008,15 @@ __declspec(dllimport) void                        MmUnmapReservedMapping(void* b
 __declspec(dllimport) void                        MmInitializeMdl(micant::abi::MicaWdkMdl* mdl, void* baseVa, size_t length) noexcept;
 __declspec(dllimport) int32_t                     MmAdvanceMdl(micant::abi::MicaWdkMdl* mdl, uint32_t numBytes) noexcept;
 __declspec(dllimport) int32_t                     MmProtectMdlSystemAddress(micant::abi::MicaWdkMdl* mdl, uint32_t newProtect) noexcept;
+// Milestone 126: 640-Export Unique WDK (+8 InformationalHardError/PsSession/Wow64/PEB/ThreadProc -> 636 micadiag.sys IAT!)
+__declspec(dllimport) uint8_t                     IoRaiseInformationalHardError(int32_t errorStatus, const micant::abi::MicaDdkUnicodeString* str, void* thread) noexcept;
+__declspec(dllimport) uint32_t                    PsGetCurrentProcessSessionId() noexcept;
+__declspec(dllimport) uint32_t                    PsGetProcessSessionId(void* process) noexcept;
+__declspec(dllimport) void*                       PsGetProcessWow64Process(void* process) noexcept;
+__declspec(dllimport) uint8_t                     PsIsThreadTerminating(void* thread) noexcept;
+__declspec(dllimport) void*                       PsGetThreadProcessId(void* thread) noexcept;
+__declspec(dllimport) void*                       PsGetThreadProcess(void* thread) noexcept;
+__declspec(dllimport) void*                       PsGetProcessPeb(void* process) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -7404,6 +7413,55 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM125WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M126_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM126WdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 8 new Milestone 126 640 Ring-0 WDK Exports (632 -> 640 WDK, 636 micadiag.sys IAT!)
+        uint16_t errChars[] = { 'M','1','2','6','I','n','f','o',0 };
+        micant::abi::MicaDdkUnicodeString errU{ 16u, 18u, 0u, errChars };
+        uint8_t heOk = IoRaiseInformationalHardError(static_cast<int32_t>(0x40000001u), &errU, nullptr);
+        bool hardErrorOk = (heOk == 1u);
+
+        uint32_t curSid = PsGetCurrentProcessSessionId();
+        uint32_t dummyProc = 0x126u;
+        uint32_t pSid = PsGetProcessSessionId(&dummyProc);
+        uint32_t sysSid = PsGetProcessSessionId(nullptr);
+        bool psSessionOk = (curSid == 1u && pSid == 1u && sysSid == 0u);
+
+        void* wow = PsGetProcessWow64Process(&dummyProc);
+        void* peb = PsGetProcessPeb(&dummyProc);
+        bool psWow64PebOk = (wow == nullptr && peb != nullptr);
+
+        uint32_t dummyTh = 0x77u;
+        uint8_t term = PsIsThreadTerminating(&dummyTh);
+        void* tpid = PsGetThreadProcessId(&dummyTh);
+        void* tproc = PsGetThreadProcess(&dummyTh);
+        bool psThreadProcOk = (term == 0u && tpid != nullptr && tproc != nullptr);
+
+        auto* out = static_cast<micant::abi::MicaM126WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic          = micant::abi::MICA_M126_MAGIC;
+        out->statusCode     = (hardErrorOk && psSessionOk && psWow64PebOk && psThreadProcOk) ? 0u : 1u;
+        out->hardErrorOk    = hardErrorOk ? 1u : 0u;
+        out->psSessionOk    = psSessionOk ? 1u : 0u;
+        out->psWow64PebOk   = psWow64PebOk ? 1u : 0u;
+        out->psThreadProcOk = psThreadProcOk ? 1u : 0u;
+        out->sessionIdOut   = curSid;
+        out->wdkCallCount   = 9u;
+        out->wdkExportCount = 640u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM126WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }

@@ -632,3 +632,11 @@ EXPORTS
     MmInitializeMdl
     MmAdvanceMdl
     MmProtectMdlSystemAddress
+    IoRaiseInformationalHardError
+    PsGetCurrentProcessSessionId
+    PsGetProcessSessionId
+    PsGetProcessWow64Process
+    PsIsThreadTerminating
+    PsGetThreadProcessId
+    PsGetThreadProcess
+    PsGetProcessPeb

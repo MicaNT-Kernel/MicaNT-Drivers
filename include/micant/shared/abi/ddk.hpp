@@ -71,6 +71,7 @@
 #include "micant/shared/abi/dx941_hcsst_whp_webauthn123.hpp"
 #include "micant/shared/abi/dx940_whve_drm_dism124.hpp"
 #include "micant/shared/abi/dx939_wsl_xapo_x3d125.hpp"
+#include "micant/shared/abi/dx938_mfp_bcprim_xiuap126.hpp"
 
 namespace micant::abi {
 

@@ -87,6 +87,7 @@ REQUIRED_CANONICAL_FILES = [
     "include/micant/shared/abi/dx941_hcsst_whp_webauthn123.hpp",
     "include/micant/shared/abi/dx940_whve_drm_dism124.hpp",
     "include/micant/shared/abi/dx939_wsl_xapo_x3d125.hpp",
+    "include/micant/shared/abi/dx938_mfp_bcprim_xiuap126.hpp",
     "include/micant/shared/prismx_rt.hpp",
     "include/micant/shared/ntdef.hpp",
     "include/micant/shared/ntstatus.hpp",
