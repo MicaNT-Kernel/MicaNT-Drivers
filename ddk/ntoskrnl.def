@@ -464,3 +464,11 @@ EXPORTS
     RtlSetSaclSecurityDescriptor
     RtlGetSaclSecurityDescriptor
     RtlLargeIntegerToChar
+    RtlDecompressFragment
+    RtlFreeSid
+    RtlQueryInformationAcl
+    RtlSetInformationAcl
+    RtlExtendedIntegerMultiply
+    RtlExtendedLargeIntegerDivide
+    RtlEnlargedIntegerMultiply
+    RtlEnlargedUnsignedDivide

@@ -926,7 +926,23 @@ void Test_Milestone104_HlinkIcmTxfGp104_And_Landmark464Wdk_ABI() {
     TEST_ASSERT(sizeof(MicaHlinkIcmTxfGpOpReq) == 256u, "MicaHlinkIcmTxfGpOpReq must be 256 bytes");
     TEST_ASSERT(sizeof(MicaM104Telemetry) == 96u, "MicaM104Telemetry must be 96 bytes");
     TEST_ASSERT(sizeof(MicaM104WdkAuditReply) == 64u, "MicaM104WdkAuditReply must be 64 bytes");
-    TEST_ASSERT(MICA_APISET_CONTRACT_COUNT == 145u, "API-Set v6 count must be 145");
+    TEST_ASSERT(MICA_APISET_CONTRACT_COUNT >= 145u, "API-Set v6 count must be >= 145");
+}
+
+void Test_Milestone105_AviCapShfUrlRas105_And_Landmark472Wdk_ABI() {
+    using namespace micant::abi;
+    TEST_ASSERT(MICA_M105_MAGIC == 0x4D313035u, "M105 magic mismatch");
+    TEST_ASSERT(MICA_IOCTL_DIAG_M105_WDK_AUDIT == 0x0022016Cu, "M105 IOCTL code mismatch");
+    TEST_ASSERT(MICA_EXT_HANDLE_TAG_PREFIX == 0xFF000000ULL, "Ext handle prefix mismatch");
+    TEST_ASSERT(MICA_AVICAP_HANDLE_TAG == 0xFF010000ULL, "AVICAP handle tag mismatch");
+    TEST_ASSERT(MICA_URL_HANDLE_TAG == 0xFF020000ULL, "URL handle tag mismatch");
+    TEST_ASSERT(MICA_RASDLG_HANDLE_TAG == 0xFF030000ULL, "RASDLG handle tag mismatch");
+    TEST_ASSERT(sizeof(MicaAclRevisionInfo) == 4u, "MicaAclRevisionInfo must be 4 bytes");
+    TEST_ASSERT(sizeof(MicaAclSizeInfo) == 12u, "MicaAclSizeInfo must be 12 bytes");
+    TEST_ASSERT(sizeof(MicaAviShfUrlRasOpReq) == 256u, "MicaAviShfUrlRasOpReq must be 256 bytes");
+    TEST_ASSERT(sizeof(MicaM105Telemetry) == 96u, "MicaM105Telemetry must be 96 bytes");
+    TEST_ASSERT(sizeof(MicaM105WdkAuditReply) == 64u, "MicaM105WdkAuditReply must be 64 bytes");
+    TEST_ASSERT(MICA_APISET_CONTRACT_COUNT == 149u, "API-Set v6 count must be 149");
 }
 
 } // namespace
@@ -978,6 +994,7 @@ int main() {
     RUN_TEST(Test_Milestone102_NdevLperfOdbccPt102_And_Landmark448Wdk_ABI);
     RUN_TEST(Test_Milestone103_DmoDdDcDci103_And_Landmark456Wdk_ABI);
     RUN_TEST(Test_Milestone104_HlinkIcmTxfGp104_And_Landmark464Wdk_ABI);
+    RUN_TEST(Test_Milestone105_AviCapShfUrlRas105_And_Landmark472Wdk_ABI);
 
     std::cout << "\n------------------------------------------------------------------------\n";
     std::cout << "Summary: " << g_Passed << " Passed, " << g_Failed << " Failed\n";

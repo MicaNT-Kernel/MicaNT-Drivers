@@ -809,6 +809,15 @@ __declspec(dllimport) int32_t   RtlDeleteAce(void* acl, uint32_t aceIndex) noexc
 __declspec(dllimport) int32_t   RtlSetSaclSecurityDescriptor(void* sd, uint8_t saclPresent, void* sacl, uint8_t saclDefaulted) noexcept;
 __declspec(dllimport) int32_t   RtlGetSaclSecurityDescriptor(const void* sd, uint8_t* saclPresent, void** sacl, uint8_t* saclDefaulted) noexcept;
 __declspec(dllimport) int32_t   RtlLargeIntegerToChar(const uint64_t* value, uint32_t base, int32_t outputLength, char* str) noexcept;
+// Milestone 105: LANDMARK 472-Export Unique WDK (+8 Fragment Decomp, FreeSid, Query/SetAclInfo & 64-bit Math -> 468 micadiag.sys IAT!)
+__declspec(dllimport) int32_t   RtlDecompressFragment(uint16_t format, uint8_t* uncompFrag, uint32_t uncompFragSize, const uint8_t* compBuf, uint32_t compSize, uint32_t fragOffset, uint32_t* finalUncompSize, void* workSpace) noexcept;
+__declspec(dllimport) void*     RtlFreeSid(void* sid) noexcept;
+__declspec(dllimport) int32_t   RtlQueryInformationAcl(const void* acl, void* aclInfo, uint32_t aclInfoLen, uint32_t infoClass) noexcept;
+__declspec(dllimport) int32_t   RtlSetInformationAcl(void* acl, const void* aclInfo, uint32_t aclInfoLen, uint32_t infoClass) noexcept;
+__declspec(dllimport) int64_t   RtlExtendedIntegerMultiply(int64_t multiplicand, int32_t multiplier) noexcept;
+__declspec(dllimport) uint64_t  RtlExtendedLargeIntegerDivide(uint64_t dividend, uint32_t divisor, uint32_t* remainder) noexcept;
+__declspec(dllimport) int64_t   RtlEnlargedIntegerMultiply(int32_t a, int32_t b) noexcept;
+__declspec(dllimport) uint32_t  RtlEnlargedUnsignedDivide(uint64_t dividend, uint32_t divisor, uint32_t* remainder) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -6014,6 +6023,72 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM104WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M105_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM105WdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 8 new Milestone 105 Ring-0 WDK Exports (464 -> LANDMARK 472 WDK, 468 micadiag.sys IAT!)
+        static const char kSrc[41] = "AAAAAAAAAAAAAAAABBBBBBBBBBBBBBBBCCCCCCCC";
+        uint8_t compBuf[128]{};
+        uint32_t compLen = 0u;
+        int32_t cmpSt = RtlCompressBuffer(2u, reinterpret_cast<const uint8_t*>(kSrc), 40u, compBuf, sizeof(compBuf), 4096u, &compLen, nullptr);
+        uint8_t fragBuf[16]{};
+        uint32_t fragOut = 0u;
+        int32_t dfSt = (cmpSt == 0) ? RtlDecompressFragment(2u, fragBuf, 16u, compBuf, compLen, 16u, &fragOut, nullptr) : -1;
+        bool fragOk = (cmpSt == 0 && dfSt == 0 && fragOut == 16u);
+        for (uint32_t i = 0; fragOk && i < 16u; ++i) { if (fragBuf[i] != 'B') fragOk = false; }
+
+        uint8_t sidBuf[12]{};
+        micant::abi::MicaSidIdentifierAuthority auth{ {0,0,0,0,0,5} };
+        (void)RtlInitializeSid(sidBuf, &auth, 1u);
+        *RtlSubAuthoritySid(sidBuf, 0u) = 18u;
+        uint8_t aclBuf[128]{};
+        (void)RtlCreateAcl(aclBuf, sizeof(aclBuf), 2u);
+        (void)RtlAddAccessAllowedAce(aclBuf, 2u, 0x001F0000u, sidBuf);
+        (void)RtlAddAccessAllowedAce(aclBuf, 2u, 0x00100000u, sidBuf);
+        micant::abi::MicaAclSizeInfo szInfo{};
+        int32_t qSz = RtlQueryInformationAcl(aclBuf, &szInfo, sizeof(szInfo), 2u);
+        micant::abi::MicaAclRevisionInfo setRev{ 4u };
+        int32_t sRev = RtlSetInformationAcl(aclBuf, &setRev, sizeof(setRev), 1u);
+        micant::abi::MicaAclRevisionInfo gotRev{};
+        int32_t qRev = RtlQueryInformationAcl(aclBuf, &gotRev, sizeof(gotRev), 1u);
+        void* freeRes = RtlFreeSid(sidBuf);
+        bool aclOk = (qSz == 0 && szInfo.aceCount == 2u && szInfo.aclBytesInUse == 48u &&
+                      szInfo.aclBytesFree == 80u && sRev == 0 && qRev == 0 && gotRev.aclRevision == 4u && freeRes == nullptr);
+
+        int64_t  em1 = RtlExtendedIntegerMultiply(1000000000LL, -7);
+        uint32_t rem1 = 0u;
+        uint64_t q1  = RtlExtendedLargeIntegerDivide(100000000007ULL, 1000u, &rem1);
+        int64_t  em2 = RtlEnlargedIntegerMultiply(-50000, 30000);
+        uint32_t rem2 = 0u;
+        uint32_t q2  = RtlEnlargedUnsignedDivide(500000009ULL, 1000u, &rem2);
+        bool mathOk = (em1 == -7000000000LL && q1 == 100000000ULL && rem1 == 7u &&
+                       em2 == -1500000000LL && q2 == 500000u && rem2 == 9u);
+
+        auto* out = static_cast<micant::abi::MicaM105WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic          = micant::abi::MICA_M105_MAGIC;
+        out->statusCode     = (fragOk && aclOk && mathOk) ? 0u : 1u;
+        out->fragBytesOut   = fragOut;
+        out->fragMatchOk    = fragOk ? 1u : 0u;
+        out->aclAceCount    = szInfo.aceCount;
+        out->aclBytesInUse  = szInfo.aclBytesInUse;
+        out->aclRevAfterSet = gotRev.aclRevision;
+        out->mathChecksOk   = mathOk ? 1u : 0u;
+        out->wdkCallCount   = 9u;
+        out->wdkExportCount = 472u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM105WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }
