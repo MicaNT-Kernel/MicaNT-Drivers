@@ -288,3 +288,11 @@ EXPORTS
     ZwRollbackTransaction
     RtlFindFirstRunClear
     RtlFindLongestRunClear
+    ExInterlockedInsertHeadList
+    ExInterlockedInsertTailList
+    ExInterlockedRemoveHeadList
+    ExInterlockedPushEntryList
+    ExInterlockedPopEntryList
+    RtlValidSid
+    RtlLengthSid
+    RtlEqualSid

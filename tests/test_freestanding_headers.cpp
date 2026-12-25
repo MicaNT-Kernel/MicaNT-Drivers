@@ -41,6 +41,7 @@
 #include "micant/shared/abi/d3d_d2d80.hpp"
 #include "micant/shared/abi/d3d12_dwrite81.hpp"
 #include "micant/shared/abi/ktm_wnf_ksp82.hpp"
+#include "micant/shared/abi/ioring_vm_theme83.hpp"
 #include "micant/shared/prismx_rt.hpp"
 #include "micant/km/drivers/storage/nvme_baremetal.hpp"
 #include "micant/km/drivers/storage/ahci_baremetal.hpp"
@@ -227,6 +228,15 @@ static_assert(sizeof(micant::abi::MicaKtmTxInfo) == 64, "MicaKtmTxInfo must be 6
 static_assert(sizeof(micant::abi::MicaKtmWnfKspOpReq) == 256, "MicaKtmWnfKspOpReq must be 256 bytes");
 static_assert(sizeof(micant::abi::MicaKtmWnfKsp82Telemetry) == 96, "MicaKtmWnfKsp82Telemetry must be 96 bytes");
 static_assert(sizeof(micant::abi::MicaKtmWnfKsp82WdkAuditReply) == 64, "MicaKtmWnfKsp82WdkAuditReply must be 64 bytes");
+static_assert(sizeof(micant::abi::MicaIoRingCaps) == 16, "MicaIoRingCaps must be 16 bytes");
+static_assert(sizeof(micant::abi::MicaIoRingInfo) == 20, "MicaIoRingInfo must be 20 bytes");
+static_assert(sizeof(micant::abi::MicaIoRingCqe) == 24, "MicaIoRingCqe must be 24 bytes");
+static_assert(sizeof(micant::abi::MicaIoRingSqeWire) == 56, "MicaIoRingSqeWire must be 56 bytes");
+static_assert(sizeof(micant::abi::MicaIoRingVmThemeOpReq) == 256, "MicaIoRingVmThemeOpReq must be 256 bytes");
+static_assert(sizeof(micant::abi::MicaIoRingVmTheme83Telemetry) == 96, "MicaIoRingVmTheme83Telemetry must be 96 bytes");
+static_assert(sizeof(micant::abi::MicaIoRingVmTheme83WdkAuditReply) == 64, "MicaIoRingVmTheme83WdkAuditReply must be 64 bytes");
+static_assert(sizeof(micant::abi::MicaListEntry) == 16, "MicaListEntry must be 16 bytes");
+static_assert(sizeof(micant::abi::MicaSingleListEntry) == 8, "MicaSingleListEntry must be 8 bytes");
 
 static_assert(sizeof(micant::km::ntfs_baremetal::MbrPartitionEntry) == 16, "MBR entry must be 16 bytes");
 static_assert(sizeof(micant::km::ntfs_baremetal::MbrSector) == 512, "MBR sector must be 512 bytes");

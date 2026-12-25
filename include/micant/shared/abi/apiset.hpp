@@ -138,6 +138,7 @@ inline constexpr MicaApiSetStaticMapping kMicaApiSetContracts[] = {
     { "api-ms-win-core-libraryloader-l1-2-0",      "kernel32.dll" },
     { "api-ms-win-core-localization-l1-2-0",       "kernel32.dll" },
     { "api-ms-win-core-memory-l1-1-0",             "kernel32.dll" },
+    { "api-ms-win-core-memory-l1-1-6",             "kernel32.dll" },
     { "api-ms-win-core-processthreads-l1-1-0",     "kernel32.dll" },
     { "api-ms-win-core-profile-l1-1-0",            "kernel32.dll" },
     { "api-ms-win-core-rtlsupport-l1-1-0",         "ntdll.dll"    },
@@ -173,6 +174,8 @@ inline constexpr MicaApiSetStaticMapping kMicaApiSetContracts[] = {
     { "api-ms-win-security-trust-l1-1-0",          "wintrust.dll" },
     { "api-ms-win-service-management-l1-1-0",      "advapi32.dll" },
     { "api-ms-win-shcore-path-l1-1-0",             "shlwapi.dll"  },
+    { "api-ms-win-shcore-scaling-l1-1-1",          "shcore.dll"   },
+    { "api-ms-win-uxtheme-themes-l1-1-0",          "uxtheme.dll"  },
 };
 
 inline constexpr uint32_t MICA_APISET_CONTRACT_COUNT =

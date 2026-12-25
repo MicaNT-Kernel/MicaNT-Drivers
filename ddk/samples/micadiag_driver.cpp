@@ -513,6 +513,25 @@ __declspec(dllimport) uint32_t RtlFindFirstRunClear(
 __declspec(dllimport) uint32_t RtlFindLongestRunClear(
     const micant::abi::MicaRtlBitMap* bitMapHeader, uint32_t* startingIndex
 ) noexcept;
+// Milestone 83: Landmark 296-Export Unique WDK (+8 Interlocked List & SID Helpers)
+__declspec(dllimport) micant::abi::MicaListEntry* ExInterlockedInsertHeadList(
+    micant::abi::MicaListEntry* listHead, micant::abi::MicaListEntry* listEntry, volatile uint64_t* lock
+) noexcept;
+__declspec(dllimport) micant::abi::MicaListEntry* ExInterlockedInsertTailList(
+    micant::abi::MicaListEntry* listHead, micant::abi::MicaListEntry* listEntry, volatile uint64_t* lock
+) noexcept;
+__declspec(dllimport) micant::abi::MicaListEntry* ExInterlockedRemoveHeadList(
+    micant::abi::MicaListEntry* listHead, volatile uint64_t* lock
+) noexcept;
+__declspec(dllimport) micant::abi::MicaSingleListEntry* ExInterlockedPushEntryList(
+    micant::abi::MicaSingleListEntry* listHead, micant::abi::MicaSingleListEntry* listEntry, volatile uint64_t* lock
+) noexcept;
+__declspec(dllimport) micant::abi::MicaSingleListEntry* ExInterlockedPopEntryList(
+    micant::abi::MicaSingleListEntry* listHead, volatile uint64_t* lock
+) noexcept;
+__declspec(dllimport) uint8_t  RtlValidSid(const void* sid) noexcept;
+__declspec(dllimport) uint32_t RtlLengthSid(const void* sid) noexcept;
+__declspec(dllimport) uint8_t  RtlEqualSid(const void* sid1, const void* sid2) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -3931,6 +3950,94 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaKtmWnfKsp82WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    // Milestone 83: Landmark 296-Export Unique WDK Audit (+8 Interlocked List & SID Helpers)
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_IORING83_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaIoRingVmTheme83WdkAuditReply)) {
+            irp->ioStatus.status      = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // 1. ExInterlockedInsertHeadList / ExInterlockedInsertTailList / ExInterlockedRemoveHeadList
+        volatile uint64_t listLock = 0ULL;
+        micant::abi::MicaListEntry head{};
+        head.flink = &head;
+        head.blink = &head;
+        micant::abi::MicaListEntry n1{}, n2{}, n3{};
+        auto* r1 = ExInterlockedInsertTailList(&head, &n2, &listLock); // empty -> nullptr; list=[n2]
+        auto* r2 = ExInterlockedInsertHeadList(&head, &n1, &listLock); // prev=&n2; list=[n1,n2]
+        auto* r3 = ExInterlockedInsertTailList(&head, &n3, &listLock); // prev=&n2; list=[n1,n2,n3]
+        auto* p1 = ExInterlockedRemoveHeadList(&head, &listLock);
+        auto* p2 = ExInterlockedRemoveHeadList(&head, &listLock);
+        auto* p3 = ExInterlockedRemoveHeadList(&head, &listLock);
+        auto* p4 = ExInterlockedRemoveHeadList(&head, &listLock);
+        uint32_t listPopCnt = (p1 ? 1u : 0u) + (p2 ? 1u : 0u) + (p3 ? 1u : 0u);
+        bool listOk = (r1 == nullptr && r2 == &n2 && r3 == &n2 &&
+                       p1 == &n1 && p2 == &n2 && p3 == &n3 && p4 == nullptr);
+
+        // 2. ExInterlockedPushEntryList / ExInterlockedPopEntryList (LIFO stack)
+        volatile uint64_t slLock = 0ULL;
+        micant::abi::MicaSingleListEntry sHead{nullptr};
+        micant::abi::MicaSingleListEntry s1{nullptr}, s2{nullptr}, s3{nullptr};
+        auto* sr1 = ExInterlockedPushEntryList(&sHead, &s1, &slLock);
+        auto* sr2 = ExInterlockedPushEntryList(&sHead, &s2, &slLock);
+        auto* sr3 = ExInterlockedPushEntryList(&sHead, &s3, &slLock);
+        auto* sp1 = ExInterlockedPopEntryList(&sHead, &slLock);
+        auto* sp2 = ExInterlockedPopEntryList(&sHead, &slLock);
+        auto* sp3 = ExInterlockedPopEntryList(&sHead, &slLock);
+        auto* sp4 = ExInterlockedPopEntryList(&sHead, &slLock);
+        uint32_t slistPopCnt = (sp1 ? 1u : 0u) + (sp2 ? 1u : 0u) + (sp3 ? 1u : 0u);
+        bool slistOk = (sr1 == nullptr && sr2 == &s1 && sr3 == &s2 &&
+                        sp1 == &s3 && sp2 == &s2 && sp3 == &s1 && sp4 == nullptr);
+
+        // 3. RtlValidSid / RtlLengthSid / RtlEqualSid (S-1-5-18 SYSTEM & S-1-5-32-544 Administrators)
+        static constexpr uint8_t kSidSystem[12] = {
+            1, 1,  0,0,0,0,0,5,  18,0,0,0
+        };
+        static constexpr uint8_t kSidSystemCopy[12] = {
+            1, 1,  0,0,0,0,0,5,  18,0,0,0
+        };
+        static constexpr uint8_t kSidAdmins[16] = {
+            1, 2,  0,0,0,0,0,5,  32,0,0,0,  0x20,0x02,0,0
+        };
+        static constexpr uint8_t kSidBadRev[12] = {
+            2, 1,  0,0,0,0,0,5,  18,0,0,0
+        };
+        static constexpr uint8_t kSidBadCnt[12] = {
+            1, 16, 0,0,0,0,0,5,  18,0,0,0
+        };
+        bool sidValidOk = (RtlValidSid(kSidSystem) == 1u &&
+                           RtlValidSid(kSidAdmins) == 1u &&
+                           RtlValidSid(kSidBadRev) == 0u &&
+                           RtlValidSid(kSidBadCnt) == 0u &&
+                           RtlValidSid(nullptr) == 0u);
+        uint32_t lenSys   = RtlLengthSid(kSidSystem);
+        uint32_t lenAdmin = RtlLengthSid(kSidAdmins);
+        bool sidEqOk = (RtlEqualSid(kSidSystem, kSidSystemCopy) == 1u &&
+                        RtlEqualSid(kSidSystem, kSidAdmins) == 0u &&
+                        RtlEqualSid(kSidSystem, kSidBadRev) == 0u);
+
+        auto* out = static_cast<micant::abi::MicaIoRingVmTheme83WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic           = micant::abi::MICA_IORING_VM_THEME83_MAGIC;
+        out->wdkExportCount  = 296u;
+        out->listHeadTailOk  = listOk ? 1u : 0u;
+        out->listPopCount    = listPopCnt;
+        out->slistPushPopOk  = slistOk ? 1u : 0u;
+        out->slistPopCount   = slistPopCnt;
+        out->sidValidOk      = (sidValidOk && lenSys == 12u && lenAdmin == 16u) ? 1u : 0u;
+        out->sidLenBytes     = (lenSys << 16) | lenAdmin; // 0x000C0010 (12 & 16)
+        out->sidEqualOk      = sidEqOk ? 1u : 0u;
+        out->wdkCallsTotal   = 24u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaIoRingVmTheme83WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }

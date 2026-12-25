@@ -46,6 +46,11 @@ inline constexpr uint32_t MEM_RELEASE     = 0x00008000;
 inline constexpr uint32_t MEM_RESET       = 0x00080000;
 inline constexpr uint32_t MEM_LARGE_PAGES = 0x20000000;
 inline constexpr uint32_t MEM_HUGE_1GB    = 0x40000000;
+// Milestone 83: Windows 10/11 Extended VM Placeholder Flags
+inline constexpr uint32_t MEM_COALESCE_PLACEHOLDERS = 0x00000001;
+inline constexpr uint32_t MEM_PRESERVE_PLACEHOLDER  = 0x00000002;
+inline constexpr uint32_t MEM_REPLACE_PLACEHOLDER   = 0x00004000;
+inline constexpr uint32_t MEM_RESERVE_PLACEHOLDER   = 0x00040000;
 
 // Memory Protection Flags (PAGE_*)
 inline constexpr uint32_t PAGE_NOACCESS          = 0x01;
@@ -2660,6 +2665,8 @@ struct BareMetalVad {
     bool     isHugePage1Gb{false};    // True for hardware 1 GiB Huge Page VADs (PDPTE.PS == 1)
     uint32_t numaNode{0};             // ACPI SRAT NUMA node backing this VAD
     bool     inUse{false};
+    bool     isPlaceholder{false};    // True for MEM_RESERVE_PLACEHOLDER VADs (VirtualAlloc2 / MapViewOfFile3)
+    bool     isOffered{false};        // True when pages were offered via OfferVirtualMemory
 };
 
 class BareMetalVadTable {
@@ -3398,6 +3405,351 @@ public:
         if (foundIdx >= MAX_VADS) return false;
         releaseVadSlotByIdx(foundIdx);
         return true;
+    }
+
+    /**
+     * @brief Milestone 83: Reserve a Windows 10/11 Virtual Memory Placeholder (VirtualAlloc2 MEM_RESERVE_PLACEHOLDER).
+     */
+    NtStatus reservePlaceholder(uint64_t desiredVa, size_t sizeBytes, uint64_t& outBaseVa) noexcept {
+        outBaseVa = 0ULL;
+        if (sizeBytes == 0 || sizeBytes > (64ULL * 1024ULL * 1024ULL)) return NtStatus::InvalidParameter;
+        size_t alignedSize = (sizeBytes + PAGE_MASK_4KB) & ~PAGE_MASK_4KB;
+        if (alignedSize == 0) return NtStatus::InvalidParameter;
+
+        size_t vadIdx = 0u;
+        BareMetalVad* vad = claimVadSlot(vadIdx);
+        if (!vad) return NtStatus::InsufficientResources;
+
+        uint64_t targetVa = desiredVa;
+        uint64_t fl = lockVadIrqSave();
+        if (targetVa == 0ULL) {
+            // Align placeholder allocations on canonical 64 KiB Windows allocation granularity!
+            uint64_t alignedNext = (m_nextDynamicVa + 0xFFFFULL) & ~0xFFFFULL;
+            if (alignedNext < USER_SPACE_MIN || alignedNext + alignedSize > USER_SPACE_MAX) {
+                unlockVadIrqRestore(fl);
+                releaseVadSlotByIdx(vadIdx);
+                return NtStatus::InsufficientResources;
+            }
+            targetVa = alignedNext;
+            m_nextDynamicVa = ((targetVa + alignedSize + 0x10000ULL) + 0xFFFFULL) & ~0xFFFFULL;
+        } else {
+            targetVa &= ~PAGE_MASK_4KB;
+            if (targetVa < USER_SPACE_MIN || targetVa + alignedSize > USER_SPACE_MAX) {
+                unlockVadIrqRestore(fl);
+                releaseVadSlotByIdx(vadIdx);
+                return NtStatus::InvalidParameter;
+            }
+            for (size_t i = 0; i < MAX_VADS; ++i) {
+                auto* v = vadPtrUnlocked(i);
+                if (v && v->inUse && i != vadIdx && v->startVa < targetVa + alignedSize && v->endVa > targetVa) {
+                    unlockVadIrqRestore(fl);
+                    releaseVadSlotByIdx(vadIdx);
+                    return NtStatus::InvalidParameter;
+                }
+            }
+        }
+        vad->startVa          = targetVa;
+        vad->endVa            = targetVa + alignedSize;
+        vad->allocationType   = MEM_RESERVE | MEM_RESERVE_PLACEHOLDER;
+        vad->protection       = PAGE_NOACCESS;
+        vad->initialProtect   = PAGE_NOACCESS;
+        vad->isStack          = false;
+        vad->isSectionView    = false;
+        vad->isDynamicPrivate = true;
+        vad->isLargePage      = false;
+        vad->isHugePage1Gb    = false;
+        vad->numaNode         = 0u;
+        vad->isPlaceholder    = true;
+        vad->isOffered        = false;
+        unlockVadIrqRestore(fl);
+        outBaseVa = targetVa;
+        return NtStatus::Success;
+    }
+
+    /**
+     * @brief Milestone 83: Split a Virtual Memory Placeholder into 2 or 3 adjacent placeholders
+     *        (VirtualFree(..., MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER)).
+     */
+    NtStatus splitPlaceholder(uint64_t splitBaseVa, size_t splitSize) noexcept {
+        if (splitBaseVa == 0ULL || splitSize == 0) return NtStatus::InvalidParameter;
+        splitBaseVa &= ~PAGE_MASK_4KB;
+        size_t alignedLen = (splitSize + PAGE_MASK_4KB) & ~PAGE_MASK_4KB;
+        if (alignedLen == 0 || splitBaseVa + alignedLen < splitBaseVa) return NtStatus::InvalidParameter;
+        uint64_t splitEnd = splitBaseVa + alignedLen;
+
+        // Pre-claim up to 2 spare VAD slots outside m_vadLock (acyclic lock order!)
+        size_t spareIdx1 = MAX_VADS, spareIdx2 = MAX_VADS;
+        BareMetalVad* spare1 = claimVadSlot(spareIdx1);
+        if (!spare1) return NtStatus::InsufficientResources;
+        BareMetalVad* spare2 = claimVadSlot(spareIdx2);
+
+        bool usedSpare1 = false, usedSpare2 = false;
+        NtStatus res = NtStatus::InvalidParameter;
+
+        uint64_t fl = lockVadIrqSave();
+        for (size_t i = 0; i < MAX_VADS; ++i) {
+            auto* v = vadPtrUnlocked(i);
+            if (!v || !v->inUse || !v->isPlaceholder) continue;
+            if (i == spareIdx1 || i == spareIdx2) continue;
+            if (splitBaseVa >= v->startVa && splitEnd <= v->endVa) {
+                uint64_t origStart = v->startVa;
+                uint64_t origEnd   = v->endVa;
+                if (splitBaseVa == origStart && splitEnd == origEnd) {
+                    // Splitting entire placeholder into itself is a no-op invalid split on Windows
+                    res = NtStatus::InvalidParameter;
+                    break;
+                }
+                auto initPh = [](BareMetalVad* dst, uint64_t s, uint64_t e) noexcept {
+                    dst->startVa          = s;
+                    dst->endVa            = e;
+                    dst->allocationType   = MEM_RESERVE | MEM_RESERVE_PLACEHOLDER;
+                    dst->protection       = PAGE_NOACCESS;
+                    dst->initialProtect   = PAGE_NOACCESS;
+                    dst->isStack          = false;
+                    dst->isSectionView    = false;
+                    dst->isDynamicPrivate = true;
+                    dst->isLargePage      = false;
+                    dst->isHugePage1Gb    = false;
+                    dst->numaNode         = 0u;
+                    dst->isPlaceholder    = true;
+                    dst->isOffered        = false;
+                };
+                if (splitBaseVa == origStart) {
+                    // Prefix split: [origStart, splitEnd) + [splitEnd, origEnd)
+                    v->startVa = splitEnd;
+                    initPh(spare1, origStart, splitEnd);
+                    usedSpare1 = true;
+                    res = NtStatus::Success;
+                } else if (splitEnd == origEnd) {
+                    // Suffix split: [origStart, splitBaseVa) + [splitBaseVa, origEnd)
+                    v->endVa = splitBaseVa;
+                    initPh(spare1, splitBaseVa, origEnd);
+                    usedSpare1 = true;
+                    res = NtStatus::Success;
+                } else {
+                    // Middle split: [origStart, splitBaseVa) + [splitBaseVa, splitEnd) + [splitEnd, origEnd)
+                    if (!spare2) {
+                        res = NtStatus::InsufficientResources;
+                        break;
+                    }
+                    v->endVa = splitBaseVa;
+                    initPh(spare1, splitBaseVa, splitEnd);
+                    initPh(spare2, splitEnd, origEnd);
+                    usedSpare1 = true;
+                    usedSpare2 = true;
+                    res = NtStatus::Success;
+                }
+                break;
+            }
+        }
+        unlockVadIrqRestore(fl);
+
+        if (!usedSpare1 && spareIdx1 < MAX_VADS) releaseVadSlotByIdx(spareIdx1);
+        if (!usedSpare2 && spareIdx2 < MAX_VADS) releaseVadSlotByIdx(spareIdx2);
+        return res;
+    }
+
+    /**
+     * @brief Milestone 83: Coalesce 2+ contiguous placeholders into one unified placeholder
+     *        (VirtualFree(..., MEM_RELEASE | MEM_COALESCE_PLACEHOLDERS)).
+     */
+    NtStatus coalescePlaceholders(uint64_t baseVa, size_t totalSize) noexcept {
+        if (baseVa == 0ULL || totalSize == 0) return NtStatus::InvalidParameter;
+        baseVa &= ~PAGE_MASK_4KB;
+        size_t alignedLen = (totalSize + PAGE_MASK_4KB) & ~PAGE_MASK_4KB;
+        if (alignedLen == 0 || baseVa + alignedLen < baseVa) return NtStatus::InvalidParameter;
+        uint64_t targetEnd = baseVa + alignedLen;
+
+        size_t chainIdx[32]{};
+        size_t chainCount = 0u;
+        uint64_t fl = lockVadIrqSave();
+        uint64_t cur = baseVa;
+        while (cur < targetEnd && chainCount < 32u) {
+            bool foundNext = false;
+            for (size_t i = 0; i < MAX_VADS; ++i) {
+                auto* v = vadPtrUnlocked(i);
+                if (v && v->inUse && v->isPlaceholder && v->startVa == cur && v->endVa <= targetEnd) {
+                    chainIdx[chainCount++] = i;
+                    cur = v->endVa;
+                    foundNext = true;
+                    break;
+                }
+            }
+            if (!foundNext) break;
+        }
+        if (cur != targetEnd || chainCount < 2u) {
+            unlockVadIrqRestore(fl);
+            return NtStatus::InvalidParameter;
+        }
+        // Expand first placeholder to cover entire coalesced range & invalidate secondary entries
+        if (auto* first = vadPtrUnlocked(chainIdx[0])) {
+            first->endVa = targetEnd;
+        }
+        unlockVadIrqRestore(fl);
+        for (size_t k = 1u; k < chainCount; ++k) {
+            releaseVadSlotByIdx(chainIdx[k]);
+        }
+        return NtStatus::Success;
+    }
+
+    /**
+     * @brief Milestone 83: Replace an exact placeholder VAD with a private allocation
+     *        (VirtualAlloc2(..., MEM_RESERVE | MEM_COMMIT | MEM_REPLACE_PLACEHOLDER, protect)).
+     */
+    NtStatus replacePlaceholderPrivate(
+        uint64_t cr3Phys,
+        uint64_t baseVa,
+        size_t sizeBytes,
+        uint32_t allocType,
+        uint32_t protect
+    ) noexcept {
+        if (cr3Phys == 0ULL || baseVa == 0ULL || sizeBytes == 0) return NtStatus::InvalidParameter;
+        baseVa &= ~PAGE_MASK_4KB;
+        size_t alignedSize = (sizeBytes + PAGE_MASK_4KB) & ~PAGE_MASK_4KB;
+        if (alignedSize == 0 || baseVa + alignedSize > USER_SPACE_MAX) return NtStatus::InvalidParameter;
+
+        size_t foundIdx = MAX_VADS;
+        {
+            uint64_t fl = lockVadIrqSave();
+            for (size_t i = 0; i < MAX_VADS; ++i) {
+                auto* v = vadPtrUnlocked(i);
+                if (v && v->inUse && v->isPlaceholder &&
+                    v->startVa == baseVa && (v->endVa - v->startVa) == alignedSize) {
+                    foundIdx = i;
+                    break;
+                }
+            }
+            unlockVadIrqRestore(fl);
+        }
+        if (foundIdx >= MAX_VADS) return NtStatus::InvalidParameter;
+
+        if ((allocType & MEM_COMMIT) != 0u) {
+            uint64_t pteFlags = BareMetalPaging::win32ProtectToUserPteFlags(protect);
+            for (uint64_t va = baseVa; va < baseVa + alignedSize; va += PAGE_SIZE_4KB) {
+                uint64_t phys = BareMetalPfnAllocator::get().allocatePage();
+                if (phys == 0ULL || !BareMetalPaging::mapVirtualPage(cr3Phys, va, phys, pteFlags)) {
+                    if (phys != 0ULL) BareMetalPfnAllocator::get().freePage(phys);
+                    for (uint64_t r = baseVa; r < va; r += PAGE_SIZE_4KB) {
+                        BareMetalPaging::unmapVirtualPage(cr3Phys, r, true);
+                    }
+                    return NtStatus::InsufficientResources;
+                }
+            }
+        }
+
+        uint64_t fl = lockVadIrqSave();
+        if (auto* v = vadPtrUnlocked(foundIdx); v && v->inUse && v->isPlaceholder) {
+            v->isPlaceholder    = false;
+            v->isOffered        = false;
+            v->isSectionView    = false;
+            v->isDynamicPrivate = true;
+            v->allocationType   = (allocType & ~MEM_REPLACE_PLACEHOLDER) | MEM_RESERVE;
+            v->protection       = protect;
+            v->initialProtect   = protect;
+        }
+        unlockVadIrqRestore(fl);
+        return NtStatus::Success;
+    }
+
+    /**
+     * @brief Milestone 83: Atomically convert an exact placeholder VAD into a Section View VAD
+     *        for MapViewOfFile3(..., MEM_REPLACE_PLACEHOLDER, ...).
+     */
+    bool replacePlaceholderForSection(uint64_t baseVa, size_t alignedSize, uint32_t protect) noexcept {
+        if (baseVa == 0ULL || alignedSize == 0 || (baseVa & PAGE_MASK_4KB) != 0 || (alignedSize & PAGE_MASK_4KB) != 0) {
+            return false;
+        }
+        uint64_t fl = lockVadIrqSave();
+        for (size_t i = 0; i < MAX_VADS; ++i) {
+            auto* v = vadPtrUnlocked(i);
+            if (v && v->inUse && v->isPlaceholder &&
+                v->startVa == baseVa && (v->endVa - v->startVa) == alignedSize) {
+                v->isPlaceholder    = false;
+                v->isOffered        = false;
+                v->isSectionView    = true;
+                v->isDynamicPrivate = false;
+                v->allocationType   = MEM_COMMIT | MEM_RESERVE;
+                v->protection       = protect;
+                v->initialProtect   = protect;
+                unlockVadIrqRestore(fl);
+                return true;
+            }
+        }
+        unlockVadIrqRestore(fl);
+        return false;
+    }
+
+    /**
+     * @brief Rollback helper if MapViewOfFile3 fails PTE mapping after replacing a placeholder VAD.
+     */
+    void restoreSectionVadToPlaceholder(uint64_t baseVa) noexcept {
+        baseVa &= ~PAGE_MASK_4KB;
+        uint64_t fl = lockVadIrqSave();
+        for (size_t i = 0; i < MAX_VADS; ++i) {
+            auto* v = vadPtrUnlocked(i);
+            if (v && v->inUse && v->isSectionView && v->startVa == baseVa) {
+                v->isSectionView    = false;
+                v->isDynamicPrivate = true;
+                v->isPlaceholder    = true;
+                v->allocationType   = MEM_RESERVE | MEM_RESERVE_PLACEHOLDER;
+                v->protection       = PAGE_NOACCESS;
+                v->initialProtect   = PAGE_NOACCESS;
+                break;
+            }
+        }
+        unlockVadIrqRestore(fl);
+    }
+
+    /**
+     * @brief Milestone 83: Windows 8.1/10/11 OfferVirtualMemory (op=1), ReclaimVirtualMemory (op=2),
+     *        & DiscardVirtualMemory (op=3) operating directly on physical PFNs via hardware CR3!
+     */
+    NtStatus offerReclaimDiscardPages(
+        uint64_t cr3Phys,
+        uint64_t baseVa,
+        size_t sizeBytes,
+        uint32_t op,
+        uint32_t& outPagesAffected
+    ) noexcept {
+        outPagesAffected = 0u;
+        if (cr3Phys == 0ULL || baseVa == 0ULL || sizeBytes == 0 || (baseVa & PAGE_MASK_4KB) != 0) {
+            return NtStatus::InvalidParameter;
+        }
+        size_t alignedSize = (sizeBytes + PAGE_MASK_4KB) & ~PAGE_MASK_4KB;
+        if (alignedSize == 0 || baseVa + alignedSize > USER_SPACE_MAX) return NtStatus::InvalidParameter;
+
+        size_t foundIdx = MAX_VADS;
+        {
+            uint64_t fl = lockVadIrqSave();
+            for (size_t i = 0; i < MAX_VADS; ++i) {
+                auto* v = vadPtrUnlocked(i);
+                if (v && v->inUse && !v->isPlaceholder && !v->isSectionView &&
+                    baseVa >= v->startVa && (baseVa + alignedSize) <= v->endVa) {
+                    foundIdx = i;
+                    if (op == 1u) v->isOffered = true;
+                    else if (op == 2u || op == 3u) v->isOffered = false;
+                    break;
+                }
+            }
+            unlockVadIrqRestore(fl);
+        }
+        if (foundIdx >= MAX_VADS) return NtStatus::InvalidParameter;
+
+        uint32_t pages = 0u;
+        for (uint64_t va = baseVa; va < baseVa + alignedSize; va += PAGE_SIZE_4KB) {
+            uint64_t raw = BareMetalPaging::getRawPte(cr3Phys, va);
+            if ((raw & PTE_PRESENT) == 0ULL) continue;
+            if (op == 3u) {
+                // DiscardVirtualMemory: scrub physical PFN contents via identity-mapped PA (SMAP safe!)
+                uint64_t phys = raw & PTE_PHYS_MASK;
+                if (phys >= PFN_POOL_PHYS_BASE && (raw & PTE_WRITABLE) != 0ULL) {
+                    std::memset(reinterpret_cast<void*>(phys), 0, PAGE_SIZE_4KB);
+                }
+            }
+            ++pages;
+        }
+        outPagesAffected = pages;
+        return NtStatus::Success;
     }
 
     /**
