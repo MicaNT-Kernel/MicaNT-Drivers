@@ -906,6 +906,22 @@ __declspec(dllimport) void                        IoInvalidateDeviceState(micant
 __declspec(dllimport) void*                       MmMapLockedPagesSpecifyCache(micant::abi::MicaWdkMdl* mdl, uint8_t accessMode, uint32_t cacheType, void* reqAddr, uint32_t bugCheck, uint32_t priority) noexcept;
 __declspec(dllimport) void                        IoAcquireCancelSpinLock(uint8_t* irqlOut) noexcept;
 __declspec(dllimport) void                        IoReleaseCancelSpinLock(uint8_t irql) noexcept;
+__declspec(dllimport) void                        MmPrepareMdlForReuse(micant::abi::MicaWdkMdl* mdl) noexcept;
+__declspec(dllimport) micant::abi::MicaDeviceObject* IoGetAttachedDeviceReference(micant::abi::MicaDeviceObject* devObj) noexcept;
+__declspec(dllimport) int32_t                     IoSetCompletionRoutineEx(
+    micant::abi::MicaDeviceObject* devObj, micant::abi::MicaIrp* irp,
+    int32_t (*compRoutine)(micant::abi::MicaDeviceObject*, micant::abi::MicaIrp*, void*) noexcept,
+    void* context, uint8_t invokeOnSuccess, uint8_t invokeOnError, uint8_t invokeOnCancel
+) noexcept;
+__declspec(dllimport) void                        IoBuildPartialMdl(micant::abi::MicaWdkMdl* srcMdl, micant::abi::MicaWdkMdl* dstMdl, void* va, uint32_t len) noexcept;
+__declspec(dllimport) void                        IoQueueWorkItemEx(
+    micant::abi::MicaIoWorkItem* workItem,
+    void (*workerRoutine)(void*, void*, micant::abi::MicaIoWorkItem*) noexcept,
+    uint32_t queueType, void* context
+) noexcept;
+__declspec(dllimport) int32_t                     KeReadStateEvent(const micant::abi::MicaKEvent* ev) noexcept;
+__declspec(dllimport) int32_t                     KeReadStateMutex(const micant::abi::MicaKMutex* mtx) noexcept;
+__declspec(dllimport) void                        KeClearEvent(micant::abi::MicaKEvent* ev) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -6735,6 +6751,73 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM115WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M116_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM116WdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 8 new Milestone 116 LANDMARK 560 Ring-0 WDK Exports (552 -> 560 WDK, 556 micadiag.sys IAT!)
+        micant::abi::MicaWdkMdl srcMdl{}, partMdl{};
+        srcMdl.magic      = 0x4D444C36u;
+        srcMdl.startVa    = 0xFFFFFA8000400000ULL;
+        srcMdl.byteOffset = 0u;
+        srcMdl.byteCount  = 8192u;
+        srcMdl.pageCount  = 2u;
+        IoBuildPartialMdl(&srcMdl, &partMdl, reinterpret_cast<void*>(0xFFFFFA8000400400ULL), 2048u);
+        bool partOk = (partMdl.magic == 0x4D444C36u && (partMdl.flags & 0x04u) != 0u &&
+                       partMdl.byteOffset == 0x400u && partMdl.byteCount == 2048u && partMdl.pageCount == 1u);
+        MmPrepareMdlForReuse(&partMdl);
+        bool mdlPartialReuseOk = (partOk && partMdl.flags == 0u && partMdl.byteCount == 0u);
+
+        auto* attDev = IoGetAttachedDeviceReference(dev);
+        micant::abi::MicaIrp cIrp{};
+        auto compFn = [](micant::abi::MicaDeviceObject*, micant::abi::MicaIrp*, void*) noexcept -> int32_t { return 0; };
+        int32_t compSt = IoSetCompletionRoutineEx(dev, &cIrp, compFn, nullptr, 1u, 1u, 0u);
+        bool attachCompOk = (attDev == dev && compSt == 0 && (cIrp.flags & 0xE0u) == 0xE0u);
+
+        micant::abi::MicaIoWorkItem wi{};
+        wi.deviceObjectPtr = reinterpret_cast<uint64_t>(dev);
+        uint32_t wiVal = 0u;
+        auto wiFn = [](void* ioObj, void* ctx, micant::abi::MicaIoWorkItem* item) noexcept {
+            if (ioObj && ctx && item && item->magic == 0x57524B49u) {
+                *static_cast<uint32_t*>(ctx) = 0x116u;
+            }
+        };
+        IoQueueWorkItemEx(&wi, wiFn, 0u, &wiVal);
+        bool workItemExOk = (wiVal == 0x116u && wi.state == 3u);
+
+        micant::abi::MicaKEvent ev{};
+        KeInitializeEvent(&ev, 0u, 1u);
+        int32_t evBefore = KeReadStateEvent(&ev);
+        KeClearEvent(&ev);
+        int32_t evAfter  = KeReadStateEvent(&ev);
+        micant::abi::MicaKMutex mtx{};
+        KeInitializeMutex(&mtx, 0u);
+        int32_t mtxState = KeReadStateMutex(&mtx);
+        bool dispStateOk = (evBefore == 1 && evAfter == 0 && mtxState == 1);
+
+        auto* out = static_cast<micant::abi::MicaM116WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic             = micant::abi::MICA_M116_MAGIC;
+        out->statusCode        = (mdlPartialReuseOk && attachCompOk && workItemExOk && dispStateOk) ? 0u : 1u;
+        out->mdlPartialReuseOk = mdlPartialReuseOk ? 1u : 0u;
+        out->attachCompOk      = attachCompOk ? 1u : 0u;
+        out->workItemExOk      = workItemExOk ? 1u : 0u;
+        out->dispStateOk       = dispStateOk ? 1u : 0u;
+        out->workItemVal       = wiVal;
+        out->wdkCallCount      = 8u;
+        out->wdkExportCount    = 560u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM116WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }

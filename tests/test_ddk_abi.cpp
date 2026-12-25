@@ -1074,7 +1074,20 @@ void Test_Milestone115_174Dlls_And_Landmark552Wdk_ABI() {
     TEST_ASSERT(sizeof(MicaMiUiaDiQtzOpReq) == 256u, "MicaMiUiaDiQtzOpReq must be 256 bytes");
     TEST_ASSERT(sizeof(MicaM115Telemetry) == 96u, "MicaM115Telemetry must be 96 bytes");
     TEST_ASSERT(sizeof(MicaM115WdkAuditReply) == 64u, "MicaM115WdkAuditReply must be 64 bytes");
-    TEST_ASSERT(MICA_APISET_CONTRACT_COUNT == 189u, "API-Set v6 count must be 189");
+    TEST_ASSERT(MICA_APISET_CONTRACT_COUNT >= 189u, "API-Set v6 count must be >= 189");
+}
+
+void Test_Milestone116_178Dlls_And_Landmark560Wdk_ABI() {
+    using namespace micant::abi;
+    TEST_ASSERT(MICA_M116_MAGIC == 0x4D313136u, "M116 magic mismatch");
+    TEST_ASSERT(MICA_IOCTL_DIAG_M116_WDK_AUDIT == 0x00220198u, "M116 IOCTL code mismatch");
+    TEST_ASSERT(MICA_D3DXOF_HANDLE_TAG == 0xFF220000ULL, "D3DXOF handle tag mismatch");
+    TEST_ASSERT(MICA_CRYPTSP_HANDLE_TAG == 0xFF230000ULL, "CRYPTSP handle tag mismatch");
+    TEST_ASSERT(MICA_CRYPTHASH_HANDLE_TAG == 0xFF240000ULL, "CRYPTHASH handle tag mismatch");
+    TEST_ASSERT(sizeof(MicaDxofCspD3dc46Xi2OpReq) == 256u, "MicaDxofCspD3dc46Xi2OpReq must be 256 bytes");
+    TEST_ASSERT(sizeof(MicaM116Telemetry) == 96u, "MicaM116Telemetry must be 96 bytes");
+    TEST_ASSERT(sizeof(MicaM116WdkAuditReply) == 64u, "MicaM116WdkAuditReply must be 64 bytes");
+    TEST_ASSERT(MICA_APISET_CONTRACT_COUNT == 193u, "API-Set v6 count must be 193");
 }
 
 } // namespace
@@ -1137,6 +1150,7 @@ int main() {
     RUN_TEST(Test_Milestone113_166Dlls_And_Landmark536Wdk_ABI);
     RUN_TEST(Test_Milestone114_Landmark170Dlls_And_544Wdk_ABI);
     RUN_TEST(Test_Milestone115_174Dlls_And_Landmark552Wdk_ABI);
+    RUN_TEST(Test_Milestone116_178Dlls_And_Landmark560Wdk_ABI);
 
     std::cout << "\n------------------------------------------------------------------------\n";
     std::cout << "Summary: " << g_Passed << " Passed, " << g_Failed << " Failed\n";

@@ -552,3 +552,11 @@ EXPORTS
     MmMapLockedPagesSpecifyCache
     IoAcquireCancelSpinLock
     IoReleaseCancelSpinLock
+    MmPrepareMdlForReuse
+    IoGetAttachedDeviceReference
+    IoSetCompletionRoutineEx
+    IoBuildPartialMdl
+    IoQueueWorkItemEx
+    KeReadStateEvent
+    KeReadStateMutex
+    KeClearEvent
