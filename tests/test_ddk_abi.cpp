@@ -1200,7 +1200,20 @@ void Test_Milestone124_Landmark210Dlls_225ApiSets_624Wdk_ABI() {
     TEST_ASSERT(sizeof(MicaDx940WhveDrmDismOpReq) == 256u, "MicaDx940WhveDrmDismOpReq must be 256 bytes");
     TEST_ASSERT(sizeof(MicaM124Telemetry) == 96u, "MicaM124Telemetry must be 96 bytes");
     TEST_ASSERT(sizeof(MicaM124WdkAuditReply) == 64u, "MicaM124WdkAuditReply must be 64 bytes");
-    TEST_ASSERT(MICA_APISET_CONTRACT_COUNT == 225u, "API-Set v6 count must be 225");
+    TEST_ASSERT(MICA_APISET_CONTRACT_COUNT >= 225u, "API-Set v6 count must be >= 225");
+}
+
+void Test_Milestone125_214Dlls_229ApiSets_632Wdk_ABI() {
+    using namespace micant::abi;
+    TEST_ASSERT(MICA_M125_MAGIC == 0x4D313235u, "M125 magic mismatch");
+    TEST_ASSERT(MICA_IOCTL_DIAG_M125_WDK_AUDIT == 0x002201BCu, "M125 IOCTL code mismatch");
+    TEST_ASSERT(MICA_D3DX939_HANDLE_TAG == 0xFF3D0000ULL, "D3DX939 handle tag mismatch");
+    TEST_ASSERT(MICA_WSL_HANDLE_TAG == 0xFF3E0000ULL, "WSL handle tag mismatch");
+    TEST_ASSERT(MICA_XAPOFX_HANDLE_TAG == 0xFF3F0000ULL, "XAPOFX handle tag mismatch");
+    TEST_ASSERT(sizeof(MicaDx939WslXapoX3dOpReq) == 256u, "MicaDx939WslXapoX3dOpReq must be 256 bytes");
+    TEST_ASSERT(sizeof(MicaM125Telemetry) == 96u, "MicaM125Telemetry must be 96 bytes");
+    TEST_ASSERT(sizeof(MicaM125WdkAuditReply) == 64u, "MicaM125WdkAuditReply must be 64 bytes");
+    TEST_ASSERT(MICA_APISET_CONTRACT_COUNT == 229u, "API-Set v6 count must be 229");
 }
 
 } // namespace
@@ -1272,6 +1285,7 @@ int main() {
     RUN_TEST(Test_Milestone122_DoubleCentury202Dlls_217ApiSets_608Wdk_ABI);
     RUN_TEST(Test_Milestone123_206Dlls_221ApiSets_616Wdk_ABI);
     RUN_TEST(Test_Milestone124_Landmark210Dlls_225ApiSets_624Wdk_ABI);
+    RUN_TEST(Test_Milestone125_214Dlls_229ApiSets_632Wdk_ABI);
 
     std::cout << "\n------------------------------------------------------------------------\n";
     std::cout << "Summary: " << g_Passed << " Passed, " << g_Failed << " Failed\n";

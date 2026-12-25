@@ -999,6 +999,15 @@ __declspec(dllimport) int32_t                     IoReportTargetDeviceChange(voi
 __declspec(dllimport) void                        IoSetHardErrorOrVerifyDevice(micant::abi::MicaIrp* irp, micant::abi::MicaDeviceObject* devObj) noexcept;
 __declspec(dllimport) micant::abi::MicaDeviceObject* IoGetDeviceToVerify(void* thread) noexcept;
 __declspec(dllimport) void                        IoSetDeviceToVerify(void* thread, micant::abi::MicaDeviceObject* devObj) noexcept;
+// Milestone 125: 632-Export Unique WDK (+8 ErrorUserInduced/ReservedMapping/MdlUtilities -> 628 micadiag.sys IAT!)
+__declspec(dllimport) uint8_t                     IoIsErrorUserInduced(int32_t status) noexcept;
+__declspec(dllimport) void*                       MmAllocateMappingAddress(size_t numBytes, uint32_t poolTag) noexcept;
+__declspec(dllimport) void                        MmFreeMappingAddress(void* baseAddress, uint32_t poolTag) noexcept;
+__declspec(dllimport) void*                       MmMapLockedPagesWithReservedMapping(void* mappingAddress, uint32_t poolTag, micant::abi::MicaWdkMdl* mdl, uint32_t cacheType) noexcept;
+__declspec(dllimport) void                        MmUnmapReservedMapping(void* baseAddress, uint32_t poolTag, micant::abi::MicaWdkMdl* mdl) noexcept;
+__declspec(dllimport) void                        MmInitializeMdl(micant::abi::MicaWdkMdl* mdl, void* baseVa, size_t length) noexcept;
+__declspec(dllimport) int32_t                     MmAdvanceMdl(micant::abi::MicaWdkMdl* mdl, uint32_t numBytes) noexcept;
+__declspec(dllimport) int32_t                     MmProtectMdlSystemAddress(micant::abi::MicaWdkMdl* mdl, uint32_t newProtect) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -7343,6 +7352,58 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM124WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M125_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM125WdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 8 new Milestone 125 632 Ring-0 WDK Exports (624 -> 632 WDK, 628 micadiag.sys IAT!)
+        uint8_t ui1 = IoIsErrorUserInduced(static_cast<int32_t>(0xC0000013u)); // STATUS_NO_MEDIA_IN_DEVICE -> 1
+        uint8_t ui0 = IoIsErrorUserInduced(0);                                  // STATUS_SUCCESS -> 0
+        bool userInducedOk = (ui1 == 1u && ui0 == 0u);
+
+        uint8_t localBuf[1024]{};
+        micant::abi::MicaWdkMdl localMdl{};
+        MmInitializeMdl(&localMdl, localBuf, sizeof(localBuf));
+        bool initOk = (localMdl.magic == 0x4D444C36u && localMdl.byteCount == 1024u && localMdl.pageCount >= 1u);
+
+        void* resVa = MmAllocateMappingAddress(4096u, 0x3532314Du);
+        void* mappedVa = resVa ? MmMapLockedPagesWithReservedMapping(resVa, 0x3532314Du, &localMdl, 1u) : nullptr;
+        bool wasMapped = (mappedVa != nullptr && mappedVa == resVa && (localMdl.flags & 0x0001u) != 0u);
+        int32_t stProt = MmProtectMdlSystemAddress(&localMdl, 0x04u); // PAGE_READWRITE
+        bool protOk = (stProt == 0 && (localMdl.flags & 0x0008u) != 0u);
+        int32_t stAdv = MmAdvanceMdl(&localMdl, 256u);
+        bool advOk = (stAdv == 0 && localMdl.byteCount == 768u);
+        if (resVa) {
+            MmUnmapReservedMapping(resVa, 0x3532314Du, &localMdl);
+            MmFreeMappingAddress(resVa, 0x3532314Du);
+        }
+        bool unmappedOk = ((localMdl.flags & 0x0001u) == 0u);
+        bool reservedMapOk = (resVa != nullptr && wasMapped && unmappedOk);
+        bool mdlUtilOk = (initOk && advOk);
+
+        auto* out = static_cast<micant::abi::MicaM125WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic             = micant::abi::MICA_M125_MAGIC;
+        out->statusCode        = (userInducedOk && reservedMapOk && mdlUtilOk && protOk) ? 0u : 1u;
+        out->userInducedOk     = userInducedOk ? 1u : 0u;
+        out->reservedMappingOk = reservedMapOk ? 1u : 0u;
+        out->mdlUtilOk         = mdlUtilOk ? 1u : 0u;
+        out->mdlProtectOk      = protOk ? 1u : 0u;
+        out->reservedVaNonZero = (resVa != nullptr) ? 1u : 0u;
+        out->wdkCallCount      = 9u;
+        out->wdkExportCount    = 632u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM125WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }

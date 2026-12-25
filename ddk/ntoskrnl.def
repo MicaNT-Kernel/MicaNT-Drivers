@@ -624,3 +624,11 @@ EXPORTS
     IoSetHardErrorOrVerifyDevice
     IoGetDeviceToVerify
     IoSetDeviceToVerify
+    IoIsErrorUserInduced
+    MmAllocateMappingAddress
+    MmFreeMappingAddress
+    MmMapLockedPagesWithReservedMapping
+    MmUnmapReservedMapping
+    MmInitializeMdl
+    MmAdvanceMdl
+    MmProtectMdlSystemAddress
