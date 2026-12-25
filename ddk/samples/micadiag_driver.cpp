@@ -650,6 +650,23 @@ __declspec(dllimport) uint32_t RtlNumberOfSetBitsInRange(
 __declspec(dllimport) uint32_t RtlNumberOfClearBitsInRange(
     const micant::abi::MicaRtlBitMap* bitMapHeader, uint32_t startingIndex, uint32_t length
 ) noexcept;
+// Milestone 92: Landmark 368-Export Unique WDK (+8 Unicode, IPv4W, AccessMask & LUID Array -> 364 micadiag.sys IAT!)
+__declspec(dllimport) int32_t RtlCompareUnicodeStrings(
+    const uint16_t* s1, size_t len1, const uint16_t* s2, size_t len2, uint8_t caseInsensitive
+) noexcept;
+__declspec(dllimport) int32_t RtlValidateUnicodeString(
+    uint32_t flags, const micant::abi::MicaDdkUnicodeString* str
+) noexcept;
+__declspec(dllimport) int32_t RtlIpv4StringToAddressW(
+    const uint16_t* s, uint8_t strict, const uint16_t** terminator, uint32_t* addrOut
+) noexcept;
+__declspec(dllimport) uint8_t RtlAreAllAccessesGranted(uint32_t grantedAccess, uint32_t desiredAccess) noexcept;
+__declspec(dllimport) uint8_t RtlAreAnyAccessesGranted(uint32_t grantedAccess, uint32_t desiredAccess) noexcept;
+__declspec(dllimport) void    RtlMapGenericMask(uint32_t* accessMask, const micant::abi::MicaGenericMapping* genericMapping) noexcept;
+__declspec(dllimport) uint8_t RtlEqualLuid(const micant::abi::MicaDdkLuid* l1, const micant::abi::MicaDdkLuid* l2) noexcept;
+__declspec(dllimport) void    RtlCopyLuidAndAttributesArray(
+    uint32_t count, const micant::abi::MicaDdkLuidAndAttributes* src, micant::abi::MicaDdkLuidAndAttributes* dst
+) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -4891,6 +4908,78 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM91WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    // Milestone 92: Landmark 368-Export Unique WDK Audit (+8 Unicode, IPv4W, AccessMask & LUID Array -> 364 IAT!)
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M92_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM92WdkAuditReply)) {
+            irp->ioStatus.status      = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // 1. RtlCompareUnicodeStrings + RtlValidateUnicodeString
+        const uint16_t u1[] = { 'M','i','c','a','N','T', 0 };
+        const uint16_t u2[] = { 'm','i','c','a','n','t', 0 };
+        int32_t cmpCi = RtlCompareUnicodeStrings(u1, 6u, u2, 6u, 1u);
+        int32_t cmpCs = RtlCompareUnicodeStrings(u1, 6u, u2, 6u, 0u);
+        micant::abi::MicaDdkUnicodeString goodUs{ 12u, 14u, 0u, const_cast<uint16_t*>(u1) };
+        micant::abi::MicaDdkUnicodeString badUs{ 13u, 14u, 0u, const_cast<uint16_t*>(u1) }; // odd byte len!
+        int32_t valGood = RtlValidateUnicodeString(0u, &goodUs);
+        int32_t valBad  = RtlValidateUnicodeString(0u, &badUs);
+        bool uniOk = (cmpCi == 0 && cmpCs < 0 && valGood == 0 && valBad != 0);
+
+        // 2. RtlIpv4StringToAddressW ("10.92.80.1" -> 0x01505C0A in network byte order LE)
+        const uint16_t ipW[] = { '1','0','.','9','2','.','8','0','.','1', 0 };
+        const uint16_t* termW = nullptr;
+        uint32_t ipNet = 0u;
+        int32_t ipSt = RtlIpv4StringToAddressW(ipW, 1u, &termW, &ipNet);
+        uint32_t expectIp = 10u | (92u << 8) | (80u << 16) | (1u << 24);
+        bool ipOk = (ipSt == 0 && ipNet == expectIp && termW && *termW == 0u);
+
+        // 3. RtlAreAllAccessesGranted + RtlAreAnyAccessesGranted + RtlMapGenericMask
+        uint8_t allYes = RtlAreAllAccessesGranted(0x001F01FFu, 0x00120089u);
+        uint8_t allNo  = RtlAreAllAccessesGranted(0x00000001u, 0x00000003u);
+        uint8_t anyYes = RtlAreAnyAccessesGranted(0x00000004u, 0x00000006u);
+        uint8_t anyNo  = RtlAreAnyAccessesGranted(0x00000001u, 0x00000006u);
+        micant::abi::MicaGenericMapping gm{ 0x00120089u, 0x00120116u, 0x001200A0u, 0x001F01FFu };
+        uint32_t mask = 0x80000000u | 0x40000000u; // GENERIC_READ | GENERIC_WRITE
+        RtlMapGenericMask(&mask, &gm);
+        bool maskOk = (allYes == 1u && allNo == 0u && anyYes == 1u && anyNo == 0u &&
+                       mask == (0x00120089u | 0x00120116u));
+
+        // 4. RtlEqualLuid + RtlCopyLuidAndAttributesArray
+        micant::abi::MicaDdkLuid la{ 0x92u, 0 }, lb{ 0x92u, 0 }, lc{ 0x93u, 0 };
+        uint8_t eq1 = RtlEqualLuid(&la, &lb);
+        uint8_t eq0 = RtlEqualLuid(&la, &lc);
+        micant::abi::MicaDdkLuidAndAttributes srcArr[3] = {
+            { 10u, 0, 2u }, { 20u, 0, 3u }, { 30u, 1, 1u }
+        };
+        micant::abi::MicaDdkLuidAndAttributes dstArr[3]{};
+        RtlCopyLuidAndAttributesArray(3u, srcArr, dstArr);
+        bool luidArrOk = (eq1 == 1u && eq0 == 0u &&
+                          dstArr[0].luidLowPart == 10u && dstArr[1].attributes == 3u &&
+                          dstArr[2].luidHighPart == 1 && dstArr[2].luidLowPart == 30u);
+
+        auto* out = static_cast<micant::abi::MicaM92WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic              = micant::abi::MICA_M92_MAGIC;
+        out->wdkExportCount     = 368u;
+        out->unicodeOpsOk       = uniOk ? 1u : 0u;
+        out->ipv4WideOk         = ipOk ? 1u : 0u;
+        out->accessMaskOk       = maskOk ? 1u : 0u;
+        out->luidArrayOk        = luidArrOk ? 1u : 0u;
+        out->parsedIpv4NetOrder = ipNet;
+        out->mappedMaskOut      = mask;
+        out->luidArrCopiedCount = 3u;
+        out->wdkCallsTotal      = 13u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM92WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }

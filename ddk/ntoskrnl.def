@@ -360,3 +360,11 @@ EXPORTS
     RtlFindClearRuns
     RtlNumberOfSetBitsInRange
     RtlNumberOfClearBitsInRange
+    RtlCompareUnicodeStrings
+    RtlValidateUnicodeString
+    RtlIpv4StringToAddressW
+    RtlAreAllAccessesGranted
+    RtlAreAnyAccessesGranted
+    RtlMapGenericMask
+    RtlEqualLuid
+    RtlCopyLuidAndAttributesArray
