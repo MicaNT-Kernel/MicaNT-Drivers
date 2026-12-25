@@ -416,3 +416,11 @@ EXPORTS
     RtlUnicodeStringToInt64
     RtlFindCharInUnicodeString
     RtlCreateUnicodeStringFromAsciiz
+    PfxInitialize
+    PfxInsertPrefix
+    PfxFindPrefix
+    PfxRemovePrefix
+    PfxNextPrefix
+    RtlAppendAsciizToString
+    RtlAppendStringToString
+    RtlDuplicateUnicodeString

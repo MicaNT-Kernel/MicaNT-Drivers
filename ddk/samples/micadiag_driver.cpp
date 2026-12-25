@@ -755,6 +755,15 @@ __declspec(dllimport) micant::abi::MicaUnicodePrefixEntry* RtlNextUnicodePrefix(
 __declspec(dllimport) int32_t   RtlUnicodeStringToInt64(const micant::abi::MicaDdkUnicodeString* str, uint32_t base, int64_t* value, uint16_t** endPointer) noexcept;
 __declspec(dllimport) int32_t   RtlFindCharInUnicodeString(uint32_t flags, const micant::abi::MicaDdkUnicodeString* searchString, const micant::abi::MicaDdkUnicodeString* matchString, uint16_t* positionBytes) noexcept;
 __declspec(dllimport) uint8_t   RtlCreateUnicodeStringFromAsciiz(micant::abi::MicaDdkUnicodeString* dest, const char* src) noexcept;
+// Milestone 99: LANDMARK 424-Export Unique WDK (+8 ANSI PREFIX_TABLE Pfx* & String Helpers -> 420 micadiag.sys IAT!)
+__declspec(dllimport) void      PfxInitialize(micant::abi::MicaPrefixTable* table) noexcept;
+__declspec(dllimport) uint8_t   PfxInsertPrefix(micant::abi::MicaPrefixTable* table, const micant::abi::MicaDdkAnsiString* prefix, micant::abi::MicaPrefixTableEntry* entry) noexcept;
+__declspec(dllimport) micant::abi::MicaPrefixTableEntry* PfxFindPrefix(micant::abi::MicaPrefixTable* table, const micant::abi::MicaDdkAnsiString* fullName) noexcept;
+__declspec(dllimport) void      PfxRemovePrefix(micant::abi::MicaPrefixTable* table, micant::abi::MicaPrefixTableEntry* entry) noexcept;
+__declspec(dllimport) micant::abi::MicaPrefixTableEntry* PfxNextPrefix(micant::abi::MicaPrefixTable* table, uint8_t restart) noexcept;
+__declspec(dllimport) int32_t   RtlAppendAsciizToString(micant::abi::MicaDdkAnsiString* dst, const char* src) noexcept;
+__declspec(dllimport) int32_t   RtlAppendStringToString(micant::abi::MicaDdkAnsiString* dst, const micant::abi::MicaDdkAnsiString* src) noexcept;
+__declspec(dllimport) int32_t   RtlDuplicateUnicodeString(uint32_t flags, const micant::abi::MicaDdkUnicodeString* src, micant::abi::MicaDdkUnicodeString* dst) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -5510,6 +5519,79 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM98WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    // Milestone 99: LANDMARK 424-Export Unique WDK Audit (+8 ANSI PREFIX_TABLE Pfx* & String Helpers -> 420 IAT!)
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M99_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM99WdkAuditReply)) {
+            irp->ioStatus.status      = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // 1. ANSI PREFIX_TABLE (Pfx*)
+        micant::abi::MicaPrefixTable pfxTbl{};
+        PfxInitialize(&pfxTbl);
+        char s1[] = "\\Device";
+        char s2[] = "\\Device\\Mica";
+        char s3[] = "\\SystemRoot";
+        char sQ[] = "\\device\\mica\\vol0";
+        micant::abi::MicaDdkAnsiString a1{ 7u, 8u, 0u, s1 };
+        micant::abi::MicaDdkAnsiString a2{ 12u, 13u, 0u, s2 };
+        micant::abi::MicaDdkAnsiString a3{ 11u, 12u, 0u, s3 };
+        micant::abi::MicaDdkAnsiString aQ{ 17u, 18u, 0u, sQ };
+        micant::abi::MicaPrefixTableEntry pe1{}, pe2{}, pe3{};
+        pe1.userContext = 11ULL; pe2.userContext = 22ULL; pe3.userContext = 33ULL;
+        uint8_t pi1 = PfxInsertPrefix(&pfxTbl, &a1, &pe1);
+        uint8_t pi2 = PfxInsertPrefix(&pfxTbl, &a2, &pe2);
+        uint8_t pi3 = PfxInsertPrefix(&pfxTbl, &a3, &pe3);
+        auto* pf1 = PfxFindPrefix(&pfxTbl, &aQ);
+        bool insFindOk = (pi1 == 1u && pi2 == 1u && pi3 == 1u && pf1 == &pe2 && pf1->userContext == 22ULL);
+
+        uint32_t enumCnt = 0u;
+        for (auto* it = PfxNextPrefix(&pfxTbl, 1u); it != nullptr && enumCnt < 8u; it = PfxNextPrefix(&pfxTbl, 0u)) ++enumCnt;
+        PfxRemovePrefix(&pfxTbl, &pe2);
+        auto* pf2 = PfxFindPrefix(&pfxTbl, &aQ);
+        bool enumRemOk = (enumCnt == 3u && pf2 == &pe1);
+
+        // 2. RtlAppendAsciizToString + RtlAppendStringToString
+        char appBuf[32]{ 'M','i','c','a',0 };
+        micant::abi::MicaDdkAnsiString aDst{ 4u, 32u, 0u, appBuf };
+        char tailBuf[] = "-424";
+        micant::abi::MicaDdkAnsiString aTail{ 4u, 5u, 0u, tailBuf };
+        int32_t sApp1 = RtlAppendAsciizToString(&aDst, "NT");
+        int32_t sApp2 = RtlAppendStringToString(&aDst, &aTail);
+        bool appOk = (sApp1 == 0 && sApp2 == 0 && aDst.length == 10u &&
+                      appBuf[0] == 'M' && appBuf[4] == 'N' && appBuf[5] == 'T' && appBuf[6] == '-' && appBuf[9] == '4');
+
+        // 3. RtlDuplicateUnicodeString (+ ExFreePool for 0 leak!)
+        uint16_t srcW[] = { 'M','9','9','_','1','1','0','D','L','L',0 };
+        micant::abi::MicaDdkUnicodeString uSrc{ 20u, 22u, 0u, srcW };
+        micant::abi::MicaDdkUnicodeString uDup{};
+        int32_t sDup = RtlDuplicateUnicodeString(1u /*NUL*/, &uSrc, &uDup);
+        bool dupOk = (sDup == 0 && uDup.length == 20u && uDup.buffer != nullptr &&
+                      uDup.buffer[0] == 'M' && uDup.buffer[9] == 'L' && uDup.buffer[10] == 0u);
+        uint32_t dupLen = uDup.length;
+        if (uDup.buffer) ExFreePool(uDup.buffer);
+
+        auto* out = static_cast<micant::abi::MicaM99WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic              = micant::abi::MICA_M99_MAGIC;
+        out->wdkExportCount     = 424u;
+        out->pfxInsertFindOk    = insFindOk ? 1u : 0u;
+        out->pfxEnumRemoveOk    = enumRemOk ? 1u : 0u;
+        out->appendStringOk     = appOk ? 1u : 0u;
+        out->duplicateUnicodeOk = dupOk ? 1u : 0u;
+        out->entriesEnumerated  = enumCnt;
+        out->dupLengthBytes     = dupLen;
+        out->wdkCallsTotal      = 14u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM99WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }
