@@ -1158,7 +1158,22 @@ void Test_Milestone121_MegaLandmark600Wdk_198Dlls_213ApiSets_ABI() {
     TEST_ASSERT(sizeof(MicaD3dc38D3dx9PstMsftOpReq) == 256u, "MicaD3dc38D3dx9PstMsftOpReq must be 256 bytes");
     TEST_ASSERT(sizeof(MicaM121Telemetry) == 96u, "MicaM121Telemetry must be 96 bytes");
     TEST_ASSERT(sizeof(MicaM121WdkAuditReply) == 64u, "MicaM121WdkAuditReply must be 64 bytes");
-    TEST_ASSERT(MICA_APISET_CONTRACT_COUNT == 213u, "API-Set v6 count must be 213");
+    TEST_ASSERT(MICA_APISET_CONTRACT_COUNT >= 213u, "API-Set v6 count must be >= 213");
+}
+
+void Test_Milestone122_DoubleCentury202Dlls_217ApiSets_608Wdk_ABI() {
+    using namespace micant::abi;
+    TEST_ASSERT(MICA_M122_MAGIC == 0x4D313232u, "M122 magic mismatch");
+    TEST_ASSERT(MICA_IOCTL_DIAG_M122_WDK_AUDIT == 0x002201B0u, "M122 IOCTL code mismatch");
+    TEST_ASSERT(MICA_D3DX942_HANDLE_TAG == 0xFF340000ULL, "D3DX942 handle tag mismatch");
+    TEST_ASSERT(MICA_HCS_HANDLE_TAG == 0xFF350000ULL, "HCS handle tag mismatch");
+    TEST_ASSERT(MICA_HCN_HANDLE_TAG == 0xFF360000ULL, "HCN handle tag mismatch");
+    TEST_ASSERT(sizeof(MicaDmaAdapter) == 40u, "MicaDmaAdapter must be 40 bytes");
+    TEST_ASSERT(sizeof(MicaBootDiskInfo) == 24u, "MicaBootDiskInfo must be 24 bytes");
+    TEST_ASSERT(sizeof(MicaD3dc37Dx942HcsHcnOpReq) == 256u, "MicaD3dc37Dx942HcsHcnOpReq must be 256 bytes");
+    TEST_ASSERT(sizeof(MicaM122Telemetry) == 96u, "MicaM122Telemetry must be 96 bytes");
+    TEST_ASSERT(sizeof(MicaM122WdkAuditReply) == 64u, "MicaM122WdkAuditReply must be 64 bytes");
+    TEST_ASSERT(MICA_APISET_CONTRACT_COUNT == 217u, "API-Set v6 count must be 217");
 }
 
 } // namespace
@@ -1227,6 +1242,7 @@ int main() {
     RUN_TEST(Test_Milestone119_Landmark190Dlls_205ApiSets_584Wdk_ABI);
     RUN_TEST(Test_Milestone120_194Dlls_209ApiSets_592Wdk_ABI);
     RUN_TEST(Test_Milestone121_MegaLandmark600Wdk_198Dlls_213ApiSets_ABI);
+    RUN_TEST(Test_Milestone122_DoubleCentury202Dlls_217ApiSets_608Wdk_ABI);
 
     std::cout << "\n------------------------------------------------------------------------\n";
     std::cout << "Summary: " << g_Passed << " Passed, " << g_Failed << " Failed\n";

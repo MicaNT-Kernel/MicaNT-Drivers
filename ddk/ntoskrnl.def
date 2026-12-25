@@ -600,3 +600,11 @@ EXPORTS
     IoCheckShareAccess
     IoUpdateShareAccess
     IoRemoveShareAccess
+    IoGetDmaAdapter
+    IoAllocateAdapterChannel
+    IoMapTransfer
+    IoFlushAdapterBuffers
+    IoFreeAdapterChannel
+    IoFreeMapRegisters
+    IoGetBootDiskInformation
+    IoAllocateDriverObjectExtension

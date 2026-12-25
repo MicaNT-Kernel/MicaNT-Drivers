@@ -972,6 +972,15 @@ __declspec(dllimport) void                        IoSetShareAccess(uint32_t desi
 __declspec(dllimport) int32_t                     IoCheckShareAccess(uint32_t desiredAccess, uint32_t desiredShareAccess, void* fileObject, micant::abi::MicaShareAccess* shareAccess, uint8_t update) noexcept;
 __declspec(dllimport) void                        IoUpdateShareAccess(void* fileObject, micant::abi::MicaShareAccess* shareAccess) noexcept;
 __declspec(dllimport) void                        IoRemoveShareAccess(void* fileObject, micant::abi::MicaShareAccess* shareAccess) noexcept;
+// Milestone 122 DOUBLE-CENTURY LANDMARK: 608-Export Unique WDK (+8 DMA Adapter/BootDisk/DriverExt -> 604 micadiag.sys IAT!)
+__declspec(dllimport) micant::abi::MicaDmaAdapter* IoGetDmaAdapter(void* pdo, const void* desc, uint32_t* numMapRegs) noexcept;
+__declspec(dllimport) int32_t                     IoAllocateAdapterChannel(micant::abi::MicaDmaAdapter* adapter, void* devObj, uint32_t numMapRegs, int32_t (*execRoutine)(void*, void*, void*, void*) noexcept, void* context) noexcept;
+__declspec(dllimport) int64_t                     IoMapTransfer(micant::abi::MicaDmaAdapter* adapter, void* mdl, void* mapRegBase, void* currentVa, uint32_t* length, uint8_t writeToDevice) noexcept;
+__declspec(dllimport) uint8_t                     IoFlushAdapterBuffers(micant::abi::MicaDmaAdapter* adapter, void* mdl, void* mapRegBase, void* currentVa, uint32_t length, uint8_t writeToDevice) noexcept;
+__declspec(dllimport) void                        IoFreeAdapterChannel(micant::abi::MicaDmaAdapter* adapter) noexcept;
+__declspec(dllimport) void                        IoFreeMapRegisters(micant::abi::MicaDmaAdapter* adapter, void* mapRegBase, uint32_t numRegs) noexcept;
+__declspec(dllimport) int32_t                     IoGetBootDiskInformation(micant::abi::MicaBootDiskInfo* info, uint32_t size) noexcept;
+__declspec(dllimport) int32_t                     IoAllocateDriverObjectExtension(void* drvObj, void* clientId, uint32_t extSize, void** outExt) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -7141,6 +7150,69 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM121WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M122_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM122WdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 8 new Milestone 122 DOUBLE-CENTURY 608 Ring-0 WDK Exports (600 -> 608 WDK, 604 micadiag.sys IAT!)
+        uint32_t maxRegs = 0u;
+        auto* dma = IoGetDmaAdapter(nullptr, nullptr, &maxRegs);
+        struct DmaCbState { uint32_t called; void* regBase; };
+        DmaCbState cbState{ 0u, nullptr };
+        auto dmaExecCb = [](void*, void*, void* mapRegBase, void* ctx) noexcept -> int32_t {
+            if (ctx) {
+                auto* s = static_cast<DmaCbState*>(ctx);
+                s->called  = 1u;
+                s->regBase = mapRegBase;
+            }
+            return 2; // DeallocateObjectKeepRegisters
+        };
+        int32_t stAlloc = IoAllocateAdapterChannel(dma, nullptr, 4u, dmaExecCb, &cbState);
+        bool dmaAdapterOk = (dma != nullptr && dma->magic == 0x444D4132u && maxRegs == 16u &&
+                             stAlloc == 0 && cbState.called == 1u && cbState.regBase != nullptr &&
+                             dma->channelBusy == 1u && dma->activeRegs == 4u);
+
+        uint32_t xferLen = 4096u;
+        int64_t mappedPa = IoMapTransfer(dma, nullptr, cbState.regBase, &xferLen, &xferLen, 1u);
+        uint8_t flushed  = IoFlushAdapterBuffers(dma, nullptr, cbState.regBase, &xferLen, xferLen, 1u);
+        IoFreeAdapterChannel(dma);
+        IoFreeMapRegisters(dma, cbState.regBase, 4u);
+        bool dmaTransferFlushOk = (mappedPa > 0LL && flushed == 1u &&
+                                   dma != nullptr && dma->channelBusy == 0u && dma->activeRegs == 0u);
+
+        micant::abi::MicaBootDiskInfo bdi{};
+        int32_t stBoot = IoGetBootDiskInformation(&bdi, sizeof(bdi));
+        bool bootDiskOk = (stBoot == 0 && bdi.bootDeviceSignature == 0x4D494341u &&
+                           bdi.bootPartitionOffset == 0x00100000ULL);
+
+        void* extPtr = nullptr;
+        uint32_t dummyDrv = 0x122u, dummyClient = 0x42u;
+        int32_t stExt = IoAllocateDriverObjectExtension(&dummyDrv, &dummyClient, 64u, &extPtr);
+        bool driverExtOk = (stExt == 0 && extPtr != nullptr);
+
+        auto* out = static_cast<micant::abi::MicaM122WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic              = micant::abi::MICA_M122_MAGIC;
+        out->statusCode         = (dmaAdapterOk && dmaTransferFlushOk && bootDiskOk && driverExtOk) ? 0u : 1u;
+        out->dmaAdapterOk       = dmaAdapterOk ? 1u : 0u;
+        out->dmaTransferFlushOk = dmaTransferFlushOk ? 1u : 0u;
+        out->bootDiskOk         = bootDiskOk ? 1u : 0u;
+        out->driverExtOk        = driverExtOk ? 1u : 0u;
+        out->bootDiskSig        = bdi.bootDeviceSignature;
+        out->wdkCallCount       = 8u;
+        out->wdkExportCount     = 608u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM122WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }
