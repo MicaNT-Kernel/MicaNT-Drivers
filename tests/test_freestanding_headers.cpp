@@ -40,6 +40,7 @@
 #include "micant/shared/abi/dwm_dxgi79.hpp"
 #include "micant/shared/abi/d3d_d2d80.hpp"
 #include "micant/shared/abi/d3d12_dwrite81.hpp"
+#include "micant/shared/abi/ktm_wnf_ksp82.hpp"
 #include "micant/shared/prismx_rt.hpp"
 #include "micant/km/drivers/storage/nvme_baremetal.hpp"
 #include "micant/km/drivers/storage/ahci_baremetal.hpp"
@@ -222,6 +223,10 @@ static_assert(sizeof(micant::abi::MicaD3d12DevInfo) == 64, "MicaD3d12DevInfo mus
 static_assert(sizeof(micant::abi::MicaD3d12DWriteOpReq) == 256, "MicaD3d12DWriteOpReq must be 256 bytes");
 static_assert(sizeof(micant::abi::MicaD3d12DWrite81Telemetry) == 96, "MicaD3d12DWrite81Telemetry must be 96 bytes");
 static_assert(sizeof(micant::abi::MicaD3d12DWrite81WdkAuditReply) == 64, "MicaD3d12DWrite81WdkAuditReply must be 64 bytes");
+static_assert(sizeof(micant::abi::MicaKtmTxInfo) == 64, "MicaKtmTxInfo must be 64 bytes");
+static_assert(sizeof(micant::abi::MicaKtmWnfKspOpReq) == 256, "MicaKtmWnfKspOpReq must be 256 bytes");
+static_assert(sizeof(micant::abi::MicaKtmWnfKsp82Telemetry) == 96, "MicaKtmWnfKsp82Telemetry must be 96 bytes");
+static_assert(sizeof(micant::abi::MicaKtmWnfKsp82WdkAuditReply) == 64, "MicaKtmWnfKsp82WdkAuditReply must be 64 bytes");
 
 static_assert(sizeof(micant::km::ntfs_baremetal::MbrPartitionEntry) == 16, "MBR entry must be 16 bytes");
 static_assert(sizeof(micant::km::ntfs_baremetal::MbrSector) == 512, "MBR sector must be 512 bytes");

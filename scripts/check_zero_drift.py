@@ -43,6 +43,7 @@ REQUIRED_CANONICAL_FILES = [
     "include/micant/shared/abi/dwm_dxgi79.hpp",
     "include/micant/shared/abi/d3d_d2d80.hpp",
     "include/micant/shared/abi/d3d12_dwrite81.hpp",
+    "include/micant/shared/abi/ktm_wnf_ksp82.hpp",
     "include/micant/shared/prismx_rt.hpp",
     "include/micant/shared/ntdef.hpp",
     "include/micant/shared/ntstatus.hpp",

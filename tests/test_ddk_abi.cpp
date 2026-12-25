@@ -599,6 +599,19 @@ void Test_Milestone81_D3d12DWrite81_And_280Wdk_ABI() {
     TEST_ASSERT(sizeof(MicaD3d12DWrite81WdkAuditReply) == 64u, "MicaD3d12DWrite81WdkAuditReply must be 64 bytes");
 }
 
+void Test_Milestone82_KtmWnfKsp82_And_288Wdk_ABI() {
+    using namespace micant::abi;
+    TEST_ASSERT(MICA_KTM_WNF_KSP82_MAGIC == 0x4B573832u, "KW82 magic mismatch");
+    TEST_ASSERT(MICA_IOCTL_DIAG_KTMWNF82_WDK_AUDIT == 0x00220110u, "M82 IOCTL code mismatch");
+    TEST_ASSERT(MICA_KTM_TX_HANDLE_TAG == 0x78000000ULL, "KTM_TX handle tag mismatch");
+    TEST_ASSERT(MICA_NCRYPT_HANDLE_TAG == 0x7A000000ULL, "NCRYPT handle tag mismatch");
+    TEST_ASSERT(MICA_WNF_BOOT_STATUS_STATE == 0x41C6013DA3BC0875ULL, "WNF boot state name mismatch");
+    TEST_ASSERT(sizeof(MicaKtmTxInfo) == 64u, "MicaKtmTxInfo must be 64 bytes");
+    TEST_ASSERT(sizeof(MicaKtmWnfKspOpReq) == 256u, "MicaKtmWnfKspOpReq must be 256 bytes");
+    TEST_ASSERT(sizeof(MicaKtmWnfKsp82Telemetry) == 96u, "MicaKtmWnfKsp82Telemetry must be 96 bytes");
+    TEST_ASSERT(sizeof(MicaKtmWnfKsp82WdkAuditReply) == 64u, "MicaKtmWnfKsp82WdkAuditReply must be 64 bytes");
+}
+
 } // namespace
 
 int main() {
@@ -625,6 +638,7 @@ int main() {
     RUN_TEST(Test_Milestone79_DwmDxgi79_And_264Wdk_ABI);
     RUN_TEST(Test_Milestone80_D3dD2d80_And_272Wdk_ABI);
     RUN_TEST(Test_Milestone81_D3d12DWrite81_And_280Wdk_ABI);
+    RUN_TEST(Test_Milestone82_KtmWnfKsp82_And_288Wdk_ABI);
 
     std::cout << "\n------------------------------------------------------------------------\n";
     std::cout << "Summary: " << g_Passed << " Passed, " << g_Failed << " Failed\n";

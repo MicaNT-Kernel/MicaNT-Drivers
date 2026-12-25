@@ -485,6 +485,34 @@ __declspec(dllimport) int32_t  RtlInt64ToUnicodeString(
     uint32_t base,
     micant::abi::MicaDdkUnicodeString* str
 ) noexcept;
+__declspec(dllimport) uint8_t  FsRtlIsNameInExpression(
+    const micant::abi::MicaDdkUnicodeString* expression,
+    const micant::abi::MicaDdkUnicodeString* name,
+    uint8_t ignoreCase,
+    const uint16_t* upcaseTable
+) noexcept;
+__declspec(dllimport) uint8_t  FsRtlDoesNameContainWildCards(
+    const micant::abi::MicaDdkUnicodeString* name
+) noexcept;
+__declspec(dllimport) uint8_t  FsRtlAreNamesEqual(
+    const micant::abi::MicaDdkUnicodeString* name1,
+    const micant::abi::MicaDdkUnicodeString* name2,
+    uint8_t ignoreCase,
+    const uint16_t* upcaseTable
+) noexcept;
+__declspec(dllimport) int32_t  ZwCreateTransaction(
+    void** txHandle, uint32_t desiredAccess, void* objAttr, const void* uowGuid,
+    void* tmHandle, uint32_t createOptions, uint32_t isoLevel, uint32_t isoFlags,
+    const int64_t* timeout, const micant::abi::MicaDdkUnicodeString* description
+) noexcept;
+__declspec(dllimport) int32_t  ZwCommitTransaction(void* txHandle, uint8_t wait) noexcept;
+__declspec(dllimport) int32_t  ZwRollbackTransaction(void* txHandle, uint8_t wait) noexcept;
+__declspec(dllimport) uint32_t RtlFindFirstRunClear(
+    const micant::abi::MicaRtlBitMap* bitMapHeader, uint32_t* startingIndex
+) noexcept;
+__declspec(dllimport) uint32_t RtlFindLongestRunClear(
+    const micant::abi::MicaRtlBitMap* bitMapHeader, uint32_t* startingIndex
+) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -3808,6 +3836,101 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaD3d12DWrite81WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    // Milestone 82: Landmark 288-Export Unique WDK Audit (+8 FsRtl Wildcard, Kernel Zw*Transaction & RTL_BITMAP Run Scanners)
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_KTMWNF82_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaKtmWnfKsp82WdkAuditReply)) {
+            irp->ioStatus.status      = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // 1. FsRtlDoesNameContainWildCards
+        static constexpr uint16_t kWildStar[] = { u'*',u'.',u'S',u'Y',u'S', 0 };
+        static constexpr uint16_t kWildQm[]   = { u'M',u'I',u'C',u'A',u'*',u'.',u'D',u'?',u'?', 0 };
+        static constexpr uint16_t kPlainExe[] = { u'N',u'T',u'O',u'S',u'K',u'R',u'N',u'L',u'.',u'E',u'X',u'E', 0 };
+        micant::abi::MicaDdkUnicodeString uWild1{}, uWild2{}, uPlain{};
+        RtlInitUnicodeString(&uWild1, kWildStar);
+        RtlInitUnicodeString(&uWild2, kWildQm);
+        RtlInitUnicodeString(&uPlain, kPlainExe);
+        bool wildDetOk = (FsRtlDoesNameContainWildCards(&uWild1) == 1u) &&
+                         (FsRtlDoesNameContainWildCards(&uWild2) == 1u) &&
+                         (FsRtlDoesNameContainWildCards(&uPlain) == 0u);
+
+        // 2. FsRtlIsNameInExpression (case-insensitive + case-sensitive + negative match)
+        static constexpr uint16_t kDrvName[]  = { u'm',u'i',u'c',u'a',u'd',u'i',u'a',u'g',u'.',u's',u'y',u's', 0 };
+        static constexpr uint16_t kDllName[]  = { u'M',u'i',u'c',u'a',u'N',u'T',u'.',u'd',u'l',u'l', 0 };
+        static constexpr uint16_t kExePat[]   = { u'*',u'.',u'E',u'X',u'E', 0 };
+        micant::abi::MicaDdkUnicodeString uDrv{}, uDll{}, uExePat{};
+        RtlInitUnicodeString(&uDrv, kDrvName);
+        RtlInitUnicodeString(&uDll, kDllName);
+        RtlInitUnicodeString(&uExePat, kExePat);
+        bool wildMatchOk = (FsRtlIsNameInExpression(&uWild1, &uDrv, 1u, nullptr) == 1u) &&
+                           (FsRtlIsNameInExpression(&uWild1, &uDrv, 0u, nullptr) == 0u) &&
+                           (FsRtlIsNameInExpression(&uWild2, &uDll, 1u, nullptr) == 1u) &&
+                           (FsRtlIsNameInExpression(&uExePat, &uDrv, 1u, nullptr) == 0u);
+
+        // 3. FsRtlAreNamesEqual
+        static constexpr uint16_t kN1[] = { u'M',u'i',u'c',u'a',u'N',u'T', 0 };
+        static constexpr uint16_t kN2[] = { u'm',u'i',u'c',u'a',u'n',u't', 0 };
+        micant::abi::MicaDdkUnicodeString uN1{}, uN2{};
+        RtlInitUnicodeString(&uN1, kN1);
+        RtlInitUnicodeString(&uN2, kN2);
+        bool areEqOk = (FsRtlAreNamesEqual(&uN1, &uN2, 1u, nullptr) == 1u) &&
+                       (FsRtlAreNamesEqual(&uN1, &uN2, 0u, nullptr) == 0u);
+
+        // 4. Kernel-mode ZwCreateTransaction + ZwCommitTransaction + double-commit reject + ZwClose
+        static constexpr uint16_t kTxDesc[] = { u'W',u'D',u'K',u'8',u'2', 0 };
+        micant::abi::MicaDdkUnicodeString uTxDesc{};
+        RtlInitUnicodeString(&uTxDesc, kTxDesc);
+        void* hTx1 = nullptr;
+        int32_t c1 = ZwCreateTransaction(&hTx1, 0x1F003Fu, nullptr, nullptr, nullptr, 0u, 0u, 0u, nullptr, &uTxDesc);
+        int32_t cm1 = (c1 == 0 && hTx1) ? ZwCommitTransaction(hTx1, 1u) : -1;
+        int32_t cm2 = (c1 == 0 && hTx1) ? ZwCommitTransaction(hTx1, 1u) : 0; // Must fail STATUS_TRANSACTION_NOT_ACTIVE!
+        if (hTx1) (void)ZwClose(hTx1);
+        bool txCommitOk = (c1 == 0 && cm1 == 0 && cm2 == static_cast<int32_t>(0xC0190003u));
+
+        // 5. Kernel-mode ZwCreateTransaction + ZwRollbackTransaction + commit-after-rollback reject + ZwClose
+        void* hTx2 = nullptr;
+        int32_t c2 = ZwCreateTransaction(&hTx2, 0x1F003Fu, nullptr, nullptr, nullptr, 0u, 0u, 0u, nullptr, &uTxDesc);
+        int32_t rb1 = (c2 == 0 && hTx2) ? ZwRollbackTransaction(hTx2, 1u) : -1;
+        int32_t cmAfterRb = (c2 == 0 && hTx2) ? ZwCommitTransaction(hTx2, 1u) : 0;
+        if (hTx2) (void)ZwClose(hTx2);
+        bool txRollbackOk = (c2 == 0 && rb1 == 0 && cmAfterRb == static_cast<int32_t>(0xC0190003u));
+
+        // 6. RtlFindFirstRunClear & RtlFindLongestRunClear:
+        //    64-bit bitmap: [0..5] set, [6..11] clear (len=6 @ 6), [12..19] set, [20..37] clear (len=18 @ 20), [38..63] set
+        uint32_t bmWords[2]{};
+        micant::abi::MicaRtlBitMap bm{};
+        RtlInitializeBitMap(&bm, bmWords, 64u);
+        RtlSetAllBits(&bm);
+        RtlClearBits(&bm, 6u, 6u);
+        RtlClearBits(&bm, 20u, 18u);
+        uint32_t firstIdx = 0u, longestIdx = 0u;
+        uint32_t firstLen   = RtlFindFirstRunClear(&bm, &firstIdx);
+        uint32_t longestLen = RtlFindLongestRunClear(&bm, &longestIdx);
+
+        auto* out = static_cast<micant::abi::MicaKtmWnfKsp82WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic                 = micant::abi::MICA_KTM_WNF_KSP82_MAGIC;
+        out->wdkTotalExports       = 288u;
+        out->fsRtlWildMatchOk      = wildMatchOk ? 1u : 0u;
+        out->fsRtlWildDetectOk     = wildDetOk ? 1u : 0u;
+        out->fsRtlAreNamesEqOk     = areEqOk ? 1u : 0u;
+        out->zwTxCommitOk          = txCommitOk ? 1u : 0u;
+        out->zwTxRollbackOk        = txRollbackOk ? 1u : 0u;
+        out->rtlFirstRunClearIdx   = firstIdx;
+        out->rtlFirstRunClearLen   = firstLen;
+        out->rtlLongestRunClearIdx = longestIdx;
+        out->rtlLongestRunClearLen = longestLen;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaKtmWnfKsp82WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }

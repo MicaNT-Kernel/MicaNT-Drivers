@@ -280,3 +280,11 @@ EXPORTS
     RtlUpperString
     RtlPrefixString
     RtlInt64ToUnicodeString
+    FsRtlIsNameInExpression
+    FsRtlDoesNameContainWildCards
+    FsRtlAreNamesEqual
+    ZwCreateTransaction
+    ZwCommitTransaction
+    ZwRollbackTransaction
+    RtlFindFirstRunClear
+    RtlFindLongestRunClear
