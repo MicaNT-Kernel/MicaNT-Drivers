@@ -64,6 +64,7 @@ REQUIRED_CANONICAL_FILES = [
     "include/micant/shared/abi/oledlg_rt_mgmt_sr100.hpp",
     "include/micant/shared/abi/tbs_wsc_dav_csc101.hpp",
     "include/micant/shared/abi/ndev_lperf_odbcc_pt102.hpp",
+    "include/micant/shared/abi/dmo_dd_dc_dci103.hpp",
     "include/micant/shared/prismx_rt.hpp",
     "include/micant/shared/ntdef.hpp",
     "include/micant/shared/ntstatus.hpp",

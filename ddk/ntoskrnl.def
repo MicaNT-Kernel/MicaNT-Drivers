@@ -448,3 +448,11 @@ EXPORTS
     RtlFormatCurrentUserKeyPath
     RtlVerifyVersionInfo
     VerSetConditionMask
+    RtlRunOnceInitialize
+    RtlRunOnceBeginInitialize
+    RtlRunOnceComplete
+    RtlRunOnceExecuteOnce
+    RtlGetControlSecurityDescriptor
+    RtlSetControlSecurityDescriptor
+    RtlValidRelativeSecurityDescriptor
+    RtlInitUTF8StringEx

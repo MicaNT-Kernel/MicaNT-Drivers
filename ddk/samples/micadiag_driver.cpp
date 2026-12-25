@@ -791,6 +791,15 @@ __declspec(dllimport) int32_t   RtlCreateSecurityDescriptorRelative(void* sdRel,
 __declspec(dllimport) int32_t   RtlFormatCurrentUserKeyPath(micant::abi::MicaDdkUnicodeString* currentUserKeyPath) noexcept;
 __declspec(dllimport) int32_t   RtlVerifyVersionInfo(const micant::abi::MicaRtlOsVersionInfoExW* verInfo, uint32_t typeMask, uint64_t conditionMask) noexcept;
 __declspec(dllimport) uint64_t  VerSetConditionMask(uint64_t conditionMask, uint32_t typeMask, uint8_t condition) noexcept;
+// Milestone 103: LANDMARK 456-Export Unique WDK (+8 RTL Run-Once Sync, SD Control/ValidRelative & UTF8 Ex -> 452 micadiag.sys IAT!)
+__declspec(dllimport) void      RtlRunOnceInitialize(micant::abi::MicaRtlRunOnce* runOnce) noexcept;
+__declspec(dllimport) int32_t   RtlRunOnceBeginInitialize(micant::abi::MicaRtlRunOnce* runOnce, uint32_t flags, void** context) noexcept;
+__declspec(dllimport) int32_t   RtlRunOnceComplete(micant::abi::MicaRtlRunOnce* runOnce, uint32_t flags, void* context) noexcept;
+__declspec(dllimport) int32_t   RtlRunOnceExecuteOnce(micant::abi::MicaRtlRunOnce* runOnce, micant::abi::MicaRtlRunOnceInitFn initFn, void* parameter, void** context) noexcept;
+__declspec(dllimport) int32_t   RtlGetControlSecurityDescriptor(const void* sd, uint16_t* control, uint32_t* revision) noexcept;
+__declspec(dllimport) int32_t   RtlSetControlSecurityDescriptor(void* sd, uint16_t controlBitsOfInterest, uint16_t controlBitsToSet) noexcept;
+__declspec(dllimport) uint8_t   RtlValidRelativeSecurityDescriptor(const void* sd, uint32_t sdLen, uint32_t requiredInfo) noexcept;
+__declspec(dllimport) int32_t   RtlInitUTF8StringEx(micant::abi::MicaDdkAnsiString* dst, const char* src) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -5850,6 +5859,80 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM102WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M103_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM103WdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 8 new Milestone 103 Ring-0 WDK Exports (448 -> LANDMARK 456 WDK, 452 micadiag.sys IAT!)
+        // 1. Sync Begin+Complete path on ro1
+        micant::abi::MicaRtlRunOnce ro1{};
+        RtlRunOnceInitialize(&ro1);
+        void* ctx1 = nullptr;
+        int32_t b1 = RtlRunOnceBeginInitialize(&ro1, 0u, &ctx1);
+        int32_t c1 = (b1 == 0x00000103) ? RtlRunOnceComplete(&ro1, 0u, reinterpret_cast<void*>(0x10300000ULL)) : -1;
+        void* ctx1Check = nullptr;
+        int32_t b2 = RtlRunOnceBeginInitialize(&ro1, micant::abi::MICA_RTL_RUN_ONCE_CHECK_ONLY, &ctx1Check);
+        bool syncOk = (b1 == 0x00000103 && c1 == 0 && b2 == 0 && ctx1Check == reinterpret_cast<void*>(0x10300000ULL));
+
+        // 2. RtlRunOnceExecuteOnce invokes initFn EXACTLY ONCE across 2 calls!
+        struct RoExecState { uint32_t calls; };
+        RoExecState execSt{0u};
+        auto roInitCb = +[](micant::abi::MicaRtlRunOnce*, void* param, void** outCtx) noexcept -> uint32_t {
+            auto* st = static_cast<RoExecState*>(param);
+            if (st) ++st->calls;
+            if (outCtx) *outCtx = reinterpret_cast<void*>(0x10304560ULL);
+            return 1u;
+        };
+        micant::abi::MicaRtlRunOnce ro2{};
+        RtlRunOnceInitialize(&ro2);
+        void* ctx2a = nullptr; void* ctx2b = nullptr;
+        int32_t e1 = RtlRunOnceExecuteOnce(&ro2, roInitCb, &execSt, &ctx2a);
+        int32_t e2 = RtlRunOnceExecuteOnce(&ro2, roInitCb, &execSt, &ctx2b);
+        bool execOk = (e1 == 0 && e2 == 0 && execSt.calls == 1u &&
+                       ctx2a == reinterpret_cast<void*>(0x10304560ULL) && ctx2b == ctx2a);
+
+        // 3. Relative SD Control Get/Set + RtlValidRelativeSecurityDescriptor
+        uint8_t relSd[24]{};
+        (void)RtlCreateSecurityDescriptorRelative(relSd, 1u);
+        uint16_t ctrlBefore = 0u, ctrlAfter = 0u;
+        uint32_t revOut = 0u;
+        int32_t sg1 = RtlGetControlSecurityDescriptor(relSd, &ctrlBefore, &revOut);
+        int32_t ss1 = RtlSetControlSecurityDescriptor(relSd, 0x0404u /*SE_DACL_AUTO_INHERITED|SE_DACL_PRESENT*/, 0x0404u);
+        int32_t sg2 = RtlGetControlSecurityDescriptor(relSd, &ctrlAfter, &revOut);
+        uint8_t validRel = RtlValidRelativeSecurityDescriptor(relSd, sizeof(relSd), 4u /*DACL_SECURITY_INFORMATION*/);
+        bool sdOk = (sg1 == 0 && ss1 == 0 && sg2 == 0 && revOut == 1u &&
+                     ctrlBefore == 0x8000u && ctrlAfter == 0x8404u && validRel == 1u);
+
+        // 4. RtlInitUTF8StringEx
+        micant::abi::MicaDdkAnsiString utf8Str{};
+        int32_t su = RtlInitUTF8StringEx(&utf8Str, "MicaNT-UTF8-456");
+        bool u8Ok = (su == 0 && utf8Str.length == 15u && utf8Str.maximumLength == 16u && utf8Str.buffer != nullptr);
+
+        auto* out = static_cast<micant::abi::MicaM103WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic             = micant::abi::MICA_M103_MAGIC;
+        out->statusCode        = (syncOk && execOk && sdOk && u8Ok) ? 0u : 1u;
+        out->runOnceSyncOk     = syncOk ? 1u : 0u;
+        out->runOnceExecCount  = execSt.calls;
+        out->runOnceContextVal = static_cast<uint32_t>(reinterpret_cast<uint64_t>(ctx2b));
+        out->sdControlBefore   = ctrlBefore;
+        out->sdControlAfter    = ctrlAfter;
+        out->validRelSdOk      = validRel;
+        out->utf8InitLen       = utf8Str.length;
+        out->wdkCallCount      = 12u;
+        out->wdkExportCount    = 456u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM103WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }
