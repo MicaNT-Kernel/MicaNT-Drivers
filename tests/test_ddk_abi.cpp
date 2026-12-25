@@ -645,7 +645,20 @@ void Test_Milestone84_CfgHidAuthzPdh84_And_304Wdk_ABI() {
     TEST_ASSERT(sizeof(MicaAceHeader) == 4u, "MicaAceHeader must be 4 bytes");
     TEST_ASSERT(sizeof(MicaAccessAllowedAceHeader) == 12u, "MicaAccessAllowedAceHeader must be 12 bytes");
     TEST_ASSERT(sizeof(MicaSecurityDescriptor64) == 40u, "MicaSecurityDescriptor64 must be 40 bytes");
-    TEST_ASSERT(MICA_APISET_CONTRACT_COUNT == 65u, "API-Set v6 count must be 65");
+    TEST_ASSERT(MICA_APISET_CONTRACT_COUNT >= 65u, "API-Set v6 count must be >= 65");
+}
+
+void Test_Milestone85_WinInetAvrtImmMsImg85_And_312Wdk_ABI() {
+    using namespace micant::abi;
+    TEST_ASSERT(MICA_M85_MAGIC == 0x4D383530u, "M850 magic mismatch");
+    TEST_ASSERT(MICA_IOCTL_DIAG_M85_WDK_AUDIT == 0x0022011Cu, "M85 IOCTL code mismatch");
+    TEST_ASSERT(MICA_WININET_HANDLE_TAG == 0x86000000ULL, "WININET handle tag mismatch");
+    TEST_ASSERT(MICA_AVRT_HANDLE_TAG == 0x88000000ULL, "AVRT handle tag mismatch");
+    TEST_ASSERT(MICA_IMM_HANDLE_TAG == 0x8A000000ULL, "IMM handle tag mismatch");
+    TEST_ASSERT(sizeof(MicaWinInetAvrtImmMsImgOpReq) == 256u, "MicaWinInetAvrtImmMsImgOpReq must be 256 bytes");
+    TEST_ASSERT(sizeof(MicaM85Telemetry) == 96u, "MicaM85Telemetry must be 96 bytes");
+    TEST_ASSERT(sizeof(MicaM85WdkAuditReply) == 64u, "MicaM85WdkAuditReply must be 64 bytes");
+    TEST_ASSERT(MICA_APISET_CONTRACT_COUNT == 69u, "API-Set v6 count must be 69");
 }
 
 } // namespace
@@ -677,6 +690,7 @@ int main() {
     RUN_TEST(Test_Milestone82_KtmWnfKsp82_And_288Wdk_ABI);
     RUN_TEST(Test_Milestone83_IoRingVmTheme83_And_296Wdk_ABI);
     RUN_TEST(Test_Milestone84_CfgHidAuthzPdh84_And_304Wdk_ABI);
+    RUN_TEST(Test_Milestone85_WinInetAvrtImmMsImg85_And_312Wdk_ABI);
 
     std::cout << "\n------------------------------------------------------------------------\n";
     std::cout << "Summary: " << g_Passed << " Passed, " << g_Failed << " Failed\n";

@@ -43,6 +43,7 @@
 #include "micant/shared/abi/ktm_wnf_ksp82.hpp"
 #include "micant/shared/abi/ioring_vm_theme83.hpp"
 #include "micant/shared/abi/cfg_hid_authz_pdh84.hpp"
+#include "micant/shared/abi/wininet_avrt_imm_msimg85.hpp"
 #include "micant/shared/prismx_rt.hpp"
 #include "micant/km/drivers/storage/nvme_baremetal.hpp"
 #include "micant/km/drivers/storage/ahci_baremetal.hpp"
@@ -246,6 +247,9 @@ static_assert(sizeof(micant::abi::MicaAclHeader) == 8, "MicaAclHeader must be 8 
 static_assert(sizeof(micant::abi::MicaAceHeader) == 4, "MicaAceHeader must be 4 bytes");
 static_assert(sizeof(micant::abi::MicaAccessAllowedAceHeader) == 12, "MicaAccessAllowedAceHeader must be 12 bytes");
 static_assert(sizeof(micant::abi::MicaSecurityDescriptor64) == 40, "MicaSecurityDescriptor64 must be 40 bytes");
+static_assert(sizeof(micant::abi::MicaWinInetAvrtImmMsImgOpReq) == 256, "MicaWinInetAvrtImmMsImgOpReq must be 256 bytes");
+static_assert(sizeof(micant::abi::MicaM85Telemetry) == 96, "MicaM85Telemetry must be 96 bytes");
+static_assert(sizeof(micant::abi::MicaM85WdkAuditReply) == 64, "MicaM85WdkAuditReply must be 64 bytes");
 
 static_assert(sizeof(micant::km::ntfs_baremetal::MbrPartitionEntry) == 16, "MBR entry must be 16 bytes");
 static_assert(sizeof(micant::km::ntfs_baremetal::MbrSector) == 512, "MBR sector must be 512 bytes");

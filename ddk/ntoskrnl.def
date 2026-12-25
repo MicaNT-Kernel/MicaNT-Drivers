@@ -304,3 +304,11 @@ EXPORTS
     RtlCreateSecurityDescriptor
     RtlSetDaclSecurityDescriptor
     RtlValidSecurityDescriptor
+    RtlAddAccessDeniedAce
+    RtlGetDaclSecurityDescriptor
+    RtlSetOwnerSecurityDescriptor
+    RtlGetOwnerSecurityDescriptor
+    RtlSetGroupSecurityDescriptor
+    RtlGetGroupSecurityDescriptor
+    RtlCopySid
+    RtlEqualPrefixSid

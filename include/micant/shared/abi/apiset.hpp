@@ -167,8 +167,11 @@ inline constexpr MicaApiSetStaticMapping kMicaApiSetContracts[] = {
     { "api-ms-win-eventing-consumer-l1-1-0",       "wevtapi.dll"  },
     { "api-ms-win-eventing-provider-l1-1-0",       "advapi32.dll" },
     { "api-ms-win-eventlog-legacy-l1-1-0",         "advapi32.dll" },
+    { "api-ms-win-gdi-msimg32-l1-1-0",             "msimg32.dll"  },
     { "api-ms-win-hid-user-l1-1-0",                "hid.dll"      },
+    { "api-ms-win-imm-l1-1-0",                     "imm32.dll"    },
     { "api-ms-win-ktmw32-l1-1-0",                  "ktmw32.dll"   },
+    { "api-ms-win-mm-avrt-l1-1-0",                 "avrt.dll"     },
     { "api-ms-win-net-lanman-l1-1-0",              "netapi32.dll" },
     { "api-ms-win-perf-pdh-l1-1-0",                "pdh.dll"      },
     { "api-ms-win-security-authz-l1-1-0",          "authz.dll"    },
@@ -180,6 +183,7 @@ inline constexpr MicaApiSetStaticMapping kMicaApiSetContracts[] = {
     { "api-ms-win-shcore-path-l1-1-0",             "shlwapi.dll"  },
     { "api-ms-win-shcore-scaling-l1-1-1",          "shcore.dll"   },
     { "api-ms-win-uxtheme-themes-l1-1-0",          "uxtheme.dll"  },
+    { "api-ms-win-wininet-l1-1-0",                 "wininet.dll"  },
 };
 
 inline constexpr uint32_t MICA_APISET_CONTRACT_COUNT =

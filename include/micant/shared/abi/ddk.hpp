@@ -30,6 +30,7 @@
 #include "micant/shared/abi/ktm_wnf_ksp82.hpp"
 #include "micant/shared/abi/ioring_vm_theme83.hpp"
 #include "micant/shared/abi/cfg_hid_authz_pdh84.hpp"
+#include "micant/shared/abi/wininet_avrt_imm_msimg85.hpp"
 
 namespace micant::abi {
 

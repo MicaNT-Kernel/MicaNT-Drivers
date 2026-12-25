@@ -547,6 +547,19 @@ __declspec(dllimport) int32_t   RtlSetDaclSecurityDescriptor(
     void* sd, uint8_t daclPresent, void* dacl, uint8_t daclDefaulted
 ) noexcept;
 __declspec(dllimport) uint8_t   RtlValidSecurityDescriptor(const void* sd) noexcept;
+// Milestone 85: Landmark 312-Export Unique WDK (+8 Security Descriptor, Deny ACE & SID Helpers -> 308 micadiag.sys IAT!)
+__declspec(dllimport) int32_t   RtlAddAccessDeniedAce(
+    void* acl, uint32_t aceRevision, uint32_t accessMask, const void* sid
+) noexcept;
+__declspec(dllimport) int32_t   RtlGetDaclSecurityDescriptor(
+    const void* sd, uint8_t* daclPresent, void** dacl, uint8_t* daclDefaulted
+) noexcept;
+__declspec(dllimport) int32_t   RtlSetOwnerSecurityDescriptor(void* sd, void* owner, uint8_t ownerDefaulted) noexcept;
+__declspec(dllimport) int32_t   RtlGetOwnerSecurityDescriptor(const void* sd, void** owner, uint8_t* ownerDefaulted) noexcept;
+__declspec(dllimport) int32_t   RtlSetGroupSecurityDescriptor(void* sd, void* group, uint8_t groupDefaulted) noexcept;
+__declspec(dllimport) int32_t   RtlGetGroupSecurityDescriptor(const void* sd, void** group, uint8_t* groupDefaulted) noexcept;
+__declspec(dllimport) int32_t   RtlCopySid(uint32_t destLength, void* destSid, const void* srcSid) noexcept;
+__declspec(dllimport) uint8_t   RtlEqualPrefixSid(const void* sid1, const void* sid2) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -4122,6 +4135,79 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM84WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    // Milestone 85: Landmark 312-Export Unique WDK Audit (+8 Security Descriptor, Deny ACE & SID Helpers -> 308 IAT!)
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M85_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM85WdkAuditReply)) {
+            irp->ioStatus.status      = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // 1. Build 3 domain SIDs: S-1-5-21-1000-1001, S-1-5-21-1000-1002 (same prefix), S-1-5-21-2000-1001 (diff prefix)
+        alignas(4) uint8_t sidU1[20]{}, sidU2[20]{}, sidOther[20]{}, sidCopy[20]{};
+        micant::abi::MicaSidIdentifierAuthority ntAuth{ { 0, 0, 0, 0, 0, 5 } };
+        (void)RtlInitializeSid(sidU1, &ntAuth, 3u);
+        *RtlSubAuthoritySid(sidU1, 0u) = 21u; *RtlSubAuthoritySid(sidU1, 1u) = 1000u; *RtlSubAuthoritySid(sidU1, 2u) = 1001u;
+        (void)RtlInitializeSid(sidU2, &ntAuth, 3u);
+        *RtlSubAuthoritySid(sidU2, 0u) = 21u; *RtlSubAuthoritySid(sidU2, 1u) = 1000u; *RtlSubAuthoritySid(sidU2, 2u) = 1002u;
+        (void)RtlInitializeSid(sidOther, &ntAuth, 3u);
+        *RtlSubAuthoritySid(sidOther, 0u) = 21u; *RtlSubAuthoritySid(sidOther, 1u) = 2000u; *RtlSubAuthoritySid(sidOther, 2u) = 1001u;
+
+        // 2. RtlCopySid (valid 20B copy + 8B too-small reject) & RtlEqualPrefixSid (same=1, diff=0)
+        int32_t cOk    = RtlCopySid(sizeof(sidCopy), sidCopy, sidU1);
+        int32_t cSmall = RtlCopySid(8u, sidCopy, sidU1);
+        bool copySidOk = (cOk == 0 && cSmall == static_cast<int32_t>(0xC0000023u) && RtlEqualSid(sidCopy, sidU1) == 1u);
+        uint8_t eqSame = RtlEqualPrefixSid(sidU1, sidU2);
+        uint8_t eqDiff = RtlEqualPrefixSid(sidU1, sidOther);
+        bool equalPrefixOk = (eqSame == 1u && eqDiff == 0u);
+
+        // 3. RtlAddAccessDeniedAce + RtlAddAccessAllowedAce -> 2 ACEs
+        alignas(8) uint8_t aclBuf[128]{};
+        int32_t a0 = RtlCreateAcl(aclBuf, sizeof(aclBuf), micant::abi::MICA_M84_ACL_REVISION);
+        int32_t a1 = (a0 == 0) ? RtlAddAccessDeniedAce(aclBuf, micant::abi::MICA_M84_ACL_REVISION, 0x00000002u, sidU2) : -1;
+        int32_t a2 = (a1 == 0) ? RtlAddAccessAllowedAce(aclBuf, micant::abi::MICA_M84_ACL_REVISION, 0x001F01FFu, sidU1) : -1;
+        const auto* aclHdr = reinterpret_cast<const micant::abi::MicaAclHeader*>(aclBuf);
+        bool denyAceOk = (a0 == 0 && a1 == 0 && a2 == 0 && aclHdr->aceCount == 2u);
+
+        // 4. RtlSetDacl/GetDacl + RtlSetOwner/GetOwner + RtlSetGroup/GetGroup
+        micant::abi::MicaSecurityDescriptor64 sd{};
+        (void)RtlCreateSecurityDescriptor(&sd, micant::abi::MICA_M84_SD_REVISION);
+        (void)RtlSetDaclSecurityDescriptor(&sd, 1u, aclBuf, 0u);
+        uint8_t dPres = 0u, dDef = 1u;
+        void* outDacl = nullptr;
+        int32_t gd = RtlGetDaclSecurityDescriptor(&sd, &dPres, &outDacl, &dDef);
+        bool daclQueryOk = (gd == 0 && dPres == 1u && outDacl == aclBuf && dDef == 0u);
+
+        int32_t so = RtlSetOwnerSecurityDescriptor(&sd, sidU1, 0u);
+        void* outOwner = nullptr; uint8_t oDef = 1u;
+        int32_t go = RtlGetOwnerSecurityDescriptor(&sd, &outOwner, &oDef);
+        int32_t sg = RtlSetGroupSecurityDescriptor(&sd, sidU2, 1u);
+        void* outGroup = nullptr; uint8_t gDef = 0u;
+        int32_t gg = RtlGetGroupSecurityDescriptor(&sd, &outGroup, &gDef);
+        bool ownerGroupOk = (so == 0 && go == 0 && outOwner == sidU1 && oDef == 0u &&
+                             sg == 0 && gg == 0 && outGroup == sidU2 && gDef == 1u &&
+                             RtlValidSecurityDescriptor(&sd) == 1u);
+
+        auto* out = static_cast<micant::abi::MicaM85WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic          = micant::abi::MICA_M85_MAGIC;
+        out->wdkExportCount = 312u;
+        out->denyAceOk      = denyAceOk ? 1u : 0u;
+        out->aceCount       = aclHdr->aceCount;
+        out->daclQueryOk    = daclQueryOk ? 1u : 0u;
+        out->ownerGroupOk   = ownerGroupOk ? 1u : 0u;
+        out->copySidOk      = copySidOk ? 1u : 0u;
+        out->equalPrefixOk  = equalPrefixOk ? 1u : 0u;
+        out->wdkCallsTotal  = 10u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM85WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }
