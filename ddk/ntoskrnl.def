@@ -320,3 +320,11 @@ EXPORTS
     RtlSubtreePredecessor
     RtlSubtreeSuccessor
     RtlRandomEx
+    RtlInitializeGenericTableAvl
+    RtlInsertElementGenericTableAvl
+    RtlLookupElementGenericTableAvl
+    RtlDeleteElementGenericTableAvl
+    RtlNumberGenericTableElementsAvl
+    RtlIsGenericTableEmptyAvl
+    RtlSecondsSince1970ToTime
+    RtlTimeToSecondsSince1970

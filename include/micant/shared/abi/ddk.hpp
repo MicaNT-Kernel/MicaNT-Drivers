@@ -32,6 +32,7 @@
 #include "micant/shared/abi/cfg_hid_authz_pdh84.hpp"
 #include "micant/shared/abi/wininet_avrt_imm_msimg85.hpp"
 #include "micant/shared/abi/cab_mpr_xinput_dsound86.hpp"
+#include "micant/shared/abi/propsys_wer_cryptnet_oleacc87.hpp"
 
 namespace micant::abi {
 

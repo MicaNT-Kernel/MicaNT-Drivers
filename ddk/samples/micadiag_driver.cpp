@@ -578,6 +578,27 @@ __declspec(dllimport) micant::abi::MicaRtlSplayLinks* RtlDelete(micant::abi::Mic
 __declspec(dllimport) micant::abi::MicaRtlSplayLinks* RtlSubtreePredecessor(micant::abi::MicaRtlSplayLinks* links) noexcept;
 __declspec(dllimport) micant::abi::MicaRtlSplayLinks* RtlSubtreeSuccessor(micant::abi::MicaRtlSplayLinks* links) noexcept;
 __declspec(dllimport) uint32_t  RtlRandomEx(uint32_t* seed) noexcept;
+// Milestone 87: Landmark 328-Export Unique WDK (+8 AVL Generic Table & UNIX Time Helpers -> 324 micadiag.sys IAT!)
+__declspec(dllimport) void     RtlInitializeGenericTableAvl(
+    micant::abi::MicaRtlAvlTable* table,
+    micant::abi::MicaRtlAvlCompareRoutine compareRoutine,
+    micant::abi::MicaRtlAvlAllocateRoutine allocateRoutine,
+    micant::abi::MicaRtlAvlFreeRoutine freeRoutine,
+    void* tableContext
+) noexcept;
+__declspec(dllimport) void*    RtlInsertElementGenericTableAvl(
+    micant::abi::MicaRtlAvlTable* table, void* buffer, uint32_t bufferSize, uint8_t* newElement
+) noexcept;
+__declspec(dllimport) void*    RtlLookupElementGenericTableAvl(
+    micant::abi::MicaRtlAvlTable* table, void* buffer
+) noexcept;
+__declspec(dllimport) uint8_t  RtlDeleteElementGenericTableAvl(
+    micant::abi::MicaRtlAvlTable* table, void* buffer
+) noexcept;
+__declspec(dllimport) uint32_t RtlNumberGenericTableElementsAvl(micant::abi::MicaRtlAvlTable* table) noexcept;
+__declspec(dllimport) uint8_t  RtlIsGenericTableEmptyAvl(micant::abi::MicaRtlAvlTable* table) noexcept;
+__declspec(dllimport) void     RtlSecondsSince1970ToTime(uint32_t elapsedSeconds, int64_t* time) noexcept;
+__declspec(dllimport) uint8_t  RtlTimeToSecondsSince1970(const int64_t* time, uint32_t* elapsedSeconds) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -4335,6 +4356,120 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM86WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    // Milestone 87: Landmark 328-Export Unique WDK Audit (+8 AVL Generic Table & UNIX Time Helpers -> 324 IAT!)
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M87_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM87WdkAuditReply)) {
+            irp->ioStatus.status      = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        struct AvlItem { uint32_t key; uint32_t payload; };
+        auto cmpFn = +[](micant::abi::MicaRtlAvlTable*, void* a, void* b) noexcept -> uint32_t {
+            uint32_t ka = static_cast<const AvlItem*>(a)->key;
+            uint32_t kb = static_cast<const AvlItem*>(b)->key;
+            if (ka < kb) return micant::abi::MICA_RTL_GENERIC_LESS_THAN;
+            if (ka > kb) return micant::abi::MICA_RTL_GENERIC_GREATER_THAN;
+            return micant::abi::MICA_RTL_GENERIC_EQUAL;
+        };
+        auto allocFn = +[](micant::abi::MicaRtlAvlTable*, uint32_t sz) noexcept -> void* {
+            return ExAllocatePoolWithTag(0u, sz, 0x37387641u /*'Av87'*/);
+        };
+        auto freeFn = +[](micant::abi::MicaRtlAvlTable*, void* buf) noexcept {
+            ExFreePoolWithTag(buf, 0x37387641u);
+        };
+
+        micant::abi::MicaRtlAvlTable tbl{};
+        RtlInitializeGenericTableAvl(&tbl, cmpFn, allocFn, freeFn, nullptr);
+        bool initOk = (RtlIsGenericTableEmptyAvl(&tbl) == 1u && RtlNumberGenericTableElementsAvl(&tbl) == 0u);
+
+        // Insert 15 ascending keys (10..150): unbalanced BST would have depth 15; real AVL balances to depth 4!
+        bool insOk = true;
+        for (uint32_t i = 1u; i <= 15u; ++i) {
+            AvlItem it{ i * 10u, i * 100u + 7u };
+            uint8_t isNew = 0u;
+            void* p = RtlInsertElementGenericTableAvl(&tbl, &it, sizeof(it), &isNew);
+            if (!p || isNew != 1u || static_cast<const AvlItem*>(p)->payload != it.payload) insOk = false;
+        }
+        // Duplicate insert must return existing element with isNew == 0
+        AvlItem dup{ 80u, 9999u };
+        uint8_t dupNew = 1u;
+        void* pDup = RtlInsertElementGenericTableAvl(&tbl, &dup, sizeof(dup), &dupNew);
+        if (!pDup || dupNew != 0u || static_cast<const AvlItem*>(pDup)->payload != 807u) insOk = false;
+
+        // Lookup all 15 + missing key
+        for (uint32_t i = 1u; i <= 15u && insOk; ++i) {
+            AvlItem q{ i * 10u, 0u };
+            void* f = RtlLookupElementGenericTableAvl(&tbl, &q);
+            if (!f || static_cast<const AvlItem*>(f)->payload != i * 100u + 7u) insOk = false;
+        }
+        AvlItem miss{ 999u, 0u };
+        if (RtlLookupElementGenericTableAvl(&tbl, &miss) != nullptr) insOk = false;
+
+        uint32_t depthPeak = tbl.depthOfTree;
+        bool balOk = (RtlNumberGenericTableElementsAvl(&tbl) == 15u &&
+                      RtlIsGenericTableEmptyAvl(&tbl) == 0u &&
+                      depthPeak >= 4u && depthPeak <= 5u);
+
+        // Delete root(80), leaf(10), interior(40), and missing(777)
+        AvlItem d80{ 80u, 0u }, d10{ 10u, 0u }, d40{ 40u, 0u }, d777{ 777u, 0u };
+        uint8_t r80  = RtlDeleteElementGenericTableAvl(&tbl, &d80);
+        uint8_t r10  = RtlDeleteElementGenericTableAvl(&tbl, &d10);
+        uint8_t r40  = RtlDeleteElementGenericTableAvl(&tbl, &d40);
+        uint8_t r777 = RtlDeleteElementGenericTableAvl(&tbl, &d777);
+        uint32_t cntMid = RtlNumberGenericTableElementsAvl(&tbl);
+        bool delOk = (r80 == 1u && r10 == 1u && r40 == 1u && r777 == 0u && cntMid == 12u &&
+                      RtlLookupElementGenericTableAvl(&tbl, &d80) == nullptr &&
+                      RtlLookupElementGenericTableAvl(&tbl, &d10) == nullptr &&
+                      RtlLookupElementGenericTableAvl(&tbl, &d40) == nullptr);
+        for (uint32_t i = 1u; i <= 15u && delOk; ++i) {
+            uint32_t k = i * 10u;
+            if (k == 10u || k == 40u || k == 80u) continue;
+            AvlItem q{ k, 0u };
+            void* f = RtlLookupElementGenericTableAvl(&tbl, &q);
+            if (!f || static_cast<const AvlItem*>(f)->payload != i * 100u + 7u) delOk = false;
+        }
+        // Drain remaining 12 nodes so kernel pool has 0 leaked allocations
+        for (uint32_t i = 1u; i <= 15u; ++i) {
+            AvlItem q{ i * 10u, 0u };
+            (void)RtlDeleteElementGenericTableAvl(&tbl, &q);
+        }
+        if (RtlIsGenericTableEmptyAvl(&tbl) != 1u || RtlNumberGenericTableElementsAvl(&tbl) != 0u) delOk = false;
+
+        // UNIX Epoch <-> NT 100ns FILETIME conversions
+        int64_t tEpoch = 0LL, t2026 = 0LL;
+        RtlSecondsSince1970ToTime(0u, &tEpoch);
+        RtlSecondsSince1970ToTime(1767225600u, &t2026); // 2026-01-01T00:00:00Z
+        uint32_t sEpoch = 99u, s2026 = 0u, sBad = 0u;
+        uint8_t ok0   = RtlTimeToSecondsSince1970(&tEpoch, &sEpoch);
+        uint8_t ok26  = RtlTimeToSecondsSince1970(&t2026, &s2026);
+        int64_t tPre  = 1000LL;
+        uint8_t okPre = RtlTimeToSecondsSince1970(&tPre, &sBad);
+        bool epochOk  = (tEpoch == 116444736000000000LL && ok0 == 1u && sEpoch == 0u && okPre == 0u);
+        bool rtOk     = (ok26 == 1u && s2026 == 1767225600u);
+
+        auto* out = static_cast<micant::abi::MicaM87WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic              = micant::abi::MICA_M87_MAGIC;
+        out->wdkExportCount     = 328u;
+        out->avlInitEmptyOk     = initOk ? 1u : 0u;
+        out->avlInsertLookupOk  = insOk ? 1u : 0u;
+        out->avlBalanceHeightOk = balOk ? 1u : 0u;
+        out->avlDeleteOk        = delOk ? 1u : 0u;
+        out->avlCountFinal      = cntMid;
+        out->avlDepthPeak       = depthPeak;
+        out->timeRoundtripOk    = rtOk ? 1u : 0u;
+        out->timeEpochCheckOk   = epochOk ? 1u : 0u;
+        out->wdkCallsTotal      = 60u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM87WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }
