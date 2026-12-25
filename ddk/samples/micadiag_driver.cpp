@@ -818,6 +818,15 @@ __declspec(dllimport) int64_t   RtlExtendedIntegerMultiply(int64_t multiplicand,
 __declspec(dllimport) uint64_t  RtlExtendedLargeIntegerDivide(uint64_t dividend, uint32_t divisor, uint32_t* remainder) noexcept;
 __declspec(dllimport) int64_t   RtlEnlargedIntegerMultiply(int32_t a, int32_t b) noexcept;
 __declspec(dllimport) uint32_t  RtlEnlargedUnsignedDivide(uint64_t dividend, uint32_t divisor, uint32_t* remainder) noexcept;
+// Milestone 106: LANDMARK 480-Export Unique WDK (+8 Complete Large Integer Arithmetic Suite -> 476 micadiag.sys IAT!)
+__declspec(dllimport) uint64_t  RtlEnlargedUnsignedMultiply(uint32_t a, uint32_t b) noexcept;
+__declspec(dllimport) int64_t   RtlLargeIntegerAdd(int64_t a, int64_t b) noexcept;
+__declspec(dllimport) int64_t   RtlLargeIntegerSubtract(int64_t a, int64_t b) noexcept;
+__declspec(dllimport) int64_t   RtlLargeIntegerShiftLeft(int64_t val, uint8_t shift) noexcept;
+__declspec(dllimport) uint64_t  RtlLargeIntegerShiftRight(uint64_t val, uint8_t shift) noexcept;
+__declspec(dllimport) int64_t   RtlLargeIntegerArithmeticShift(int64_t val, uint8_t shift) noexcept;
+__declspec(dllimport) int64_t   RtlLargeIntegerNegate(int64_t val) noexcept;
+__declspec(dllimport) int64_t   RtlConvertLongToLargeInteger(int32_t val) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -6089,6 +6098,47 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM105WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M106_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM106WdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 8 new Milestone 106 Ring-0 WDK Exports (472 -> LANDMARK 480 WDK, 476 micadiag.sys IAT!)
+        uint64_t um = RtlEnlargedUnsignedMultiply(0x80000000u, 3u);
+        int64_t  ad = RtlLargeIntegerAdd(100000000000LL, 23456789012LL);
+        int64_t  sb = RtlLargeIntegerSubtract(ad, 23456789012LL);
+        int64_t  sl = RtlLargeIntegerShiftLeft(1LL, 40u);
+        uint64_t sr = RtlLargeIntegerShiftRight(0x8000000000000000ULL, 4u);
+        int64_t  sa = RtlLargeIntegerArithmeticShift(-1024LL, 3u);
+        int64_t  ng = RtlLargeIntegerNegate(1060517LL);
+        int64_t  cv = RtlConvertLongToLargeInteger(-480);
+
+        bool mulOk    = (um == 0x180000000ULL);
+        bool addSubOk = (ad == 123456789012LL && sb == 100000000000LL);
+        bool shiftOk  = (sl == (1LL << 40) && sr == 0x0800000000000000ULL && sa == -128LL);
+        bool negConv  = (ng == -1060517LL && cv == -480LL);
+
+        auto* out = static_cast<micant::abi::MicaM106WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic          = micant::abi::MICA_M106_MAGIC;
+        out->statusCode     = (mulOk && addSubOk && shiftOk && negConv) ? 0u : 1u;
+        out->mulOk          = mulOk ? 1u : 0u;
+        out->addSubOk       = addSubOk ? 1u : 0u;
+        out->shiftOk        = shiftOk ? 1u : 0u;
+        out->negConvOk      = negConv ? 1u : 0u;
+        out->wdkCallCount   = 8u;
+        out->wdkExportCount = 480u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM106WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }

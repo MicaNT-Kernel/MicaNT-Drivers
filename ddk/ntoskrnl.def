@@ -472,3 +472,11 @@ EXPORTS
     RtlExtendedLargeIntegerDivide
     RtlEnlargedIntegerMultiply
     RtlEnlargedUnsignedDivide
+    RtlEnlargedUnsignedMultiply
+    RtlLargeIntegerAdd
+    RtlLargeIntegerSubtract
+    RtlLargeIntegerShiftLeft
+    RtlLargeIntegerShiftRight
+    RtlLargeIntegerArithmeticShift
+    RtlLargeIntegerNegate
+    RtlConvertLongToLargeInteger

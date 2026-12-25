@@ -51,6 +51,7 @@
 #include "micant/shared/abi/dmo_dd_dc_dci103.hpp"
 #include "micant/shared/abi/hlink_icm_txf_gp104.hpp"
 #include "micant/shared/abi/avicap_shf_url_ras105.hpp"
+#include "micant/shared/abi/scard_mq_qos_ndf106.hpp"
 
 namespace micant::abi {
 
