@@ -41,6 +41,7 @@
 #include "micant/shared/abi/d3dc_xml_flt_wfp93.hpp"
 #include "micant/shared/abi/xa2_ldap_odbc_wusb94.hpp"
 #include "micant/shared/abi/acm_glu_d3d10_clfs95.hpp"
+#include "micant/shared/abi/usp_vfw_ntds_lz96.hpp"
 
 namespace micant::abi {
 

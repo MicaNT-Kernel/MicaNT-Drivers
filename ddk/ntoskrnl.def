@@ -392,3 +392,11 @@ EXPORTS
     RtlQueryAtomInAtomTable
     RtlEmptyAtomTable
     RtlPinAtomInAtomTable
+    RtlEthernetAddressToStringA
+    RtlEthernetAddressToStringW
+    RtlEthernetStringToAddressA
+    RtlEthernetStringToAddressW
+    RtlIpv4AddressToStringExW
+    RtlIpv4StringToAddressExW
+    RtlIpv6AddressToStringExW
+    RtlIpv6StringToAddressExW

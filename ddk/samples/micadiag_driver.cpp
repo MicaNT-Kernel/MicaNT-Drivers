@@ -728,6 +728,15 @@ __declspec(dllimport) int32_t RtlQueryAtomInAtomTable(
 ) noexcept;
 __declspec(dllimport) int32_t RtlEmptyAtomTable(void* atomTableHandle, uint8_t includePinnedAtoms) noexcept;
 __declspec(dllimport) int32_t RtlPinAtomInAtomTable(void* atomTableHandle, uint16_t atom) noexcept;
+// Milestone 96: LANDMARK 400-Export Unique WDK (+8 Ethernet MAC & Extended IPv4/IPv6 ExW -> 396 micadiag.sys IAT!)
+__declspec(dllimport) char*     RtlEthernetAddressToStringA(const uint8_t* addr6, char* outStr) noexcept;
+__declspec(dllimport) uint16_t* RtlEthernetAddressToStringW(const uint8_t* addr6, uint16_t* outStr) noexcept;
+__declspec(dllimport) int32_t   RtlEthernetStringToAddressA(const char* s, const char** terminator, uint8_t* outAddr6) noexcept;
+__declspec(dllimport) int32_t   RtlEthernetStringToAddressW(const uint16_t* s, const uint16_t** terminator, uint8_t* outAddr6) noexcept;
+__declspec(dllimport) int32_t   RtlIpv4AddressToStringExW(const uint32_t* addrNet, uint16_t portNet, uint16_t* outStr, uint32_t* inOutLenChars) noexcept;
+__declspec(dllimport) int32_t   RtlIpv4StringToAddressExW(const uint16_t* s, uint8_t strict, uint32_t* outAddrNet, uint16_t* outPortNet) noexcept;
+__declspec(dllimport) int32_t   RtlIpv6AddressToStringExW(const uint8_t* addr16, uint32_t scopeId, uint16_t portNet, uint16_t* outStr, uint32_t* inOutLenChars) noexcept;
+__declspec(dllimport) int32_t   RtlIpv6StringToAddressExW(const uint16_t* s, uint8_t* outAddr16, uint32_t* outScopeId, uint16_t* outPortNet) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -5267,6 +5276,72 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM95WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    // Milestone 96: LANDMARK 400-Export Unique WDK Audit (+8 Ethernet MAC & IPv4/IPv6 ExW -> 396 IAT!)
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M96_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM96WdkAuditReply)) {
+            irp->ioStatus.status      = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // 1. Ethernet MAC ANSI & Wide round-trip (52-54-00-12-34-56)
+        const uint8_t macIn[6] = { 0x52u, 0x54u, 0x00u, 0x12u, 0x34u, 0x56u };
+        char macA[24]{};
+        (void)RtlEthernetAddressToStringA(macIn, macA);
+        uint8_t macOutA[6]{}; const char* termA = nullptr;
+        int32_t sEthA = RtlEthernetStringToAddressA(macA, &termA, macOutA);
+        bool ethAOk = (sEthA == 0 && termA && *termA == '\0');
+        for (int i = 0; i < 6 && ethAOk; ++i) if (macOutA[i] != macIn[i]) ethAOk = false;
+
+        uint16_t macW[24]{};
+        (void)RtlEthernetAddressToStringW(macIn, macW);
+        uint8_t macOutW[6]{}; const uint16_t* termW = nullptr;
+        int32_t sEthW = RtlEthernetStringToAddressW(macW, &termW, macOutW);
+        bool ethWOk = (sEthW == 0 && termW && *termW == 0u);
+        for (int i = 0; i < 6 && ethWOk; ++i) if (macOutW[i] != macIn[i]) ethWOk = false;
+
+        // 2. IPv4 ExW round-trip with port 8443 (0x20FB -> net 0xFB20)
+        uint32_t ip4In = 10u | (96u << 8) | (4u << 16) | (0u << 24);
+        uint16_t port4Net = static_cast<uint16_t>((8443u >> 8) | ((8443u & 0xFFu) << 8));
+        uint16_t ip4Str[40]{}; uint32_t ip4Len = 40u;
+        int32_t f4 = RtlIpv4AddressToStringExW(&ip4In, port4Net, ip4Str, &ip4Len);
+        uint32_t ip4Out = 0u; uint16_t port4OutNet = 0u;
+        int32_t p4 = RtlIpv4StringToAddressExW(ip4Str, 1u, &ip4Out, &port4OutNet);
+        uint16_t port4Host = static_cast<uint16_t>((port4OutNet >> 8) | ((port4OutNet & 0xFFu) << 8));
+        bool ip4Ok = (f4 == 0 && p4 == 0 && ip4Out == ip4In && port4Host == 8443u);
+
+        // 3. IPv6 ExW round-trip with scopeId=7 & port=443
+        uint8_t ip6In[16]{ 0x20,0x01, 0x0d,0xb8, 0,0, 0,0, 0,0, 0,0, 0x00,0x96, 0x04,0x00 };
+        uint16_t port6Net = static_cast<uint16_t>((443u >> 8) | ((443u & 0xFFu) << 8));
+        uint16_t ip6Str[80]{}; uint32_t ip6Len = 80u;
+        int32_t f6 = RtlIpv6AddressToStringExW(ip6In, 7u, port6Net, ip6Str, &ip6Len);
+        uint8_t ip6Out[16]{}; uint32_t scopeOut = 0u; uint16_t port6OutNet = 0u;
+        int32_t p6 = RtlIpv6StringToAddressExW(ip6Str, ip6Out, &scopeOut, &port6OutNet);
+        uint16_t port6Host = static_cast<uint16_t>((port6OutNet >> 8) | ((port6OutNet & 0xFFu) << 8));
+        bool ip6Ok = (f6 == 0 && p6 == 0 && scopeOut == 7u && port6Host == 443u);
+        for (int i = 0; i < 16 && ip6Ok; ++i) if (ip6Out[i] != ip6In[i]) ip6Ok = false;
+
+        auto* out = static_cast<micant::abi::MicaM96WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic              = micant::abi::MICA_M96_MAGIC;
+        out->wdkExportCount     = 400u;
+        out->ethAnsiRoundTripOk = ethAOk ? 1u : 0u;
+        out->ethWideRoundTripOk = ethWOk ? 1u : 0u;
+        out->ipv4ExRoundTripOk  = ip4Ok ? 1u : 0u;
+        out->ipv6ExRoundTripOk  = ip6Ok ? 1u : 0u;
+        out->ipv4PortObserved   = port4Host;
+        out->ipv6PortObserved   = port6Host;
+        out->ipv6ScopeObserved  = scopeOut;
+        out->wdkCallsTotal      = 8u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM96WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }
