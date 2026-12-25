@@ -368,3 +368,11 @@ EXPORTS
     RtlMapGenericMask
     RtlEqualLuid
     RtlCopyLuidAndAttributesArray
+    RtlCreateHashTable
+    RtlDeleteHashTable
+    RtlInsertEntryHashTable
+    RtlLookupEntryHashTable
+    RtlRemoveEntryHashTable
+    RtlInitEnumerationHashTable
+    RtlEnumerateEntryHashTable
+    RtlEndEnumerationHashTable

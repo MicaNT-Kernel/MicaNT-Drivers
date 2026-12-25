@@ -54,6 +54,7 @@ REQUIRED_CANONICAL_FILES = [
     "include/micant/shared/abi/ras_norm_cms_vhd90.hpp",
     "include/micant/shared/abi/gl_d3d9_di_img91.hpp",
     "include/micant/shared/abi/mf_msi_tapi_snmp92.hpp",
+    "include/micant/shared/abi/d3dc_xml_flt_wfp93.hpp",
     "include/micant/shared/prismx_rt.hpp",
     "include/micant/shared/ntdef.hpp",
     "include/micant/shared/ntstatus.hpp",

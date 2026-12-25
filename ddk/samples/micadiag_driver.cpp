@@ -667,6 +667,31 @@ __declspec(dllimport) uint8_t RtlEqualLuid(const micant::abi::MicaDdkLuid* l1, c
 __declspec(dllimport) void    RtlCopyLuidAndAttributesArray(
     uint32_t count, const micant::abi::MicaDdkLuidAndAttributes* src, micant::abi::MicaDdkLuidAndAttributes* dst
 ) noexcept;
+// Milestone 93: Landmark 376-Export Unique WDK (+8 NT Kernel Dynamic Hash Table -> 372 micadiag.sys IAT!)
+__declspec(dllimport) uint8_t RtlCreateHashTable(
+    micant::abi::MicaRtlDynamicHashTable** hashTable, uint32_t shift, uint32_t flags
+) noexcept;
+__declspec(dllimport) void RtlDeleteHashTable(micant::abi::MicaRtlDynamicHashTable* hashTable) noexcept;
+__declspec(dllimport) uint8_t RtlInsertEntryHashTable(
+    micant::abi::MicaRtlDynamicHashTable* tbl, micant::abi::MicaRtlHashEntry* entry,
+    uint64_t signature, micant::abi::MicaRtlHashContext* ctx
+) noexcept;
+__declspec(dllimport) micant::abi::MicaRtlHashEntry* RtlLookupEntryHashTable(
+    micant::abi::MicaRtlDynamicHashTable* tbl, uint64_t signature, micant::abi::MicaRtlHashContext* ctx
+) noexcept;
+__declspec(dllimport) uint8_t RtlRemoveEntryHashTable(
+    micant::abi::MicaRtlDynamicHashTable* tbl, micant::abi::MicaRtlHashEntry* entry,
+    micant::abi::MicaRtlHashContext* ctx
+) noexcept;
+__declspec(dllimport) uint8_t RtlInitEnumerationHashTable(
+    micant::abi::MicaRtlDynamicHashTable* tbl, micant::abi::MicaRtlHashEnumerator* enumerator
+) noexcept;
+__declspec(dllimport) micant::abi::MicaRtlHashEntry* RtlEnumerateEntryHashTable(
+    micant::abi::MicaRtlDynamicHashTable* tbl, micant::abi::MicaRtlHashEnumerator* enumerator
+) noexcept;
+__declspec(dllimport) void RtlEndEnumerationHashTable(
+    micant::abi::MicaRtlDynamicHashTable* tbl, micant::abi::MicaRtlHashEnumerator* enumerator
+) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -4980,6 +5005,69 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM92WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    // Milestone 93: Landmark 376-Export Unique WDK Audit (+8 RTL_DYNAMIC_HASH_TABLE -> 372 IAT!)
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M93_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM93WdkAuditReply)) {
+            irp->ioStatus.status      = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        micant::abi::MicaRtlDynamicHashTable* tbl = nullptr;
+        uint8_t crOk = RtlCreateHashTable(&tbl, 0u, 0u);
+        micant::abi::MicaRtlHashEntry nodes[6]{};
+        bool insOk = (crOk == 1u && tbl != nullptr);
+        for (uint32_t i = 0u; i < 6u && insOk; ++i) {
+            if (!RtlInsertEntryHashTable(tbl, &nodes[i], 0x930000ULL + (i + 1u) * 17ULL, nullptr)) insOk = false;
+        }
+        micant::abi::MicaRtlHashContext lctx{};
+        auto* found3 = tbl ? RtlLookupEntryHashTable(tbl, 0x930000ULL + 3u * 17ULL, &lctx) : nullptr;
+        auto* miss   = tbl ? RtlLookupEntryHashTable(tbl, 0x999999ULL, nullptr) : nullptr;
+        bool lkpOk = (insOk && found3 == &nodes[2] && miss == nullptr && tbl->numEntries == 6u);
+
+        // Enumerate all 6 entries
+        uint32_t enumCnt = 0u;
+        micant::abi::MicaRtlHashEnumerator en{};
+        bool enOk = false;
+        if (tbl && RtlInitEnumerationHashTable(tbl, &en)) {
+            while (RtlEnumerateEntryHashTable(tbl, &en) != nullptr) ++enumCnt;
+            RtlEndEnumerationHashTable(tbl, &en);
+            enOk = (enumCnt == 6u && tbl->numEnumerators == 0u);
+        }
+
+        // Remove 2 entries and verify count drops 6 -> 4 & lookup misses removed entry
+        bool remOk = false;
+        uint32_t finCnt = 0u;
+        if (tbl) {
+            uint8_t r1 = RtlRemoveEntryHashTable(tbl, &nodes[1], nullptr);
+            uint8_t r2 = RtlRemoveEntryHashTable(tbl, &nodes[4], nullptr);
+            auto* gone = RtlLookupEntryHashTable(tbl, 0x930000ULL + 2u * 17ULL, nullptr);
+            finCnt = tbl->numEntries;
+            remOk = (r1 == 1u && r2 == 1u && gone == nullptr && finCnt == 4u);
+            RtlDeleteHashTable(tbl);
+        }
+
+        auto* out = static_cast<micant::abi::MicaM93WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic           = micant::abi::MICA_M93_MAGIC;
+        out->wdkExportCount  = 376u;
+        out->createDeleteOk  = crOk ? 1u : 0u;
+        out->insertLookupOk  = lkpOk ? 1u : 0u;
+        out->removeOk        = remOk ? 1u : 0u;
+        out->enumOk          = enOk ? 1u : 0u;
+        out->insertedCount   = 6u;
+        out->enumeratedCount = enumCnt;
+        out->finalCount      = finCnt;
+        out->wdkCallsTotal   = 21u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM93WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }

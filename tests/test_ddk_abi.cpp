@@ -756,7 +756,24 @@ void Test_Milestone92_MfMsiTapiSnmp92_And_368Wdk_ABI() {
     TEST_ASSERT(sizeof(MicaMfMsiTapiSnmpOpReq) == 256u, "MicaMfMsiTapiSnmpOpReq must be 256 bytes");
     TEST_ASSERT(sizeof(MicaM92Telemetry) == 96u, "MicaM92Telemetry must be 96 bytes");
     TEST_ASSERT(sizeof(MicaM92WdkAuditReply) == 64u, "MicaM92WdkAuditReply must be 64 bytes");
-    TEST_ASSERT(MICA_APISET_CONTRACT_COUNT == 97u, "API-Set v6 count must be 97");
+    TEST_ASSERT(MICA_APISET_CONTRACT_COUNT >= 97u, "API-Set v6 count must be >= 97");
+}
+
+void Test_Milestone93_D3dcXmlFltWfp93_And_376Wdk_ABI() {
+    using namespace micant::abi;
+    TEST_ASSERT(MICA_M93_MAGIC == 0x4D393330u, "M930 magic mismatch");
+    TEST_ASSERT(MICA_IOCTL_DIAG_M93_WDK_AUDIT == 0x0022013Cu, "M93 IOCTL code mismatch");
+    TEST_ASSERT(MICA_FLTLIB_HANDLE_TAG == 0xB6000000ULL, "FLTLIB handle tag mismatch");
+    TEST_ASSERT(MICA_WFP_HANDLE_TAG == 0xB8000000ULL, "WFP handle tag mismatch");
+    TEST_ASSERT(MICA_D3DC_HANDLE_TAG == 0xBA000000ULL, "D3DC handle tag mismatch");
+    TEST_ASSERT(sizeof(MicaRtlHashEntry) == 24u, "MicaRtlHashEntry must be 24 bytes");
+    TEST_ASSERT(sizeof(MicaRtlHashContext) == 24u, "MicaRtlHashContext must be 24 bytes");
+    TEST_ASSERT(sizeof(MicaRtlHashEnumerator) == 32u, "MicaRtlHashEnumerator must be 32 bytes");
+    TEST_ASSERT(sizeof(MicaRtlDynamicHashTable) == 64u, "MicaRtlDynamicHashTable must be 64 bytes");
+    TEST_ASSERT(sizeof(MicaD3dcXmlFltWfpOpReq) == 256u, "MicaD3dcXmlFltWfpOpReq must be 256 bytes");
+    TEST_ASSERT(sizeof(MicaM93Telemetry) == 96u, "MicaM93Telemetry must be 96 bytes");
+    TEST_ASSERT(sizeof(MicaM93WdkAuditReply) == 64u, "MicaM93WdkAuditReply must be 64 bytes");
+    TEST_ASSERT(MICA_APISET_CONTRACT_COUNT == 101u, "API-Set v6 count must be 101 (LANDMARK 100+!)");
 }
 
 } // namespace
@@ -796,6 +813,7 @@ int main() {
     RUN_TEST(Test_Milestone90_RasNormCmsVhd90_And_352Wdk_ABI);
     RUN_TEST(Test_Milestone91_GlD3d9DiImg91_And_360Wdk_ABI);
     RUN_TEST(Test_Milestone92_MfMsiTapiSnmp92_And_368Wdk_ABI);
+    RUN_TEST(Test_Milestone93_D3dcXmlFltWfp93_And_376Wdk_ABI);
 
     std::cout << "\n------------------------------------------------------------------------\n";
     std::cout << "Summary: " << g_Passed << " Passed, " << g_Failed << " Failed\n";
