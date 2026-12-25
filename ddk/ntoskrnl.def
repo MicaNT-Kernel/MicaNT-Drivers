@@ -544,3 +544,11 @@ EXPORTS
     PoRequestPowerIrp
     PoStartNextPowerIrp
     ExInterlockedAddUlong
+    IoGetRelatedDeviceObject
+    IoGetLowerDeviceObject
+    IoGetDeviceAttachmentBaseRef
+    IoInvalidateDeviceRelations
+    IoInvalidateDeviceState
+    MmMapLockedPagesSpecifyCache
+    IoAcquireCancelSpinLock
+    IoReleaseCancelSpinLock

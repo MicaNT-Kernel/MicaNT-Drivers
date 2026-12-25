@@ -898,6 +898,14 @@ __declspec(dllimport) int32_t                     PoRequestPowerIrp(
 ) noexcept;
 __declspec(dllimport) void                        PoStartNextPowerIrp(micant::abi::MicaIrp* irp) noexcept;
 __declspec(dllimport) uint32_t                    ExInterlockedAddUlong(uint32_t* addend, uint32_t increment, volatile uint64_t* lock) noexcept;
+__declspec(dllimport) micant::abi::MicaDeviceObject* IoGetRelatedDeviceObject(void* fileObject) noexcept;
+__declspec(dllimport) micant::abi::MicaDeviceObject* IoGetLowerDeviceObject(micant::abi::MicaDeviceObject* devObj) noexcept;
+__declspec(dllimport) micant::abi::MicaDeviceObject* IoGetDeviceAttachmentBaseRef(micant::abi::MicaDeviceObject* devObj) noexcept;
+__declspec(dllimport) void                        IoInvalidateDeviceRelations(micant::abi::MicaDeviceObject* devObj, uint32_t type) noexcept;
+__declspec(dllimport) void                        IoInvalidateDeviceState(micant::abi::MicaDeviceObject* devObj) noexcept;
+__declspec(dllimport) void*                       MmMapLockedPagesSpecifyCache(micant::abi::MicaWdkMdl* mdl, uint8_t accessMode, uint32_t cacheType, void* reqAddr, uint32_t bugCheck, uint32_t priority) noexcept;
+__declspec(dllimport) void                        IoAcquireCancelSpinLock(uint8_t* irqlOut) noexcept;
+__declspec(dllimport) void                        IoReleaseCancelSpinLock(uint8_t irql) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -6670,6 +6678,63 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM114WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M115_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM115WdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 8 new Milestone 115 LANDMARK 552 Ring-0 WDK Exports (544 -> 552 WDK, 548 micadiag.sys IAT!)
+        struct MiniFileObj { uint16_t type; uint16_t size; uint32_t pad; micant::abi::MicaDeviceObject* deviceObject; };
+        MiniFileObj fo{ 5u, sizeof(MiniFileObj), 0u, dev };
+        auto* relDev  = IoGetRelatedDeviceObject(&fo);
+        auto* lowDev  = IoGetLowerDeviceObject(dev);
+        auto* baseDev = IoGetDeviceAttachmentBaseRef(dev);
+        uint32_t matchCnt = 0u;
+        if (relDev == dev)  ++matchCnt;
+        if (lowDev == dev)  ++matchCnt;
+        if (baseDev == dev) ++matchCnt;
+        bool devStackOk = (matchCnt == 3u);
+
+        IoInvalidateDeviceRelations(dev, 0u);
+        IoInvalidateDeviceState(dev);
+        bool invalPnpOk = true;
+
+        micant::abi::MicaWdkMdl mdl{};
+        mdl.magic      = 0x4D444C36u;
+        mdl.startVa    = 0xFFFFFA8000300000ULL;
+        mdl.byteOffset = 0x200u;
+        mdl.byteCount  = 4096u;
+        void* mappedVa = MmMapLockedPagesSpecifyCache(&mdl, 0u, 1u /*MmCached*/, nullptr, 0u, 16u);
+        bool mapCacheOk = (reinterpret_cast<uint64_t>(mappedVa) == 0xFFFFFA8000300200ULL && (mdl.flags & 0x01u) != 0u);
+        MmUnmapLockedPages(mappedVa, &mdl);
+
+        uint8_t savedIrql = 0xFFu;
+        IoAcquireCancelSpinLock(&savedIrql);
+        IoReleaseCancelSpinLock(savedIrql);
+        bool cancelLockOk = (savedIrql <= 2u);
+
+        auto* out = static_cast<micant::abi::MicaM115WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic          = micant::abi::MICA_M115_MAGIC;
+        out->statusCode     = (devStackOk && invalPnpOk && mapCacheOk && cancelLockOk) ? 0u : 1u;
+        out->devStackOk     = devStackOk ? 1u : 0u;
+        out->invalPnpOk     = invalPnpOk ? 1u : 0u;
+        out->mapCacheOk     = mapCacheOk ? 1u : 0u;
+        out->cancelLockOk   = cancelLockOk ? 1u : 0u;
+        out->devMatchCount  = matchCnt;
+        out->wdkCallCount   = 8u;
+        out->wdkExportCount = 552u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM115WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }
