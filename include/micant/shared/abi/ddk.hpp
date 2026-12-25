@@ -34,6 +34,7 @@
 #include "micant/shared/abi/cab_mpr_xinput_dsound86.hpp"
 #include "micant/shared/abi/propsys_wer_cryptnet_oleacc87.hpp"
 #include "micant/shared/abi/net_wlan_bth88.hpp"
+#include "micant/shared/abi/http_url_cred_scard89.hpp"
 
 namespace micant::abi {
 

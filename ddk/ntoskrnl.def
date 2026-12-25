@@ -336,3 +336,11 @@ EXPORTS
     RtlFindMostSignificantBit
     RtlFindLeastSignificantBit
     RtlUlongByteSwap
+    RtlUshortByteSwap
+    RtlUlonglongByteSwap
+    RtlSecondsSince1980ToTime
+    RtlTimeToSecondsSince1980
+    RtlTestBit
+    RtlSetBit
+    RtlClearBit
+    RtlFindNextForwardRunClear

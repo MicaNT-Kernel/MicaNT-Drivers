@@ -700,7 +700,20 @@ void Test_Milestone88_NetWlanBth88_And_336Wdk_ABI() {
     TEST_ASSERT(sizeof(MicaNetWlanBthOpReq) == 256u, "MicaNetWlanBthOpReq must be 256 bytes");
     TEST_ASSERT(sizeof(MicaM88Telemetry) == 96u, "MicaM88Telemetry must be 96 bytes");
     TEST_ASSERT(sizeof(MicaM88WdkAuditReply) == 64u, "MicaM88WdkAuditReply must be 64 bytes");
-    TEST_ASSERT(MICA_APISET_CONTRACT_COUNT == 81u, "API-Set v6 count must be 81");
+    TEST_ASSERT(MICA_APISET_CONTRACT_COUNT >= 81u, "API-Set v6 count must be >= 81");
+}
+
+void Test_Milestone89_HttpUrlCredScard89_And_344Wdk_ABI() {
+    using namespace micant::abi;
+    TEST_ASSERT(MICA_M89_MAGIC == 0x4D383930u, "M890 magic mismatch");
+    TEST_ASSERT(MICA_IOCTL_DIAG_M89_WDK_AUDIT == 0x0022012Cu, "M89 IOCTL code mismatch");
+    TEST_ASSERT(MICA_HTTPAPI_HANDLE_TAG == 0x9E000000ULL, "HTTPAPI handle tag mismatch");
+    TEST_ASSERT(MICA_SCARD_CTX_HANDLE_TAG == 0xA0000000ULL, "SCARD_CTX handle tag mismatch");
+    TEST_ASSERT(MICA_SCARD_CARD_HANDLE_TAG == 0xA2000000ULL, "SCARD_CARD handle tag mismatch");
+    TEST_ASSERT(sizeof(MicaHttpUrlCredScardOpReq) == 256u, "MicaHttpUrlCredScardOpReq must be 256 bytes");
+    TEST_ASSERT(sizeof(MicaM89Telemetry) == 96u, "MicaM89Telemetry must be 96 bytes");
+    TEST_ASSERT(sizeof(MicaM89WdkAuditReply) == 64u, "MicaM89WdkAuditReply must be 64 bytes");
+    TEST_ASSERT(MICA_APISET_CONTRACT_COUNT == 85u, "API-Set v6 count must be 85");
 }
 
 } // namespace
@@ -736,6 +749,7 @@ int main() {
     RUN_TEST(Test_Milestone86_CabMprXInputDsound86_And_320Wdk_ABI);
     RUN_TEST(Test_Milestone87_PropSysWerCryptNetOleAcc87_And_328Wdk_ABI);
     RUN_TEST(Test_Milestone88_NetWlanBth88_And_336Wdk_ABI);
+    RUN_TEST(Test_Milestone89_HttpUrlCredScard89_And_344Wdk_ABI);
 
     std::cout << "\n------------------------------------------------------------------------\n";
     std::cout << "Summary: " << g_Passed << " Passed, " << g_Failed << " Failed\n";

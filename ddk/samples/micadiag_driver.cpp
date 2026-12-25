@@ -608,6 +608,15 @@ __declspec(dllimport) uint8_t  RtlCheckBit(const micant::abi::MicaRtlBitMap* bit
 __declspec(dllimport) int8_t   RtlFindMostSignificantBit(uint64_t set) noexcept;
 __declspec(dllimport) int8_t   RtlFindLeastSignificantBit(uint64_t set) noexcept;
 __declspec(dllimport) uint32_t RtlUlongByteSwap(uint32_t source) noexcept;
+// Milestone 89: Landmark 344-Export Unique WDK (+8 ByteSwap, 1980-Time & BitOp Helpers -> 340 micadiag.sys IAT!)
+__declspec(dllimport) uint16_t RtlUshortByteSwap(uint16_t source) noexcept;
+__declspec(dllimport) uint64_t RtlUlonglongByteSwap(uint64_t source) noexcept;
+__declspec(dllimport) void     RtlSecondsSince1980ToTime(uint32_t elapsedSeconds, int64_t* time) noexcept;
+__declspec(dllimport) uint8_t  RtlTimeToSecondsSince1980(const int64_t* time, uint32_t* elapsedSeconds) noexcept;
+__declspec(dllimport) uint8_t  RtlTestBit(const micant::abi::MicaRtlBitMap* bitMapHeader, uint32_t bitPosition) noexcept;
+__declspec(dllimport) void     RtlSetBit(micant::abi::MicaRtlBitMap* bitMapHeader, uint32_t bitPosition) noexcept;
+__declspec(dllimport) void     RtlClearBit(micant::abi::MicaRtlBitMap* bitMapHeader, uint32_t bitPosition) noexcept;
+__declspec(dllimport) uint32_t RtlFindNextForwardRunClear(const micant::abi::MicaRtlBitMap* bitMapHeader, uint32_t fromIndex, uint32_t* startingRunIndex) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -4619,6 +4628,77 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM88WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    // Milestone 89: Landmark 344-Export Unique WDK Audit (+8 ByteSwap, 1980-Time & BitOp Helpers -> 340 IAT!)
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M89_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM89WdkAuditReply)) {
+            irp->ioStatus.status      = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // 1. RtlUshortByteSwap & RtlUlonglongByteSwap
+        uint16_t s16 = RtlUshortByteSwap(0x1234u);
+        uint64_t s64 = RtlUlonglongByteSwap(0x0123456789ABCDEFULL);
+        bool swapOk = (s16 == 0x3412u && RtlUshortByteSwap(s16) == 0x1234u &&
+                       s64 == 0xEFCDAB8967452301ULL && RtlUlonglongByteSwap(s64) == 0x0123456789ABCDEFULL);
+
+        // 2. RtlSecondsSince1980ToTime <-> RtlTimeToSecondsSince1980
+        int64_t t1980 = 0LL, t2026 = 0LL;
+        RtlSecondsSince1980ToTime(0u, &t1980);
+        RtlSecondsSince1980ToTime(1451692800u, &t2026); // 2026-01-01T00:00:00Z - 1980-01-01T00:00:00Z
+        uint32_t sec0 = 99u, sec26 = 0u, secPre = 0u;
+        uint8_t ok0 = RtlTimeToSecondsSince1980(&t1980, &sec0);
+        uint8_t ok26 = RtlTimeToSecondsSince1980(&t2026, &sec26);
+        int64_t t1970 = 116444736000000000LL; // Pre-1980 must fail!
+        uint8_t okPre = RtlTimeToSecondsSince1980(&t1970, &secPre);
+        bool epOk = (t1980 == 119600064000000000LL && ok0 == 1u && sec0 == 0u && okPre == 0u);
+        bool rtOk = (ok26 == 1u && sec26 == 1451692800u);
+
+        // 3. RtlSetBit / RtlTestBit / RtlClearBit + RtlFindNextForwardRunClear
+        uint32_t bmBuf[2]{}; // 64 bits
+        micant::abi::MicaRtlBitMap bm{};
+        RtlInitializeBitMap(&bm, bmBuf, 64u);
+        // Set bits 0..4, 10..15, 25..63 -> Clear runs are [5..9] (len 5) and [16..24] (len 9)
+        for (uint32_t i = 0u; i <= 4u; ++i) RtlSetBit(&bm, i);
+        for (uint32_t i = 10u; i <= 15u; ++i) RtlSetBit(&bm, i);
+        for (uint32_t i = 25u; i < 64u; ++i) RtlSetBit(&bm, i);
+        RtlSetBit(&bm, 7u);
+        uint8_t t7Set = RtlTestBit(&bm, 7u);
+        RtlClearBit(&bm, 7u);
+        uint8_t t7Clr = RtlTestBit(&bm, 7u);
+        uint8_t tOob  = RtlTestBit(&bm, 99u);
+        bool bitOpsOk = (t7Set == 1u && t7Clr == 0u && RtlTestBit(&bm, 0u) == 1u &&
+                         RtlTestBit(&bm, 12u) == 1u && tOob == 0u);
+
+        uint32_t r1Start = 0u, r2Start = 0u, r3Start = 0u;
+        uint32_t r1Len = RtlFindNextForwardRunClear(&bm, 0u, &r1Start);
+        uint32_t r2Len = RtlFindNextForwardRunClear(&bm, r1Start + r1Len, &r2Start);
+        uint32_t r3Len = RtlFindNextForwardRunClear(&bm, r2Start + r2Len, &r3Start);
+        bool runOk = (r1Start == 5u && r1Len == 5u && r2Start == 16u && r2Len == 9u && r3Len == 0u);
+
+        auto* out = static_cast<micant::abi::MicaM89WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic               = micant::abi::MICA_M89_MAGIC;
+        out->wdkExportCount      = 344u;
+        out->byteSwap16_64Ok     = swapOk ? 1u : 0u;
+        out->time1980EpochOk     = epOk ? 1u : 0u;
+        out->time1980RoundtripOk = rtOk ? 1u : 0u;
+        out->bitSetTestClearOk   = bitOpsOk ? 1u : 0u;
+        out->forwardRunClearOk   = runOk ? 1u : 0u;
+        out->run1Start           = r1Start;
+        out->run1Len             = r1Len;
+        out->run2Start           = r2Start;
+        out->run2Len             = r2Len;
+        out->wdkCallsTotal       = 68u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM89WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }
