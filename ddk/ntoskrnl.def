@@ -608,3 +608,11 @@ EXPORTS
     IoFreeMapRegisters
     IoGetBootDiskInformation
     IoAllocateDriverObjectExtension
+    IoGetDriverObjectExtension
+    IoQueryFileDosDeviceName
+    IoVerifyVolume
+    IoCreateUnprotectedSymbolicLink
+    MmAllocateContiguousMemorySpecifyCache
+    MmFreeContiguousMemorySpecifyCache
+    MmBuildMdlForNonPagedPool
+    ExInitializePagedLookasideList

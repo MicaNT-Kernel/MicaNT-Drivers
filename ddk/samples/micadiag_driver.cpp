@@ -981,6 +981,15 @@ __declspec(dllimport) void                        IoFreeAdapterChannel(micant::a
 __declspec(dllimport) void                        IoFreeMapRegisters(micant::abi::MicaDmaAdapter* adapter, void* mapRegBase, uint32_t numRegs) noexcept;
 __declspec(dllimport) int32_t                     IoGetBootDiskInformation(micant::abi::MicaBootDiskInfo* info, uint32_t size) noexcept;
 __declspec(dllimport) int32_t                     IoAllocateDriverObjectExtension(void* drvObj, void* clientId, uint32_t extSize, void** outExt) noexcept;
+// Milestone 123: 616-Export Unique WDK (+8 DriverExt/DosName/VolVerify/CacheMem/Mdl/PagedLookaside -> 612 micadiag.sys IAT!)
+__declspec(dllimport) void*                       IoGetDriverObjectExtension(void* drvObj, void* clientId) noexcept;
+__declspec(dllimport) int32_t                     IoQueryFileDosDeviceName(void* fileObj, void** objectNameInfo) noexcept;
+__declspec(dllimport) int32_t                     IoVerifyVolume(void* devObj, uint8_t allowRawMount) noexcept;
+__declspec(dllimport) int32_t                     IoCreateUnprotectedSymbolicLink(const micant::abi::MicaDdkUnicodeString* symLinkName, const micant::abi::MicaDdkUnicodeString* deviceName) noexcept;
+__declspec(dllimport) void*                       MmAllocateContiguousMemorySpecifyCache(size_t numBytes, int64_t lowestPa, int64_t highestPa, int64_t boundary, uint32_t cacheType) noexcept;
+__declspec(dllimport) void                        MmFreeContiguousMemorySpecifyCache(void* baseAddr, size_t numBytes, uint32_t cacheType) noexcept;
+__declspec(dllimport) void                        MmBuildMdlForNonPagedPool(micant::abi::MicaWdkMdl* mdl) noexcept;
+__declspec(dllimport) void                        ExInitializePagedLookasideList(micant::abi::MicaPagedLookaside* lookaside, void* allocFn, void* freeFn, uint32_t flags, size_t size, uint32_t tag, uint16_t depth) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -7213,6 +7222,63 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM122WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M123_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM123WdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 8 new Milestone 123 616 Ring-0 WDK Exports (608 -> 616 WDK, 612 micadiag.sys IAT!)
+        uint32_t dummyDrv = 0x123u, dummyClient = 0x55u, dummyFile = 0x77u;
+        void* extPtr = IoGetDriverObjectExtension(&dummyDrv, &dummyClient);
+        void* dosInfoPtr = nullptr;
+        int32_t stDos = IoQueryFileDosDeviceName(&dummyFile, &dosInfoPtr);
+        uint32_t dosLen = 0u;
+        if (stDos == 0 && dosInfoPtr) {
+            auto* us = static_cast<const micant::abi::MicaDdkUnicodeString*>(dosInfoPtr);
+            dosLen = us->length;
+        }
+        bool drvExtAndDosOk = (extPtr != nullptr && stDos == 0 && dosLen == 18u);
+
+        int32_t stVer = IoVerifyVolume(&dummyDrv, 1u);
+        uint16_t symChars[] = { '\\','D','o','s','1','2','3',0 };
+        uint16_t devChars[] = { '\\','D','e','v','1','2','3',0 };
+        micant::abi::MicaDdkUnicodeString symU{ 14u, 16u, 0u, symChars };
+        micant::abi::MicaDdkUnicodeString devU{ 14u, 16u, 0u, devChars };
+        int32_t stSym = IoCreateUnprotectedSymbolicLink(&symU, &devU);
+        bool volAndSymOk = (stVer == 0 && stSym == 0);
+
+        void* contigMem = MmAllocateContiguousMemorySpecifyCache(1024u, 0LL, 0xFFFFFFFFLL, 0LL, 1u);
+        micant::abi::MicaWdkMdl localMdl{};
+        MmBuildMdlForNonPagedPool(&localMdl);
+        MmFreeContiguousMemorySpecifyCache(contigMem, 1024u, 1u);
+        bool cacheMemAndMdlOk = (contigMem != nullptr && (localMdl.flags & 0x0004u) != 0u);
+
+        micant::abi::MicaPagedLookaside pla{};
+        ExInitializePagedLookasideList(&pla, nullptr, nullptr, 0u, 128u, 0x3332314Du, 8u);
+        bool pagedLookasideOk = (pla.magic == 0x504C414Cu && pla.size == 128u && pla.tag == 0x3332314Du && pla.depth == 8u);
+
+        auto* out = static_cast<micant::abi::MicaM123WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic            = micant::abi::MICA_M123_MAGIC;
+        out->statusCode       = (drvExtAndDosOk && volAndSymOk && cacheMemAndMdlOk && pagedLookasideOk) ? 0u : 1u;
+        out->drvExtAndDosOk   = drvExtAndDosOk ? 1u : 0u;
+        out->volAndSymOk      = volAndSymOk ? 1u : 0u;
+        out->cacheMemAndMdlOk = cacheMemAndMdlOk ? 1u : 0u;
+        out->pagedLookasideOk = pagedLookasideOk ? 1u : 0u;
+        out->dosNameLen       = dosLen;
+        out->wdkCallCount     = 8u;
+        out->wdkExportCount   = 616u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM123WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }
