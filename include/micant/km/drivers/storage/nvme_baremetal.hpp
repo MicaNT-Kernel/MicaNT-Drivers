@@ -531,6 +531,26 @@ public:
         __atomic_fetch_add(&m_msiIrqCount, 1ULL, __ATOMIC_ACQ_REL);
     }
 
+    /**
+     * @brief Milestone 129: Single-sector NVMe DMA Read directly into caller physical address
+     *        for live hardware Intel VT-d IOMMU isolation & FRCD_REG fault trapping verification.
+     */
+    bool probeDmaReadToPhys(uint64_t lba, uint64_t dstPhys) noexcept {
+        if (!m_online || dstPhys == 0ULL) return false;
+        uint64_t flags = lockIrqSave();
+        NvmeSqe cmd{};
+        cmd.opcode = NVME_NVM_READ;
+        cmd.nsid   = 1;
+        cmd.prp1   = dstPhys;
+        cmd.prp2   = 0;
+        cmd.cdw10  = static_cast<uint32_t>(lba & 0xFFFFFFFFu);
+        cmd.cdw11  = static_cast<uint32_t>(lba >> 32);
+        cmd.cdw12  = 0u; // 1 sector
+        bool ok = submitIo(cmd);
+        unlockIrqRestore(flags);
+        return ok;
+    }
+
     bool readSectors(uint64_t startLba, uint16_t count, void* dst) noexcept {
         if (!m_online || !dst || count == 0) return false;
         uint64_t flags = lockIrqSave();

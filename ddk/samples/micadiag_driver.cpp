@@ -21,6 +21,7 @@
 #include "micant/shared/abi/win32k_dwm.hpp"
 #include "micant/shared/abi/storage_stack.hpp"
 #include "micant/shared/abi/uefi_hardening128.hpp"
+#include "micant/shared/abi/hal_hardening129.hpp"
 
 extern "C" {
 __declspec(dllimport) int32_t  DbgPrint(const char* msg) noexcept;
@@ -1036,6 +1037,15 @@ __declspec(dllimport) uint8_t                     HalQueryRealTimeClock(void* ti
 __declspec(dllimport) void                        HalReturnToFirmware(uint32_t routine) noexcept;
 __declspec(dllimport) void                        KeFlushWriteBuffer() noexcept;
 __declspec(dllimport) uint8_t                     KeInvalidateAllCaches() noexcept;
+// Milestone 129: 664-Export Unique WDK (+8 Deep HAL, VT-d IOMMU, Interrupt Vector & WHEA/NMI Exports -> 660 micadiag.sys IAT!)
+__declspec(dllimport) uint8_t                     HalTranslateBusAddress(uint32_t ifaceType, uint32_t busNum, int64_t busAddr, uint32_t* addrSpace, int64_t* translatedAddr) noexcept;
+__declspec(dllimport) uint32_t                    HalGetInterruptVector(uint32_t ifaceType, uint32_t busNum, uint32_t busLevel, uint32_t busVec, uint8_t* irql, uint64_t* affinity) noexcept;
+__declspec(dllimport) uint8_t                     HalEnableSystemInterrupt(uint32_t vector, uint8_t irql, uint32_t mode) noexcept;
+__declspec(dllimport) void                        HalDisableSystemInterrupt(uint32_t vector, uint8_t irql) noexcept;
+__declspec(dllimport) micant::abi::MicaDmaAdapter* HalGetAdapter(const void* devDesc, uint32_t* numMapRegs) noexcept;
+__declspec(dllimport) int32_t                     WheaReportHwError(const micant::abi::MicaWheaErrorPacket* pkt) noexcept;
+__declspec(dllimport) void*                       KeRegisterNmiCallback(uint8_t (*cb)(void*, uint8_t) noexcept, void* ctx) noexcept;
+__declspec(dllimport) int32_t                     KeDeregisterNmiCallback(void* handle) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -7608,6 +7618,76 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM128WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M129_HAL_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM129WdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 8 new Milestone 129 Deep HAL/IOMMU/WHEA Ring-0 WDK Exports (656 -> 664 WDK, 660 micadiag.sys IAT!)
+        uint32_t addrSpace = 1u;
+        int64_t  transPhys = 0LL;
+        uint8_t  trOk = HalTranslateBusAddress(5u /*PCIBus*/, 0u, 0xFEBD0000LL, &addrSpace, &transPhys);
+        bool translateBusOk = (trOk != 0u && addrSpace == 0u && transPhys == 0xFEBD0000LL);
+
+        uint8_t  dirql = 0u;
+        uint64_t aff   = 0ULL;
+        uint32_t vec   = HalGetInterruptVector(5u, 0u, 6u, 6u, &dirql, &aff);
+        uint8_t  enOk  = HalEnableSystemInterrupt(vec, dirql, 0u);
+        HalDisableSystemInterrupt(vec, dirql);
+        bool irqVectorOk = (vec == 0x56u && dirql == 5u && aff == 0x0FULL && enOk != 0u);
+
+        uint32_t mapRegs = 0u;
+        micant::abi::MicaDmaAdapter* adapter = HalGetAdapter(nullptr, &mapRegs);
+        bool halAdapterOk = (adapter != nullptr && mapRegs >= 16u);
+
+        micant::abi::MicaWheaErrorPacket wpkt{};
+        wpkt.signature     = 0x57484541u; // 'WHEA'
+        wpkt.version       = 2u;
+        wpkt.length        = sizeof(wpkt);
+        wpkt.errorType     = 0u; // Processor MCA
+        wpkt.errorSeverity = 2u; // Corrected
+        wpkt.errorSourceId = 1u;
+        wpkt.bankIndex     = 1u;
+        wpkt.mcaStatus     = 0x9000000000000001ULL;
+        wpkt.apicId        = KeGetCurrentProcessorNumber();
+        int32_t wheaSt     = WheaReportHwError(&wpkt);
+        bool wheaReportOk  = (wheaSt == 0);
+
+        auto diagNmiCb = [](void* /*ctx*/, uint8_t /*handled*/) noexcept -> uint8_t { return 1u; };
+        void* nmiH = KeRegisterNmiCallback(diagNmiCb, nullptr);
+        int32_t deregSt = nmiH ? KeDeregisterNmiCallback(nmiH) : -1;
+        bool nmiCallbackOk = (nmiH != nullptr && deregSt == 0);
+
+        micant::abi::MicaDdkIommuInfo iommuInfo{};
+        (void)HalQueryIommuInfo(&iommuInfo);
+        bool vtdTesActive = ((iommuInfo.gstsReg & (1u << 31)) != 0u);
+
+        auto* out = static_cast<micant::abi::MicaM129WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic          = micant::abi::MICA_M129_HAL_MAGIC;
+        out->statusCode     = (translateBusOk && irqVectorOk && halAdapterOk && wheaReportOk && nmiCallbackOk && vtdTesActive) ? 0u : 1u;
+        out->translateBusOk = translateBusOk ? 1u : 0u;
+        out->irqVectorOk    = irqVectorOk ? 1u : 0u;
+        out->halAdapterOk   = halAdapterOk ? 1u : 0u;
+        out->wheaReportOk   = wheaReportOk ? 1u : 0u;
+        out->nmiCallbackOk  = nmiCallbackOk ? 1u : 0u;
+        out->vtdTesActive   = vtdTesActive ? 1u : 0u;
+        out->translatedPhys = static_cast<uint64_t>(transPhys);
+        out->assignedVector = vec;
+        out->activeNmiAfter = 0u;
+        out->wdkCallCount   = 9u;
+        out->wdkExportCount = 664u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM129WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }

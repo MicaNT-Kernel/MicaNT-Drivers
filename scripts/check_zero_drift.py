@@ -90,6 +90,7 @@ REQUIRED_CANONICAL_FILES = [
     "include/micant/shared/abi/dx938_mfp_bcprim_xiuap126.hpp",
     "include/micant/shared/abi/dx1143_dml_dx1043_cbase127.hpp",
     "include/micant/shared/abi/uefi_hardening128.hpp",
+    "include/micant/shared/abi/hal_hardening129.hpp",
     "include/micant/shared/prismx_rt.hpp",
     "include/micant/shared/ntdef.hpp",
     "include/micant/shared/ntstatus.hpp",

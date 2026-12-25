@@ -656,3 +656,11 @@ EXPORTS
     HalReturnToFirmware
     KeFlushWriteBuffer
     KeInvalidateAllCaches
+    HalTranslateBusAddress
+    HalGetInterruptVector
+    HalEnableSystemInterrupt
+    HalDisableSystemInterrupt
+    HalGetAdapter
+    WheaReportHwError
+    KeRegisterNmiCallback
+    KeDeregisterNmiCallback
