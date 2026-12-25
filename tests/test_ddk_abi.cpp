@@ -726,7 +726,22 @@ void Test_Milestone90_RasNormCmsVhd90_And_352Wdk_ABI() {
     TEST_ASSERT(sizeof(MicaRasNormCmsVhdOpReq) == 256u, "MicaRasNormCmsVhdOpReq must be 256 bytes");
     TEST_ASSERT(sizeof(MicaM90Telemetry) == 96u, "MicaM90Telemetry must be 96 bytes");
     TEST_ASSERT(sizeof(MicaM90WdkAuditReply) == 64u, "MicaM90WdkAuditReply must be 64 bytes");
-    TEST_ASSERT(MICA_APISET_CONTRACT_COUNT == 89u, "API-Set v6 count must be 89");
+    TEST_ASSERT(MICA_APISET_CONTRACT_COUNT >= 89u, "API-Set v6 count must be >= 89");
+}
+
+void Test_Milestone91_GlD3d9DiImg91_And_360Wdk_ABI() {
+    using namespace micant::abi;
+    TEST_ASSERT(MICA_M91_MAGIC == 0x4D393130u, "M910 magic mismatch");
+    TEST_ASSERT(MICA_IOCTL_DIAG_M91_WDK_AUDIT == 0x00220134u, "M91 IOCTL code mismatch");
+    TEST_ASSERT(MICA_WGL_HANDLE_TAG == 0xAA000000ULL, "WGL handle tag mismatch");
+    TEST_ASSERT(MICA_D3D9_HANDLE_TAG == 0xAC000000ULL, "D3D9 handle tag mismatch");
+    TEST_ASSERT(MICA_DINPUT_HANDLE_TAG == 0xAE000000ULL, "DINPUT handle tag mismatch");
+    TEST_ASSERT(sizeof(MicaRtlBitMapRun) == 8u, "MicaRtlBitMapRun must be 8 bytes");
+    TEST_ASSERT(sizeof(MicaDdkLuid) == 8u, "MicaDdkLuid must be 8 bytes");
+    TEST_ASSERT(sizeof(MicaGlD3d9DiImgOpReq) == 256u, "MicaGlD3d9DiImgOpReq must be 256 bytes");
+    TEST_ASSERT(sizeof(MicaM91Telemetry) == 96u, "MicaM91Telemetry must be 96 bytes");
+    TEST_ASSERT(sizeof(MicaM91WdkAuditReply) == 64u, "MicaM91WdkAuditReply must be 64 bytes");
+    TEST_ASSERT(MICA_APISET_CONTRACT_COUNT == 93u, "API-Set v6 count must be 93");
 }
 
 } // namespace
@@ -764,6 +779,7 @@ int main() {
     RUN_TEST(Test_Milestone88_NetWlanBth88_And_336Wdk_ABI);
     RUN_TEST(Test_Milestone89_HttpUrlCredScard89_And_344Wdk_ABI);
     RUN_TEST(Test_Milestone90_RasNormCmsVhd90_And_352Wdk_ABI);
+    RUN_TEST(Test_Milestone91_GlD3d9DiImg91_And_360Wdk_ABI);
 
     std::cout << "\n------------------------------------------------------------------------\n";
     std::cout << "Summary: " << g_Passed << " Passed, " << g_Failed << " Failed\n";

@@ -632,6 +632,24 @@ __declspec(dllimport) int32_t  RtlCharToInteger(const char* str, uint32_t base, 
 __declspec(dllimport) int32_t  RtlIntegerToChar(uint32_t value, uint32_t base, int32_t outputLength, char* str) noexcept;
 __declspec(dllimport) uint32_t RtlFindLastBackwardRunClear(const micant::abi::MicaRtlBitMap* bitMapHeader, uint32_t fromIndex, uint32_t* startingRunIndex) noexcept;
 __declspec(dllimport) void     RtlTimeToElapsedTimeFields(const int64_t* time, micant::abi::MicaTimeFields* timeFields) noexcept;
+// Milestone 91: Landmark 360-Export Unique WDK (+8 LUID, ZeroMem & RTL_BITMAP Range/Multi-Run -> 356 micadiag.sys IAT!)
+__declspec(dllimport) micant::abi::MicaDdkLuid RtlConvertLongToLuid(int32_t val) noexcept;
+__declspec(dllimport) micant::abi::MicaDdkLuid RtlConvertUlongToLuid(uint32_t val) noexcept;
+__declspec(dllimport) void     RtlCopyLuid(micant::abi::MicaDdkLuid* dst, const micant::abi::MicaDdkLuid* src) noexcept;
+__declspec(dllimport) uint8_t  RtlIsZeroMemory(const void* buf, size_t len) noexcept;
+__declspec(dllimport) void*    RtlSecureZeroMemory(void* ptr, size_t cnt) noexcept;
+__declspec(dllimport) uint32_t RtlFindClearRuns(
+    const micant::abi::MicaRtlBitMap* bitMapHeader,
+    micant::abi::MicaRtlBitMapRun* runArray,
+    uint32_t sizeOfRunArray,
+    uint8_t locateLongestRuns
+) noexcept;
+__declspec(dllimport) uint32_t RtlNumberOfSetBitsInRange(
+    const micant::abi::MicaRtlBitMap* bitMapHeader, uint32_t startingIndex, uint32_t length
+) noexcept;
+__declspec(dllimport) uint32_t RtlNumberOfClearBitsInRange(
+    const micant::abi::MicaRtlBitMap* bitMapHeader, uint32_t startingIndex, uint32_t length
+) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -4806,6 +4824,73 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM90WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    // Milestone 91: Landmark 360-Export Unique WDK Audit (+8 LUID, ZeroMem & RTL_BITMAP Range/Multi-Run -> 356 IAT!)
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M91_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM91WdkAuditReply)) {
+            irp->ioStatus.status      = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // 1. RtlConvertLongToLuid + RtlConvertUlongToLuid + RtlCopyLuid
+        auto lNeg = RtlConvertLongToLuid(-42);
+        auto lPos = RtlConvertUlongToLuid(0x9100360u);
+        micant::abi::MicaDdkLuid lCopy{};
+        RtlCopyLuid(&lCopy, &lPos);
+        bool luidOk = (lNeg.highPart == -1 && static_cast<int32_t>(lNeg.lowPart) == -42 &&
+                       lPos.highPart == 0 && lPos.lowPart == 0x9100360u &&
+                       lCopy.lowPart == lPos.lowPart && lCopy.highPart == 0);
+
+        // 2. RtlIsZeroMemory + RtlSecureZeroMemory
+        uint8_t secret[32]{};
+        for (size_t i = 0; i < sizeof(secret); ++i) secret[i] = static_cast<uint8_t>(0xA5u ^ i);
+        uint8_t beforeZero = RtlIsZeroMemory(secret, sizeof(secret));
+        void* zRet = RtlSecureZeroMemory(secret, sizeof(secret));
+        uint8_t afterZero  = RtlIsZeroMemory(secret, sizeof(secret));
+        bool zeroOk = (beforeZero == 0u && zRet == secret && afterZero == 1u);
+
+        // 3. RtlFindClearRuns (longest-first) + RtlNumberOfSetBitsInRange / RtlNumberOfClearBitsInRange
+        uint32_t bmBuf[2]{};
+        micant::abi::MicaRtlBitMap bm{};
+        RtlInitializeBitMap(&bm, bmBuf, 64u);
+        // Set bits: [0..4], [9..19], [32..39], [45..63] -> Clear runs: [5..8](4), [20..31](12), [40..44](5)
+        for (uint32_t i = 0u; i < 64u; ++i) {
+            if (i <= 4u || (i >= 9u && i <= 19u) || (i >= 32u && i <= 39u) || i >= 45u) RtlSetBit(&bm, i);
+        }
+        micant::abi::MicaRtlBitMapRun runs[4]{};
+        uint32_t runCnt = RtlFindClearRuns(&bm, runs, 4u, 1u); // longest-first!
+        bool runsOk = (runCnt == 3u && runs[0].startingIndex == 20u && runs[0].numberOfBits == 12u &&
+                       runs[1].startingIndex == 40u && runs[1].numberOfBits == 5u &&
+                       runs[2].startingIndex == 5u  && runs[2].numberOfBits == 4u);
+
+        // Range [16..47] (length 32): set=[16..19](4) + [32..39](8) + [45..47](3) = 15 set, 17 clear
+        uint32_t setInRange = RtlNumberOfSetBitsInRange(&bm, 16u, 32u);
+        uint32_t clrInRange = RtlNumberOfClearBitsInRange(&bm, 16u, 32u);
+        bool rangeOk = (setInRange == 15u && clrInRange == 17u);
+
+        auto* out = static_cast<micant::abi::MicaM91WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic           = micant::abi::MICA_M91_MAGIC;
+        out->wdkExportCount  = 360u;
+        out->luidOpsOk       = luidOk ? 1u : 0u;
+        out->zeroMemOpsOk    = zeroOk ? 1u : 0u;
+        out->clearRunsOk     = runsOk ? 1u : 0u;
+        out->rangeBitsOk     = rangeOk ? 1u : 0u;
+        out->clearRunCount   = runCnt;
+        out->run0Start       = runs[0].startingIndex;
+        out->run0Len         = runs[0].numberOfBits;
+        out->rangeSetCount   = setInRange;
+        out->rangeClearCount = clrInRange;
+        out->wdkCallsTotal   = 9u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM91WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }

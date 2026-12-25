@@ -36,6 +36,7 @@
 #include "micant/shared/abi/net_wlan_bth88.hpp"
 #include "micant/shared/abi/http_url_cred_scard89.hpp"
 #include "micant/shared/abi/ras_norm_cms_vhd90.hpp"
+#include "micant/shared/abi/gl_d3d9_di_img91.hpp"
 
 namespace micant::abi {
 

@@ -352,3 +352,11 @@ EXPORTS
     RtlIntegerToChar
     RtlFindLastBackwardRunClear
     RtlTimeToElapsedTimeFields
+    RtlConvertLongToLuid
+    RtlConvertUlongToLuid
+    RtlCopyLuid
+    RtlIsZeroMemory
+    RtlSecureZeroMemory
+    RtlFindClearRuns
+    RtlNumberOfSetBitsInRange
+    RtlNumberOfClearBitsInRange
