@@ -59,6 +59,7 @@
 #include "micant/shared/abi/p2pg_mpr_dp_dh6_111.hpp"
 #include "micant/shared/abi/ks_dbg_avi_rns112.hpp"
 #include "micant/shared/abi/rtm_pat_mapi_xi9_113.hpp"
+#include "micant/shared/abi/xaudio_d3dc43_xi3_sspi114.hpp"
 
 namespace micant::abi {
 

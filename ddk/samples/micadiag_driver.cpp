@@ -886,6 +886,18 @@ __declspec(dllimport) uint32_t                    IoGetRequestorProcessId(const 
 __declspec(dllimport) void                        IoReuseIrp(micant::abi::MicaIrp* irp, int32_t status) noexcept;
 __declspec(dllimport) uint8_t                     IoCancelIrp(micant::abi::MicaIrp* irp) noexcept;
 __declspec(dllimport) uint64_t                    PsGetThreadId(void* thread) noexcept;
+__declspec(dllimport) void*                       ExAllocatePool(uint32_t poolType, size_t bytes) noexcept;
+__declspec(dllimport) void*                       MmMapLockedPages(micant::abi::MicaWdkMdl* mdl, uint8_t accessMode) noexcept;
+__declspec(dllimport) void                        MmUnmapLockedPages(void* baseAddress, micant::abi::MicaWdkMdl* mdl) noexcept;
+__declspec(dllimport) int32_t                     IoRegisterShutdownNotification(micant::abi::MicaDeviceObject* devObj) noexcept;
+__declspec(dllimport) void                        IoUnregisterShutdownNotification(micant::abi::MicaDeviceObject* devObj) noexcept;
+__declspec(dllimport) int32_t                     PoRequestPowerIrp(
+    micant::abi::MicaDeviceObject* devObj, uint8_t minorFn, uint32_t powerState,
+    void (*completionFn)(micant::abi::MicaDeviceObject*, uint8_t, uint32_t, void*, micant::abi::MicaIoStatusBlock*) noexcept,
+    void* context, micant::abi::MicaIrp** pIrp
+) noexcept;
+__declspec(dllimport) void                        PoStartNextPowerIrp(micant::abi::MicaIrp* irp) noexcept;
+__declspec(dllimport) uint32_t                    ExInterlockedAddUlong(uint32_t* addend, uint32_t increment, volatile uint64_t* lock) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -6595,6 +6607,69 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM113WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M114_WDK_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM114WdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 8 new Milestone 114 LANDMARK 544 Ring-0 WDK Exports (536 -> 544 WDK, 540 micadiag.sys IAT!)
+        void* pLegacy = ExAllocatePool(0u, 64u);
+        if (pLegacy) *static_cast<uint32_t*>(pLegacy) = 0x114u;
+        bool poolOk = (pLegacy != nullptr && *static_cast<uint32_t*>(pLegacy) == 0x114u);
+        if (pLegacy) ExFreePool(pLegacy);
+
+        micant::abi::MicaWdkMdl mdl{};
+        mdl.magic      = 0x4D444C36u;
+        mdl.startVa    = 0xFFFFFA8000200000ULL;
+        mdl.byteOffset = 0x100u;
+        mdl.byteCount  = 4096u;
+        void* mappedVa = MmMapLockedPages(&mdl, 0u);
+        bool mapOk = (reinterpret_cast<uint64_t>(mappedVa) == 0xFFFFFA8000200100ULL && (mdl.flags & 0x01u) != 0u);
+        MmUnmapLockedPages(mappedVa, &mdl);
+        bool legacyPoolMdlOk = (poolOk && mapOk && (mdl.flags & 0x01u) == 0u);
+
+        int32_t regSt = IoRegisterShutdownNotification(dev);
+        IoUnregisterShutdownNotification(dev);
+        bool shutdownNotifyOk = (regSt == 0);
+
+        uint32_t poDone = 0u;
+        auto poComp = [](micant::abi::MicaDeviceObject* /*d*/, uint8_t minor, uint32_t ps, void* ctx, micant::abi::MicaIoStatusBlock* iosb) noexcept {
+            if (ctx && minor == 2u && ps == 1u && iosb && iosb->status == 0) {
+                *static_cast<uint32_t*>(ctx) = 0x114u;
+            }
+        };
+        int32_t poSt = PoRequestPowerIrp(dev, 2u, 1u, poComp, &poDone, nullptr);
+        micant::abi::MicaIrp poIrp{};
+        PoStartNextPowerIrp(&poIrp);
+        bool powerIrpOk = (poSt == 0 && poDone == 0x114u && (poIrp.flags & 0x10u) != 0u);
+
+        uint32_t acc = 100u;
+        volatile uint64_t addLock = 0ULL;
+        uint32_t oldVal = ExInterlockedAddUlong(&acc, 70u, &addLock);
+        bool interlockedAddOk = (oldVal == 100u && acc == 170u);
+
+        auto* out = static_cast<micant::abi::MicaM114WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic            = micant::abi::MICA_M114_MAGIC;
+        out->statusCode       = (legacyPoolMdlOk && shutdownNotifyOk && powerIrpOk && interlockedAddOk) ? 0u : 1u;
+        out->legacyPoolMdlOk  = legacyPoolMdlOk ? 1u : 0u;
+        out->shutdownNotifyOk = shutdownNotifyOk ? 1u : 0u;
+        out->powerIrpOk       = powerIrpOk ? 1u : 0u;
+        out->interlockedAddOk = interlockedAddOk ? 1u : 0u;
+        out->addResultVal     = acc;
+        out->wdkCallCount     = 8u;
+        out->wdkExportCount   = 544u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM114WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }

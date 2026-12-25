@@ -536,3 +536,11 @@ EXPORTS
     IoReuseIrp
     IoCancelIrp
     PsGetThreadId
+    ExAllocatePool
+    MmMapLockedPages
+    MmUnmapLockedPages
+    IoRegisterShutdownNotification
+    IoUnregisterShutdownNotification
+    PoRequestPowerIrp
+    PoStartNextPowerIrp
+    ExInterlockedAddUlong
