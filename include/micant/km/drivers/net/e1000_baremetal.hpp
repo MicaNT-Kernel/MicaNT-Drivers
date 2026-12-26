@@ -1804,6 +1804,53 @@ public:
         return true;
     }
 
+    /**
+     * @brief Milestone 132: Arm Intel e1000e PCIe MSI in Intel VT-d Remappable Format
+     *        (MsgAddr = 0xFEE00010 | (Handle << 5), MsgData = 0 with SHV=0).
+     */
+    bool enableMsiInterruptsRemappable(uint32_t remappableMsgAddr, uint8_t logicalVector = 0x43) noexcept {
+        if (!m_initialized || !m_mmio) return false;
+        uint32_t cmdStatus = pciRead32(m_pciBus, m_pciDev, m_pciFunc, 0x04);
+        if (((cmdStatus >> 16) & 0x0010u) == 0) return false;
+
+        uint8_t capPtr = static_cast<uint8_t>(pciRead32(m_pciBus, m_pciDev, m_pciFunc, 0x34) & 0xFCu);
+        uint8_t msiCap = 0;
+        for (int hops = 0; hops < 48 && capPtr >= 0x40u; ++hops) {
+            uint32_t hdr = pciRead32(m_pciBus, m_pciDev, m_pciFunc, capPtr);
+            uint8_t capId = static_cast<uint8_t>(hdr & 0xFFu);
+            if (capId == 0x05u) {
+                msiCap = capPtr;
+                break;
+            }
+            capPtr = static_cast<uint8_t>((hdr >> 8) & 0xFCu);
+        }
+        if (msiCap == 0) return false;
+
+        uint32_t capDw0 = pciRead32(m_pciBus, m_pciDev, m_pciFunc, msiCap);
+        uint16_t msgCtrl = static_cast<uint16_t>((capDw0 >> 16) & 0xFFFFu);
+        bool is64 = (msgCtrl & 0x0080u) != 0;
+
+        pciWrite32(m_pciBus, m_pciDev, m_pciFunc, static_cast<uint8_t>(msiCap + 4), remappableMsgAddr);
+        if (is64) {
+            pciWrite32(m_pciBus, m_pciDev, m_pciFunc, static_cast<uint8_t>(msiCap + 8), 0u);
+            pciWrite32(m_pciBus, m_pciDev, m_pciFunc, static_cast<uint8_t>(msiCap + 12), 0u);
+        } else {
+            pciWrite32(m_pciBus, m_pciDev, m_pciFunc, static_cast<uint8_t>(msiCap + 8), 0u);
+        }
+
+        msgCtrl = static_cast<uint16_t>((msgCtrl & ~0x0070u) | 0x0001u);
+        capDw0 = (capDw0 & 0x0000FFFFu) | (static_cast<uint32_t>(msgCtrl) << 16);
+        pciWrite32(m_pciBus, m_pciDev, m_pciFunc, msiCap, capDw0);
+        pciWrite32(m_pciBus, m_pciDev, m_pciFunc, 0x04, (cmdStatus & 0xFFFFu) | 0x0406u);
+
+        (void)rd32(REG_ICR);
+        wr32(REG_IMS, 0x00000095u);
+
+        m_msiEnabled = true;
+        m_msiVector  = logicalVector;
+        return true;
+    }
+
     void onMsiInterrupt() noexcept {
         uint32_t icr = 0;
         if (m_mmio) {

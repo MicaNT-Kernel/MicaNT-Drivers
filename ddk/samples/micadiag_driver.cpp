@@ -24,6 +24,7 @@
 #include "micant/shared/abi/hal_hardening129.hpp"
 #include "micant/shared/abi/cpusec_hardening130.hpp"
 #include "micant/shared/abi/uefi_closure131.hpp"
+#include "micant/shared/abi/hal_closure132.hpp"
 
 extern "C" {
 __declspec(dllimport) int32_t  DbgPrint(const char* msg) noexcept;
@@ -1066,6 +1067,15 @@ __declspec(dllimport) void                        PoSetHiberRange(void* memMap, 
 __declspec(dllimport) void*                       PoRegisterSystemState(void* stateHandle, uint32_t flags) noexcept;
 __declspec(dllimport) void                        HalQueryDisplayParameters(uint32_t* widthChars, uint32_t* heightChars, uint32_t* cursorCol, uint32_t* cursorRow) noexcept;
 __declspec(dllimport) int32_t                     ExQueryBootEntropyInformation(uint8_t* outBuf, uint32_t bufLen, uint32_t* outBytes) noexcept;
+// Milestone 132: +8 Authentic Hardware HAL / IOMMU Domain / ACPI FACS / Watchdog WDK Imports (676 -> 684 IAT!)
+__declspec(dllimport) int32_t                     HalAllocateHardwareCounters(const void* groupAff, uint32_t groupCount, const void* resourceList, void** outHandle) noexcept;
+__declspec(dllimport) int32_t                     HalFreeHardwareCounters(void* counterHandle) noexcept;
+__declspec(dllimport) int32_t                     IoGetIommuInterfaceEx(uint32_t version, uint64_t flags, uint32_t* outTypeAndCaps) noexcept;
+__declspec(dllimport) int32_t                     IommuDomainCreate(uint8_t isPassthrough, void** outDomainHandle) noexcept;
+__declspec(dllimport) int32_t                     IommuMapLogicalRange(void* domainHandle, uint32_t permissions, uint64_t physAddr, uint64_t length, uint64_t* outLogicalAddr) noexcept;
+__declspec(dllimport) int32_t                     IommuFlushDomain(void* domainHandle) noexcept;
+__declspec(dllimport) int32_t                     HalQueryAcpiWakeVector(uint64_t* outFacsPhys, uint64_t* outWakeVector, uint32_t* outFacsVer) noexcept;
+__declspec(dllimport) int32_t                     KeQueryWatchdogTimerInformation(uint32_t* outActive, uint32_t* outReloadCount, uint64_t* outMmioPhys) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -7833,6 +7843,64 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM131WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M132_HAL_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM132WdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 8 new Milestone 132 HAL / IOMMU / ACPI FACS / Watchdog WDK Exports (680 -> 688 WDK, 684 IAT!)
+        void* hwCntHandle = nullptr;
+        int32_t hc1 = HalAllocateHardwareCounters(nullptr, 1u, nullptr, &hwCntHandle);
+        int32_t hc2 = (hc1 == 0 && hwCntHandle) ? HalFreeHardwareCounters(hwCntHandle) : static_cast<int32_t>(0xC0000001u);
+        bool hwCountersOk = (hc1 == 0 && hc2 == 0);
+
+        uint32_t iommuCaps = 0u;
+        int32_t ioIf = IoGetIommuInterfaceEx(2u, 0ULL, &iommuCaps);
+        bool iommuIfaceOk = (ioIf == 0 && (iommuCaps & 0xFFu) != 0u);
+
+        void* domHandle = nullptr;
+        uint64_t mappedIova = 0ULL;
+        int32_t d1 = IommuDomainCreate(0u, &domHandle);
+        int32_t d2 = (d1 == 0 && domHandle) ? IommuMapLogicalRange(domHandle, 3u, 0x00100000ULL, 4096ULL, &mappedIova) : static_cast<int32_t>(0xC0000001u);
+        int32_t d3 = (d2 == 0 && domHandle) ? IommuFlushDomain(domHandle) : static_cast<int32_t>(0xC0000001u);
+        bool iommuDomainOk = (d1 == 0 && d2 == 0 && d3 == 0 && mappedIova != 0ULL);
+
+        uint64_t facsPhys = 0ULL, wakeVec = 0ULL;
+        uint32_t facsVer = 0u;
+        int32_t fk = HalQueryAcpiWakeVector(&facsPhys, &wakeVec, &facsVer);
+        bool acpiWakeVecOk = (fk == 0 && facsPhys != 0ULL);
+
+        uint32_t wdtAct = 0u, wdtRel = 0u;
+        uint64_t wdtMmio = 0ULL;
+        int32_t wk = KeQueryWatchdogTimerInformation(&wdtAct, &wdtRel, &wdtMmio);
+        bool watchdogInfoOk = (wk == 0 && wdtAct == 1u && wdtRel >= 2u && wdtMmio != 0ULL);
+
+        auto* out = static_cast<micant::abi::MicaM132WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic          = micant::abi::MICA_M132_HAL_MAGIC;
+        out->statusCode     = (hwCountersOk && iommuIfaceOk && iommuDomainOk && acpiWakeVecOk && watchdogInfoOk) ? 0u : 1u;
+        out->hwCountersOk   = hwCountersOk ? 1u : 0u;
+        out->iommuIfaceOk   = iommuIfaceOk ? 1u : 0u;
+        out->iommuDomainOk  = iommuDomainOk ? 1u : 0u;
+        out->acpiWakeVecOk  = acpiWakeVecOk ? 1u : 0u;
+        out->watchdogInfoOk = watchdogInfoOk ? 1u : 0u;
+        out->iommuType      = iommuCaps & 0xFFu;
+        out->facsPhys       = facsPhys;
+        out->wdtReloads     = wdtRel;
+        out->qiCompletions  = (iommuCaps >> 8) & 0xFFu;
+        out->wdkCallCount   = 8u;
+        out->wdkExportCount = 688u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM132WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }

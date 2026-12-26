@@ -680,3 +680,11 @@ EXPORTS
     PoRegisterSystemState
     HalQueryDisplayParameters
     ExQueryBootEntropyInformation
+    HalAllocateHardwareCounters
+    HalFreeHardwareCounters
+    IoGetIommuInterfaceEx
+    IommuDomainCreate
+    IommuMapLogicalRange
+    IommuFlushDomain
+    HalQueryAcpiWakeVector
+    KeQueryWatchdogTimerInformation

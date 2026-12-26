@@ -527,6 +527,73 @@ public:
         return false;
     }
 
+    /**
+     * @brief Milestone 132: Reprogram NVMe PCIe MSI-X / MSI into Intel VT-d Remappable Interrupt Format
+     *        (MsgAddr = 0xFEE00010 | (Handle << 5), MsgData = 0 with SHV=0).
+     */
+    bool enableMsiInterruptsRemappable(uint32_t remappableMsgAddr, uint8_t logicalVector = 0x42) noexcept {
+        if (!m_online || m_mmioBase == 0) return false;
+        uint32_t cmdStatus = pciRead32(m_pciBus, m_pciDev, m_pciFunc, 0x04);
+        if ((cmdStatus & (1u << 20)) == 0) return false;
+
+        uint8_t capPtr = static_cast<uint8_t>(pciRead32(m_pciBus, m_pciDev, m_pciFunc, 0x34) & 0xFCu);
+        uint8_t msixCap = 0;
+        uint8_t msiCap  = 0;
+        for (int hops = 0; hops < 48 && capPtr >= 0x40; ++hops) {
+            uint32_t hdr = pciRead32(m_pciBus, m_pciDev, m_pciFunc, capPtr);
+            uint8_t capId = static_cast<uint8_t>(hdr & 0xFFu);
+            if (capId == 0x11u && msixCap == 0) msixCap = capPtr;
+            if (capId == 0x05u && msiCap == 0)  msiCap  = capPtr;
+            capPtr = static_cast<uint8_t>((hdr >> 8) & 0xFCu);
+        }
+
+        if (msixCap != 0) {
+            uint32_t tblInfo  = pciRead32(m_pciBus, m_pciDev, m_pciFunc, static_cast<uint8_t>(msixCap + 4u));
+            uint8_t  bir      = static_cast<uint8_t>(tblInfo & 0x7u);
+            uint32_t tableOff = tblInfo & ~0x7u;
+            if (bir == 0 && tableOff + 32u <= 65536u) {
+                for (uint32_t e = 0; e < 2u; ++e) {
+                    uint32_t base = tableOff + e * 16u;
+                    wr32(base + 0x0Cu, 1u); // Mask entry while updating
+                    wr32(base + 0x00u, remappableMsgAddr);
+                    wr32(base + 0x04u, 0u);
+                    wr32(base + 0x08u, 0u); // Remappable Format SHV=0 -> SubHandle=0
+                    wr32(base + 0x0Cu, 0u); // Unmask entry
+                }
+                __atomic_thread_fence(__ATOMIC_SEQ_CST);
+                uint32_t capDw0 = pciRead32(m_pciBus, m_pciDev, m_pciFunc, msixCap);
+                capDw0 = (capDw0 & ~0x40000000u) | 0x80000000u;
+                pciWrite32(m_pciBus, m_pciDev, m_pciFunc, msixCap, capDw0);
+                pciWrite32(m_pciBus, m_pciDev, m_pciFunc, 0x04, (cmdStatus & 0xFFFFu) | 0x0406u);
+                wr32(NVME_REG_INTMC, 0xFFFFFFFFu);
+                m_msiEnabled = true;
+                m_msiIsMsix  = true;
+                m_msiVector  = logicalVector;
+                return true;
+            }
+        }
+        if (msiCap != 0) {
+            uint32_t capDw0 = pciRead32(m_pciBus, m_pciDev, m_pciFunc, msiCap);
+            bool is64 = (capDw0 & (1u << 23)) != 0;
+            pciWrite32(m_pciBus, m_pciDev, m_pciFunc, static_cast<uint8_t>(msiCap + 4u), remappableMsgAddr);
+            if (is64) {
+                pciWrite32(m_pciBus, m_pciDev, m_pciFunc, static_cast<uint8_t>(msiCap + 8u), 0u);
+                pciWrite32(m_pciBus, m_pciDev, m_pciFunc, static_cast<uint8_t>(msiCap + 12u), 0u);
+            } else {
+                pciWrite32(m_pciBus, m_pciDev, m_pciFunc, static_cast<uint8_t>(msiCap + 8u), 0u);
+            }
+            capDw0 = (capDw0 & ~(0x7u << 20)) | (1u << 16);
+            pciWrite32(m_pciBus, m_pciDev, m_pciFunc, msiCap, capDw0);
+            pciWrite32(m_pciBus, m_pciDev, m_pciFunc, 0x04, (cmdStatus & 0xFFFFu) | 0x0406u);
+            wr32(NVME_REG_INTMC, 0xFFFFFFFFu);
+            m_msiEnabled = true;
+            m_msiIsMsix  = false;
+            m_msiVector  = logicalVector;
+            return true;
+        }
+        return false;
+    }
+
     void onMsiInterrupt() noexcept {
         __atomic_fetch_add(&m_msiIrqCount, 1ULL, __ATOMIC_ACQ_REL);
     }
