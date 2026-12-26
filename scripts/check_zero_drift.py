@@ -94,6 +94,7 @@ REQUIRED_CANONICAL_FILES = [
     "include/micant/shared/abi/cpusec_hardening130.hpp",
     "include/micant/shared/abi/uefi_closure131.hpp",
     "include/micant/shared/abi/hal_closure132.hpp",
+    "include/micant/shared/abi/cpusec_closure133.hpp",
     "include/micant/shared/prismx_rt.hpp",
     "include/micant/shared/ntdef.hpp",
     "include/micant/shared/ntstatus.hpp",

@@ -25,6 +25,7 @@
 #include "micant/shared/abi/cpusec_hardening130.hpp"
 #include "micant/shared/abi/uefi_closure131.hpp"
 #include "micant/shared/abi/hal_closure132.hpp"
+#include "micant/shared/abi/cpusec_closure133.hpp"
 
 extern "C" {
 __declspec(dllimport) int32_t  DbgPrint(const char* msg) noexcept;
@@ -1076,6 +1077,15 @@ __declspec(dllimport) int32_t                     IommuMapLogicalRange(void* dom
 __declspec(dllimport) int32_t                     IommuFlushDomain(void* domainHandle) noexcept;
 __declspec(dllimport) int32_t                     HalQueryAcpiWakeVector(uint64_t* outFacsPhys, uint64_t* outWakeVector, uint32_t* outFacsVer) noexcept;
 __declspec(dllimport) int32_t                     KeQueryWatchdogTimerInformation(uint32_t* outActive, uint32_t* outReloadCount, uint64_t* outMmioPhys) noexcept;
+// Milestone 133: +8 Authentic CPU Security / PKS / VTL1 HVCI / CFG / PCID / CET / VMX WDK Imports (684 -> 692 IAT!)
+__declspec(dllimport) int32_t                     KeSetSupervisorProtectionKey(uint32_t key, uint8_t accessDisable, uint8_t writeDisable, uint64_t* outPkrs) noexcept;
+__declspec(dllimport) uint64_t                    KeQuerySupervisorProtectionKey() noexcept;
+__declspec(dllimport) int32_t                     HvlEnforceHvciCodeIntegrity(uint32_t* outTrapsPassed, uint32_t* outSvmCoresMask) noexcept;
+__declspec(dllimport) int32_t                     HvlQueryVtl1EnclaveStatus(uint32_t* outPksCores, uint32_t* outSvmCores, uint32_t* outNpfOk) noexcept;
+__declspec(dllimport) uint8_t                     KeVerifyKernelCfgTarget(uint64_t targetVa) noexcept;
+__declspec(dllimport) uint16_t                    KeAllocateProcessPcid(uint32_t pid) noexcept;
+__declspec(dllimport) int32_t                     KeQueryCetShadowStackStatus(uint32_t* outReady, uint32_t* outHwActive, uint64_t* outPl0Ssp) noexcept;
+__declspec(dllimport) int32_t                     HvlQueryVmxEptCapabilities(uint32_t* outVmxReady, uint64_t* outVmxOnPhys, uint64_t* outVmcsPhys) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -7901,6 +7911,71 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM132WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M133_CPUSEC_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM133WdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 8 new Milestone 133 CPU Security / PKS / HVCI / CFG / PCID / CET / VMX WDK Exports (688 -> 696 WDK, 692 IAT!)
+        uint64_t pkrsAfterSet = 0ULL;
+        int32_t pksSt1 = KeSetSupervisorProtectionKey(6u, 0u, 1u, &pkrsAfterSet);
+        uint64_t pkrsRead = KeQuerySupervisorProtectionKey();
+        uint64_t pkrsRestore = 0ULL;
+        int32_t pksSt2 = KeSetSupervisorProtectionKey(6u, 0u, 0u, &pkrsRestore);
+        bool pksKeyOk = (pksSt1 == 0 && pksSt2 == 0 && ((pkrsAfterSet & (1ULL << 13)) != 0ULL) && (pkrsRead == pkrsAfterSet) && ((pkrsRestore & (3ULL << 12)) == 0ULL));
+
+        uint32_t hvciTraps = 0u, svmMask1 = 0u;
+        int32_t hvciSt = HvlEnforceHvciCodeIntegrity(&hvciTraps, &svmMask1);
+        bool hvciEnforceOk = (hvciSt == 0 && hvciTraps == 3u);
+
+        uint32_t pksMask = 0u, svmMask2 = 0u, npfOk = 0u;
+        int32_t vtl1St = HvlQueryVtl1EnclaveStatus(&pksMask, &svmMask2, &npfOk);
+        bool vtl1EnclaveOk = (vtl1St == 0 && pksMask == 0xFu && npfOk == 1u);
+
+        uint8_t rogueOk = KeVerifyKernelCfgTarget(0xDEADBEEF13370000ULL);
+        bool kernelCfgOk = (rogueOk == 0u);
+
+        uint16_t pcid = KeAllocateProcessPcid(4096u);
+        bool pcidAllocOk = (pcid >= 1u && pcid <= 4095u);
+
+        uint32_t cetRdy = 0u, cetHw = 0u;
+        uint64_t pl0Ssp = 0ULL;
+        int32_t cetSt = KeQueryCetShadowStackStatus(&cetRdy, &cetHw, &pl0Ssp);
+        bool cetStatusOk = (cetSt == 0 && cetRdy == 1u && pl0Ssp != 0ULL);
+
+        uint32_t vmxRdy = 0u;
+        uint64_t vmxOnPa = 0ULL, vmcsPa = 0ULL;
+        int32_t vmxSt = HvlQueryVmxEptCapabilities(&vmxRdy, &vmxOnPa, &vmcsPa);
+        bool vmxCapsOk = (vmxSt == 0 && vmxRdy == 1u && vmxOnPa != 0ULL && vmcsPa != 0ULL);
+
+        auto* out = static_cast<micant::abi::MicaM133WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic          = micant::abi::MICA_M133_CPUSEC_MAGIC;
+        out->statusCode     = (pksKeyOk && hvciEnforceOk && vtl1EnclaveOk && kernelCfgOk && pcidAllocOk && cetStatusOk && vmxCapsOk) ? 0u : 1u;
+        out->pksKeyOk       = pksKeyOk ? 1u : 0u;
+        out->hvciEnforceOk  = hvciEnforceOk ? 1u : 0u;
+        out->vtl1EnclaveOk  = vtl1EnclaveOk ? 1u : 0u;
+        out->kernelCfgOk    = kernelCfgOk ? 1u : 0u;
+        out->pcidAllocOk    = pcidAllocOk ? 1u : 0u;
+        out->cetStatusOk    = cetStatusOk ? 1u : 0u;
+        out->vmxCapsOk      = vmxCapsOk ? 1u : 0u;
+        out->pksCoresMask   = pksMask;
+        out->svmCoresMask   = svmMask2;
+        out->npfTrapsOk     = npfOk;
+        out->allocatedPcid  = pcid;
+        out->wdkCallCount   = 9u;
+        out->wdkExportCount = 696u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM133WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }

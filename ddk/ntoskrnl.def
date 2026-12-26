@@ -688,3 +688,11 @@ EXPORTS
     IommuFlushDomain
     HalQueryAcpiWakeVector
     KeQueryWatchdogTimerInformation
+    KeSetSupervisorProtectionKey
+    KeQuerySupervisorProtectionKey
+    HvlEnforceHvciCodeIntegrity
+    HvlQueryVtl1EnclaveStatus
+    KeVerifyKernelCfgTarget
+    KeAllocateProcessPcid
+    KeQueryCetShadowStackStatus
+    HvlQueryVmxEptCapabilities
