@@ -704,3 +704,11 @@ EXPORTS
     KeSetActualBasePriorityThread
     KeAcquireInStackQueuedSpinLockAtDpcLevel
     KeReleaseInStackQueuedSpinLockFromDpcLevel
+    MmSecureVirtualMemory
+    MmUnsecureVirtualMemory
+    MmLockPagableDataSection
+    MmUnlockPagableImageSection
+    MmQueryWorkingSetInformation
+    ExQueryPoolTagUsage
+    MmCopyMemory
+    MmPrefetchPages

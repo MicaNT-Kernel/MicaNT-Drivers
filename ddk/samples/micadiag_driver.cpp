@@ -27,6 +27,7 @@
 #include "micant/shared/abi/hal_closure132.hpp"
 #include "micant/shared/abi/cpusec_closure133.hpp"
 #include "micant/shared/abi/sched_closure134.hpp"
+#include "micant/shared/abi/mm_closure135.hpp"
 
 extern "C" {
 __declspec(dllimport) int32_t  DbgPrint(const char* msg) noexcept;
@@ -1096,6 +1097,15 @@ __declspec(dllimport) int32_t                     KeQueryNodeActiveAffinity2(uin
 __declspec(dllimport) int32_t                     KeSetActualBasePriorityThread(void* thread, int32_t newBasePriority) noexcept;
 __declspec(dllimport) void                        KeAcquireInStackQueuedSpinLockAtDpcLevel(uint64_t* spinLock, micant::abi::MicaKLockQueueHandle* lockHandle) noexcept;
 __declspec(dllimport) void                        KeReleaseInStackQueuedSpinLockFromDpcLevel(micant::abi::MicaKLockQueueHandle* lockHandle) noexcept;
+// Milestone 135: +8 Authentic Memory Manager & HMB / PoolTag / SecureVM / Pagable / CopyMem / Prefetch WDK Imports (700 -> 708 IAT!)
+__declspec(dllimport) void*                       MmSecureVirtualMemory(void* address, size_t size, uint32_t probeMode) noexcept;
+__declspec(dllimport) void                        MmUnsecureVirtualMemory(void* secureHandle) noexcept;
+__declspec(dllimport) void*                       MmLockPagableDataSection(void* addressWithinSection) noexcept;
+__declspec(dllimport) void                        MmUnlockPagableImageSection(void* imageSectionHandle) noexcept;
+__declspec(dllimport) int32_t                     MmQueryWorkingSetInformation(uint32_t* outWsPages, uint64_t* outFreePfns, uint32_t* outSmkmRatioX100) noexcept;
+__declspec(dllimport) int32_t                     ExQueryPoolTagUsage(uint32_t tag, uint32_t* outAllocs, uint32_t* outFrees, uint64_t* outActiveBytes) noexcept;
+__declspec(dllimport) int32_t                     MmCopyMemory(void* targetAddress, uint64_t sourceAddress, size_t numberOfBytes, uint32_t flags, size_t* numberOfBytesTransferred) noexcept;
+__declspec(dllimport) int32_t                     MmPrefetchPages(uint32_t numberOfLists, const void* readLists) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -8053,6 +8063,67 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM134WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M135_MM_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM135WdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 8 new Milestone 135 Memory Manager & HMB WDK Exports (704 -> 712 WDK, 708 IAT!)
+        uint64_t sampleData[4] = { 0x4D4D313335414243ULL, 0x1122334455667788ULL, 0xAABBCCDDEEFF0011ULL, 0x9988776655443322ULL };
+        void* secH = MmSecureVirtualMemory(sampleData, sizeof(sampleData), 4u);
+        bool secureVmOk = (secH != nullptr);
+        if (secH) MmUnsecureVirtualMemory(secH);
+
+        void* pagH = MmLockPagableDataSection(reinterpret_cast<void*>(g_driverSelfBaseVa));
+        bool pagableLockOk = (pagH != nullptr);
+        if (pagH) MmUnlockPagableImageSection(pagH);
+
+        uint32_t wsPages = 0u, smkmRatio = 0u;
+        uint64_t freePfns = 0ULL;
+        int32_t wsSt = MmQueryWorkingSetInformation(&wsPages, &freePfns, &smkmRatio);
+        bool wsQueryOk = (wsSt == 0 && wsPages > 0u && freePfns > 1000ULL && smkmRatio >= 200u);
+
+        uint32_t tagAllocs = 0u, tagFrees = 0u;
+        uint64_t tagActiveB = 0ULL;
+        int32_t ptSt = ExQueryPoolTagUsage(0x3533314Du /*'M135'*/, &tagAllocs, &tagFrees, &tagActiveB);
+        bool poolTagOk = (ptSt == 0 && tagAllocs >= 1u && tagFrees >= 1u && tagActiveB == 0ULL);
+
+        uint64_t copyDst[4]{};
+        size_t xferred = 0u;
+        int32_t cpSt = MmCopyMemory(copyDst, reinterpret_cast<uint64_t>(sampleData), sizeof(sampleData), 2u /*MM_COPY_MEMORY_VIRTUAL*/, &xferred);
+        bool copyMemOk = (cpSt == 0 && xferred == sizeof(sampleData) &&
+                          copyDst[0] == sampleData[0] && copyDst[3] == sampleData[3]);
+
+        int32_t pfSt = MmPrefetchPages(4u, sampleData);
+        bool prefetchOk = (pfSt == 0);
+
+        auto* out = static_cast<micant::abi::MicaM135WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic                 = micant::abi::MICA_M135_MM_MAGIC;
+        out->statusCode            = (secureVmOk && pagableLockOk && wsQueryOk && poolTagOk && copyMemOk && prefetchOk) ? 0u : 1u;
+        out->secureVmOk            = secureVmOk ? 1u : 0u;
+        out->pagableLockOk         = pagableLockOk ? 1u : 0u;
+        out->wsQueryOk             = wsQueryOk ? 1u : 0u;
+        out->poolTagOk             = poolTagOk ? 1u : 0u;
+        out->copyMemOk             = copyMemOk ? 1u : 0u;
+        out->prefetchOk            = prefetchOk ? 1u : 0u;
+        out->observedPoolTagAllocs = tagAllocs;
+        out->observedWsPages       = wsPages;
+        out->copyBytesTransferred  = static_cast<uint32_t>(xferred);
+        out->wdkCallCount          = 8u;
+        out->wdkExportCount        = 712u;
+        out->observedFreePfns      = freePfns;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM135WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }
