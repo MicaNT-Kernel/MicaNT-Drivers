@@ -696,3 +696,11 @@ EXPORTS
     KeAllocateProcessPcid
     KeQueryCetShadowStackStatus
     HvlQueryVmxEptCapabilities
+    KeSetCoalescableTimer
+    KeQueryLogicalProcessorRelationship
+    KeQueryTotalCycleTimeProcess
+    KeSetIdealProcessorThreadEx
+    KeQueryNodeActiveAffinity2
+    KeSetActualBasePriorityThread
+    KeAcquireInStackQueuedSpinLockAtDpcLevel
+    KeReleaseInStackQueuedSpinLockFromDpcLevel

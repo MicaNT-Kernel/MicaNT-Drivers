@@ -26,6 +26,7 @@
 #include "micant/shared/abi/uefi_closure131.hpp"
 #include "micant/shared/abi/hal_closure132.hpp"
 #include "micant/shared/abi/cpusec_closure133.hpp"
+#include "micant/shared/abi/sched_closure134.hpp"
 
 extern "C" {
 __declspec(dllimport) int32_t  DbgPrint(const char* msg) noexcept;
@@ -1086,6 +1087,15 @@ __declspec(dllimport) uint8_t                     KeVerifyKernelCfgTarget(uint64
 __declspec(dllimport) uint16_t                    KeAllocateProcessPcid(uint32_t pid) noexcept;
 __declspec(dllimport) int32_t                     KeQueryCetShadowStackStatus(uint32_t* outReady, uint32_t* outHwActive, uint64_t* outPl0Ssp) noexcept;
 __declspec(dllimport) int32_t                     HvlQueryVmxEptCapabilities(uint32_t* outVmxReady, uint64_t* outVmxOnPhys, uint64_t* outVmcsPhys) noexcept;
+// Milestone 134: +8 Authentic Kernel Scheduler & SMP / CPU Sets / Coalescable Timers / MCS Queued Spinlock WDK Imports (692 -> 700 IAT!)
+__declspec(dllimport) uint8_t                     KeSetCoalescableTimer(void* timer, int64_t dueTimeMs, uint32_t periodMs, uint32_t tolerableDelayMs, void* dpc) noexcept;
+__declspec(dllimport) int32_t                     KeQueryLogicalProcessorRelationship(const void* procNum, uint32_t relType, void* infoBuf, uint32_t* length) noexcept;
+__declspec(dllimport) uint64_t                    KeQueryTotalCycleTimeProcess(void* process, uint64_t* outCycleTime) noexcept;
+__declspec(dllimport) int32_t                     KeSetIdealProcessorThreadEx(void* thread, const micant::abi::MicaDdkProcessorNumber* idealProc, micant::abi::MicaDdkProcessorNumber* prevIdealProc) noexcept;
+__declspec(dllimport) int32_t                     KeQueryNodeActiveAffinity2(uint16_t nodeNumber, micant::abi::MicaDdkGroupAffinity* groupAffinities, uint16_t groupAffinityCount, uint16_t* groupCount) noexcept;
+__declspec(dllimport) int32_t                     KeSetActualBasePriorityThread(void* thread, int32_t newBasePriority) noexcept;
+__declspec(dllimport) void                        KeAcquireInStackQueuedSpinLockAtDpcLevel(uint64_t* spinLock, micant::abi::MicaKLockQueueHandle* lockHandle) noexcept;
+__declspec(dllimport) void                        KeReleaseInStackQueuedSpinLockFromDpcLevel(micant::abi::MicaKLockQueueHandle* lockHandle) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -7976,6 +7986,73 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM133WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M134_SCHED_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM134WdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 8 new Milestone 134 Kernel Scheduler & SMP WDK Exports (696 -> 704 WDK, 700 IAT!)
+        uint8_t coalOk = KeSetCoalescableTimer(nullptr, 100LL, 0u, 20u, nullptr);
+
+        uint32_t topoVals[4]{};
+        uint32_t topoLen = sizeof(topoVals);
+        int32_t topoSt = KeQueryLogicalProcessorRelationship(nullptr, 0u, topoVals, &topoLen);
+        bool topologyOk = (topoSt == 0 && topoVals[0] == 4u && topoVals[1] == 2u);
+
+        micant::abi::MicaDdkGroupAffinity aff0{}, aff1{};
+        uint16_t gc0 = 0u, gc1 = 0u;
+        int32_t na0 = KeQueryNodeActiveAffinity2(0u, &aff0, 1u, &gc0);
+        int32_t na1 = KeQueryNodeActiveAffinity2(1u, &aff1, 1u, &gc1);
+        bool numaAffOk = (na0 == 0 && na1 == 0 && gc0 == 1u && gc1 == 1u && aff0.mask == 0x3ULL && aff1.mask == 0xCULL);
+
+        micant::abi::MicaDdkProcessorNumber newIdeal{ 0u, 2u, 0u }, prevIdeal{};
+        int32_t idSt1 = KeSetIdealProcessorThreadEx(nullptr, &newIdeal, &prevIdeal);
+        micant::abi::MicaDdkProcessorNumber restIdeal{ 0u, prevIdeal.number, 0u }, prevIdeal2{};
+        int32_t idSt2 = KeSetIdealProcessorThreadEx(nullptr, &restIdeal, &prevIdeal2);
+        int32_t prevPrio1 = KeSetActualBasePriorityThread(nullptr, 11);
+        int32_t prevPrio2 = KeSetActualBasePriorityThread(nullptr, prevPrio1);
+        bool idealPrioOk = (idSt1 == 0 && idSt2 == 0 && prevIdeal2.number == 2u && prevPrio2 == 11);
+
+        uint64_t mcsSpin = 0ULL;
+        micant::abi::MicaKLockQueueHandle mcsQh{};
+        uint8_t oldIrql = KeRaiseIrql(2u);
+        KeAcquireInStackQueuedSpinLockAtDpcLevel(&mcsSpin, &mcsQh);
+        bool mcsHeld = (mcsSpin == reinterpret_cast<uint64_t>(&mcsQh));
+        KeReleaseInStackQueuedSpinLockFromDpcLevel(&mcsQh);
+        KeLowerIrql(oldIrql);
+        bool mcsLockOk = (mcsHeld && mcsSpin == 0ULL);
+
+        uint64_t cycOut = 0ULL;
+        uint64_t cycRet = KeQueryTotalCycleTimeProcess(nullptr, &cycOut);
+        bool cycleTimeOk = (cycRet > 0ULL && cycRet == cycOut);
+
+        auto* out = static_cast<micant::abi::MicaM134WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic            = micant::abi::MICA_M134_SCHED_MAGIC;
+        out->statusCode       = (coalOk && topologyOk && numaAffOk && idealPrioOk && mcsLockOk && cycleTimeOk) ? 0u : 1u;
+        out->coalesceOk       = coalOk ? 1u : 0u;
+        out->topologyOk       = topologyOk ? 1u : 0u;
+        out->numaAffOk        = numaAffOk ? 1u : 0u;
+        out->idealPrioOk      = idealPrioOk ? 1u : 0u;
+        out->mcsLockOk        = mcsLockOk ? 1u : 0u;
+        out->cycleTimeOk      = cycleTimeOk ? 1u : 0u;
+        out->node0Mask        = static_cast<uint32_t>(aff0.mask);
+        out->node1Mask        = static_cast<uint32_t>(aff1.mask);
+        out->logicalProcCount = topoVals[0];
+        out->wdkCallCount     = 11u;
+        out->wdkExportCount   = 704u;
+        out->procCycles       = cycRet;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM134WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }
