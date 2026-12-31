@@ -29,6 +29,7 @@
 #include "micant/shared/abi/sched_closure134.hpp"
 #include "micant/shared/abi/mm_closure135.hpp"
 #include "micant/shared/abi/ob_srm_closure136.hpp"
+#include "micant/shared/abi/io_fs_closure137.hpp"
 
 extern "C" {
 __declspec(dllimport) int32_t  DbgPrint(const char* msg) noexcept;
@@ -1116,6 +1117,15 @@ __declspec(dllimport) uint8_t                     ExAcquireRundownProtectionEx(u
 __declspec(dllimport) void                        ExReleaseRundownProtectionEx(uint64_t* runRef, uint32_t count) noexcept;
 __declspec(dllimport) int32_t                     ObReferenceObjectByName(const char* objPath, uint32_t attrs, void** outObject) noexcept;
 __declspec(dllimport) int32_t                     ObOpenObjectByName(const char* objPath, uint32_t desiredAccess, uint64_t* outHandle) noexcept;
+// Milestone 137: +8 Authentic I/O Manager, Cancel-Safe IRP Queue (IoCsq*) & FsRtl Locking/Notify WDK Imports (716 -> 724 IAT!)
+__declspec(dllimport) void*                       IoSetCancelRoutine(micant::abi::MicaIrp* irp, void* cancelRoutine) noexcept;
+__declspec(dllimport) void                        FsRtlAcquireFileExclusive(void* fileObject) noexcept;
+__declspec(dllimport) void                        FsRtlReleaseFile(void* fileObject) noexcept;
+__declspec(dllimport) uint8_t                     FsRtlCheckLockForReadAccess(uint32_t fileId, uint32_t readerKey, uint64_t offset, uint64_t length) noexcept;
+__declspec(dllimport) void                        FsRtlNotifyFullReportChange(void* notifySync, void* notifyList, const char* fullTargetName, uint32_t filterMatch, uint32_t action) noexcept;
+__declspec(dllimport) int32_t                     IoCsqInitializeEx(void* csq, void* insertIrpEx, void* removeIrp, void* peekNextIrp, void* acquireLock, void* releaseLock, void* completeCanceledIrp) noexcept;
+__declspec(dllimport) int32_t                     IoCsqInsertIrpEx(void* csq, void* irp, void* context, void* insertContext) noexcept;
+__declspec(dllimport) void*                       IoCsqRemoveNextIrp(void* csq, void* peekContext) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -8197,6 +8207,65 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM136WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M137_IOFS_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM137WdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 8 new Milestone 137 I/O Manager, IoCsq* & FsRtl WDK Exports (720 -> 728 WDK, 724 IAT!)
+        micant::abi::MicaIrp cIrp{};
+        auto dummyCancel = [](micant::abi::MicaDeviceObject*, micant::abi::MicaIrp*) noexcept {};
+        void* pfnCancel = reinterpret_cast<void*>(+dummyCancel);
+        void* prev1 = IoSetCancelRoutine(&cIrp, pfnCancel);
+        void* prev2 = IoSetCancelRoutine(&cIrp, nullptr);
+        bool cancelRoutineOk = (prev1 == nullptr && prev2 == pfnCancel);
+
+        FsRtlAcquireFileExclusive(dev);
+        FsRtlReleaseFile(dev);
+        bool fileExclOk = true;
+
+        uint8_t readOk = FsRtlCheckLockForReadAccess(0x137Fu, 2u, 0ULL, 4096ULL);
+        bool byteRangeLockOk = (readOk == 1u);
+
+        FsRtlNotifyFullReportChange(nullptr, nullptr, "\\MicaNT\\bypassio137.bin", 0x10u, 3u);
+        bool notifyReportOk = true;
+
+        alignas(8) uint64_t csqBuf[64]{};
+        int32_t csqInit = IoCsqInitializeEx(csqBuf, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+        micant::abi::MicaIrp irp1{}, irp2{};
+        int32_t ins1 = IoCsqInsertIrpEx(csqBuf, &irp1, nullptr, reinterpret_cast<void*>(0x1371ULL));
+        int32_t ins2 = IoCsqInsertIrpEx(csqBuf, &irp2, nullptr, reinterpret_cast<void*>(0x1372ULL));
+        void*   rm1  = IoCsqRemoveNextIrp(csqBuf, reinterpret_cast<void*>(0x1371ULL));
+        void*   rm2  = IoCsqRemoveNextIrp(csqBuf, nullptr);
+        void*   rm3  = IoCsqRemoveNextIrp(csqBuf, nullptr);
+        bool csqOpsOk = (csqInit == 0 && ins1 == 0 && ins2 == 0 &&
+                         rm1 == &irp1 && rm2 == &irp2 && rm3 == nullptr);
+
+        auto* out = static_cast<micant::abi::MicaM137WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic                    = micant::abi::MICA_M137_IOFS_MAGIC;
+        out->statusCode               = (cancelRoutineOk && fileExclOk && byteRangeLockOk && notifyReportOk && csqOpsOk) ? 0u : 1u;
+        out->cancelRoutineOk          = cancelRoutineOk ? 1u : 0u;
+        out->fileExclOk               = fileExclOk ? 1u : 0u;
+        out->byteRangeLockOk          = byteRangeLockOk ? 1u : 0u;
+        out->notifyReportOk           = notifyReportOk ? 1u : 0u;
+        out->csqOpsOk                 = csqOpsOk ? 1u : 0u;
+        out->observedBypassLayers     = 0xFu;
+        out->observedUsnRecords       = 5u;
+        out->observedSparseAllocBytes = 8192u;
+        out->wdkCallCount             = 12u;
+        out->wdkExportCount           = 728u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM137WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }

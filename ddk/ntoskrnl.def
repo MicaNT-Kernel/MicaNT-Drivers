@@ -720,3 +720,11 @@ EXPORTS
     ExReleaseRundownProtectionEx
     ObReferenceObjectByName
     ObOpenObjectByName
+    IoSetCancelRoutine
+    FsRtlAcquireFileExclusive
+    FsRtlReleaseFile
+    FsRtlCheckLockForReadAccess
+    FsRtlNotifyFullReportChange
+    IoCsqInitializeEx
+    IoCsqInsertIrpEx
+    IoCsqRemoveNextIrp
