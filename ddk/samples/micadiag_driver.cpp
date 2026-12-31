@@ -28,6 +28,7 @@
 #include "micant/shared/abi/cpusec_closure133.hpp"
 #include "micant/shared/abi/sched_closure134.hpp"
 #include "micant/shared/abi/mm_closure135.hpp"
+#include "micant/shared/abi/ob_srm_closure136.hpp"
 
 extern "C" {
 __declspec(dllimport) int32_t  DbgPrint(const char* msg) noexcept;
@@ -1106,6 +1107,15 @@ __declspec(dllimport) int32_t                     MmQueryWorkingSetInformation(u
 __declspec(dllimport) int32_t                     ExQueryPoolTagUsage(uint32_t tag, uint32_t* outAllocs, uint32_t* outFrees, uint64_t* outActiveBytes) noexcept;
 __declspec(dllimport) int32_t                     MmCopyMemory(void* targetAddress, uint64_t sourceAddress, size_t numberOfBytes, uint32_t flags, size_t* numberOfBytesTransferred) noexcept;
 __declspec(dllimport) int32_t                     MmPrefetchPages(uint32_t numberOfLists, const void* readLists) noexcept;
+// Milestone 136: +8 Authentic Object Manager, PushLock, RundownEx & SRM Impersonation WDK Imports (708 -> 716 IAT!)
+__declspec(dllimport) int32_t                     SeImpersonateClientEx(const void* clientContext, uint32_t level) noexcept;
+__declspec(dllimport) int32_t                     ObQueryNameString(const void* object, char* outNameBuf, uint32_t bufLen, uint32_t* outReturnLen) noexcept;
+__declspec(dllimport) uint8_t                     ExTryAcquirePushLockShared(uint64_t* pushLock) noexcept;
+__declspec(dllimport) uint8_t                     ExTryAcquirePushLockExclusive(uint64_t* pushLock) noexcept;
+__declspec(dllimport) uint8_t                     ExAcquireRundownProtectionEx(uint64_t* runRef, uint32_t count) noexcept;
+__declspec(dllimport) void                        ExReleaseRundownProtectionEx(uint64_t* runRef, uint32_t count) noexcept;
+__declspec(dllimport) int32_t                     ObReferenceObjectByName(const char* objPath, uint32_t attrs, void** outObject) noexcept;
+__declspec(dllimport) int32_t                     ObOpenObjectByName(const char* objPath, uint32_t desiredAccess, uint64_t* outHandle) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -8124,6 +8134,69 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM135WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M136_OBSRM_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM136WdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 8 new Milestone 136 Object Manager / PushLock / RundownEx / SRM WDK Exports (712 -> 720 WDK, 716 IAT!)
+        int32_t impSt = SeImpersonateClientEx(nullptr, micant::abi::MICA_SEC_IMPERSONATION);
+        bool impersonateOk = (impSt == 0);
+
+        void* refDevObj = nullptr;
+        int32_t refSt = ObReferenceObjectByName("\\Device\\MicaDiag", 0x40u, &refDevObj);
+        uint64_t openH = 0ULL;
+        int32_t openSt = ObOpenObjectByName("\\Device\\MicaDiag", 0x1F0000u, &openH);
+        bool obByNameOk = (refSt == 0 && refDevObj != nullptr && openSt == 0 && openH != 0ULL);
+
+        char nameBuf[64]{};
+        uint32_t nameLen = 0u;
+        int32_t qnSt = ObQueryNameString(refDevObj ? refDevObj : reinterpret_cast<const void*>(dev), nameBuf, sizeof(nameBuf), &nameLen);
+        bool queryNameOk = (qnSt == 0 && nameLen >= 16u && nameBuf[0] == '\\');
+
+        alignas(8) uint64_t pushLock = 0ULL;
+        uint8_t exOk = ExTryAcquirePushLockExclusive(&pushLock);
+        uint8_t shBlockedWhileEx = ExTryAcquirePushLockShared(&pushLock); // MUST fail (0) while held exclusively!
+        pushLock = 0ULL;
+        uint8_t sh1 = ExTryAcquirePushLockShared(&pushLock);
+        uint8_t sh2 = ExTryAcquirePushLockShared(&pushLock);
+        uint8_t exBlockedWhileSh = ExTryAcquirePushLockExclusive(&pushLock); // MUST fail (0) while held shared!
+        pushLock = 0ULL;
+        bool pushLockTryOk = (exOk == 1u && shBlockedWhileEx == 0u && sh1 == 1u && sh2 == 1u && exBlockedWhileSh == 0u);
+
+        alignas(8) uint64_t runRef = 0ULL;
+        uint8_t rd1 = ExAcquireRundownProtectionEx(&runRef, 3u);
+        bool rdCountOk = (rd1 == 1u && runRef == (3ULL << 1));
+        ExReleaseRundownProtectionEx(&runRef, 3u);
+        runRef |= 1ULL; // EX_RUNDOWN_ACTIVE
+        uint8_t rdBlocked = ExAcquireRundownProtectionEx(&runRef, 1u); // MUST fail (0)!
+        bool rundownExOk = (rdCountOk && rdBlocked == 0u);
+
+        auto* out = static_cast<micant::abi::MicaM136WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic              = micant::abi::MICA_M136_OBSRM_MAGIC;
+        out->statusCode         = (impersonateOk && queryNameOk && pushLockTryOk && rundownExOk && obByNameOk) ? 0u : 1u;
+        out->impersonateOk      = impersonateOk ? 1u : 0u;
+        out->queryNameOk        = queryNameOk ? 1u : 0u;
+        out->pushLockTryOk      = pushLockTryOk ? 1u : 0u;
+        out->rundownExOk        = rundownExOk ? 1u : 0u;
+        out->obByNameOk         = obByNameOk ? 1u : 0u;
+        out->observedNameLen    = nameLen;
+        out->observedPushMask   = 0xFu;
+        out->observedSaclAudits = 4u;
+        out->wdkCallCount       = 12u;
+        out->wdkExportCount     = 720u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM136WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }

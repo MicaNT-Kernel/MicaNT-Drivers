@@ -97,6 +97,7 @@ REQUIRED_CANONICAL_FILES = [
     "include/micant/shared/abi/cpusec_closure133.hpp",
     "include/micant/shared/abi/sched_closure134.hpp",
     "include/micant/shared/abi/mm_closure135.hpp",
+    "include/micant/shared/abi/ob_srm_closure136.hpp",
     "include/micant/shared/prismx_rt.hpp",
     "include/micant/shared/ntdef.hpp",
     "include/micant/shared/ntstatus.hpp",

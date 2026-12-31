@@ -712,3 +712,11 @@ EXPORTS
     ExQueryPoolTagUsage
     MmCopyMemory
     MmPrefetchPages
+    SeImpersonateClientEx
+    ObQueryNameString
+    ExTryAcquirePushLockShared
+    ExTryAcquirePushLockExclusive
+    ExAcquireRundownProtectionEx
+    ExReleaseRundownProtectionEx
+    ObReferenceObjectByName
+    ObOpenObjectByName
