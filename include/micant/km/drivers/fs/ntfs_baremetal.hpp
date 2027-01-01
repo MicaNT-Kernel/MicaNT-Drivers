@@ -223,7 +223,12 @@ inline constexpr uint32_t NTFS_ATTR_VOLUME_INFO      = 0x70;
 inline constexpr uint32_t NTFS_ATTR_DATA             = 0x80;
 inline constexpr uint32_t NTFS_ATTR_INDEX_ROOT       = 0x90;
 inline constexpr uint32_t NTFS_ATTR_INDEX_ALLOCATION = 0xA0;
+inline constexpr uint32_t NTFS_ATTR_REPARSE_POINT    = 0xC0;
 inline constexpr uint32_t NTFS_ATTR_END              = 0xFFFFFFFF;
+
+inline constexpr uint32_t NTFS_FILE_ATTR_SPARSE        = 0x00000200u;
+inline constexpr uint32_t NTFS_FILE_ATTR_REPARSE_POINT = 0x00000400u;
+inline constexpr uint32_t NTFS_IO_REPARSE_TAG_SYMLINK  = 0xA000000Cu;
 
 inline constexpr uint32_t NTFS_FILE_MAGIC = 0x454C4946; // "FILE"
 inline constexpr uint32_t NTFS_INDX_MAGIC = 0x58444E49; // "INDX"
@@ -294,6 +299,11 @@ private:
     uint32_t m_filesCreated{0};
     uint32_t m_dirsCreated{0};
     uint32_t m_filesDeleted{0};
+    uint32_t m_adsWrites{0};
+    uint32_t m_adsReads{0};
+    uint32_t m_reparseCreated{0};
+    uint32_t m_reparseResolved{0};
+    uint32_t m_sparseCreated{0};
     char     m_volumeLabel[64]{};
 
     // Cached $MFT data runs (supports fragmented MFT up to 32 runs)
@@ -941,6 +951,134 @@ private:
                 if (cur->entryLength < sizeof(NtfsIndexEntryHeader)) break;
                 pos += cur->entryLength;
             }
+        }
+
+        // Authentic NTFS 3.1 Spill: Resident $INDEX_ROOT full -> promote directory to Non-Resident $INDEX_ALLOCATION (4096B "INDX" block)!
+        if (irAttrOff != 0) {
+            uint64_t indxLcn = 0;
+            if (!allocateClusters(1, indxLcn)) return false;
+
+            auto* res = reinterpret_cast<NtfsResidentAttr*>(s_ntfsDirMftBuf + irAttrOff);
+            auto* ir  = reinterpret_cast<NtfsIndexRootAttr*>(s_ntfsDirMftBuf + irAttrOff + res->valueOffset);
+            uint8_t* oldIhBase = reinterpret_cast<uint8_t*>(&ir->indexHeader);
+
+            // Find end sentinel inside resident $INDEX_ROOT to extract existing active entries
+            uint32_t existingBytes = 0;
+            {
+                uint32_t p = ir->indexHeader.entriesOffset;
+                while (p + sizeof(NtfsIndexEntryHeader) <= ir->indexHeader.totalEntriesSize) {
+                    const auto* cur = reinterpret_cast<const NtfsIndexEntryHeader*>(oldIhBase + p);
+                    if (cur->flags & 0x02) {
+                        existingBytes = p - ir->indexHeader.entriesOffset;
+                        break;
+                    }
+                    if (cur->entryLength < sizeof(NtfsIndexEntryHeader)) break;
+                    p += cur->entryLength;
+                }
+            }
+
+            // Build spec-compliant 4096-byte "INDX" block carrying existing entries + new entry + End sentinel
+            std::memset(s_ntfsIndxBuf, 0, m_indexBlockSize);
+            auto* indx = reinterpret_cast<NtfsIndxBlockHeader*>(s_ntfsIndxBuf);
+            constexpr uint16_t kIndxUsaOff = 0x28u;
+            uint16_t kIndxUsaCnt = static_cast<uint16_t>(1u + (m_indexBlockSize / 512u));
+            constexpr uint32_t kIndxEntriesOff = 0x28u; // offset 0x18 + 0x28 = 0x40 (after 18-byte USA)
+            uint8_t* newIhBase = reinterpret_cast<uint8_t*>(&indx->indexHeader);
+            size_t ihMax = m_indexBlockSize - offsetof(NtfsIndxBlockHeader, indexHeader);
+            if (kIndxEntriesOff + existingBytes + entryLen + sizeof(NtfsIndexEntryHeader) > ihMax) {
+                freeClusters(indxLcn, 1);
+                return false;
+            }
+            if (existingBytes > 0) {
+                std::memcpy(newIhBase + kIndxEntriesOff, oldIhBase + ir->indexHeader.entriesOffset, existingBytes);
+            }
+            std::memcpy(newIhBase + kIndxEntriesOff + existingBytes, entryBuf, entryLen);
+            auto* endEnt = reinterpret_cast<NtfsIndexEntryHeader*>(newIhBase + kIndxEntriesOff + existingBytes + entryLen);
+            endEnt->fileReference = 0;
+            endEnt->entryLength   = sizeof(NtfsIndexEntryHeader);
+            endEnt->keyLength     = 0;
+            endEnt->flags         = 0x02; // Last entry sentinel
+
+            indx->signature                    = NTFS_INDX_MAGIC;
+            indx->usaOffset                    = kIndxUsaOff;
+            indx->usaCount                     = kIndxUsaCnt;
+            indx->lsn                          = 600 + dirMftRec;
+            indx->indexBlockVcn                = 0;
+            indx->indexHeader.entriesOffset    = kIndxEntriesOff;
+            indx->indexHeader.totalEntriesSize = kIndxEntriesOff + existingBytes + entryLen + sizeof(NtfsIndexEntryHeader);
+            indx->indexHeader.allocatedSize    = static_cast<uint32_t>(ihMax);
+            indx->indexHeader.flags            = 0;
+
+            if (!sealUsaFixup(s_ntfsIndxBuf, m_indexBlockSize, kIndxUsaOff, kIndxUsaCnt)) {
+                freeClusters(indxLcn, 1);
+                return false;
+            }
+            uint16_t blkSectors = static_cast<uint16_t>(m_indexBlockSize / m_bytesPerSector);
+            if (!writePartitionSectors(indxLcn * m_sectorsPerCluster, blkSectors, s_ntfsIndxBuf)) {
+                freeClusters(indxLcn, 1);
+                return false;
+            }
+
+            // Shrink resident $INDEX_ROOT to empty sub-node sentinel + append Non-Resident $INDEX_ALLOCATION (0xA0)
+            uint32_t oldIrAttrLen = res->header.length;
+            uint32_t newIrValLen  = static_cast<uint32_t>(sizeof(NtfsIndexRootAttr) + sizeof(NtfsIndexEntryHeader));
+            uint32_t newIrAttrLen = static_cast<uint32_t>((res->valueOffset + newIrValLen + 7u) & ~7u);
+
+            uint8_t runBuf[24]{};
+            size_t runLen = encodeSingleRun(1ULL, indxLcn, runBuf, sizeof(runBuf));
+            constexpr uint16_t iaNameOff = 64u;
+            constexpr uint16_t iaMpOff   = 72u; // 64 + 8 bytes UTF-16LE "$I30"
+            uint32_t iaAttrLen = static_cast<uint32_t>((iaMpOff + runLen + 7u) & ~7u);
+
+            size_t tailOldOff = irAttrOff + oldIrAttrLen;
+            size_t tailLen    = (hdr->usedSize > tailOldOff) ? (hdr->usedSize - tailOldOff) : 0;
+            size_t tailNewOff = irAttrOff + newIrAttrLen + iaAttrLen;
+            if (tailNewOff + tailLen > m_mftRecordSize) {
+                freeClusters(indxLcn, 1);
+                return false;
+            }
+            if (tailLen > 0) {
+                std::memmove(s_ntfsDirMftBuf + tailNewOff, s_ntfsDirMftBuf + tailOldOff, tailLen);
+            }
+            if (tailNewOff + tailLen < hdr->usedSize) {
+                std::memset(s_ntfsDirMftBuf + tailNewOff + tailLen, 0, hdr->usedSize - (tailNewOff + tailLen));
+            }
+            hdr->usedSize = static_cast<uint32_t>(tailNewOff + tailLen);
+
+            // Update shrunk $INDEX_ROOT header + empty End sentinel with flags=0x01 (has $INDEX_ALLOCATION)
+            res->header.length               = newIrAttrLen;
+            res->valueLength                 = newIrValLen;
+            ir->indexHeader.entriesOffset    = 16;
+            ir->indexHeader.totalEntriesSize = 32;
+            ir->indexHeader.allocatedSize    = 32;
+            ir->indexHeader.flags            = 0x01;
+            auto* irEnd = reinterpret_cast<NtfsIndexEntryHeader*>(s_ntfsDirMftBuf + irAttrOff + res->valueOffset + sizeof(NtfsIndexRootAttr));
+            irEnd->fileReference = 0;
+            irEnd->entryLength   = sizeof(NtfsIndexEntryHeader);
+            irEnd->keyLength     = 0;
+            irEnd->flags         = 0x02;
+
+            // Emit Non-Resident $INDEX_ALLOCATION (0xA0) named "$I30" immediately after $INDEX_ROOT
+            size_t iaOff = irAttrOff + newIrAttrLen;
+            std::memset(s_ntfsDirMftBuf + iaOff, 0, iaAttrLen);
+            auto* nr = reinterpret_cast<NtfsNonResidentAttr*>(s_ntfsDirMftBuf + iaOff);
+            nr->header.type        = NTFS_ATTR_INDEX_ALLOCATION;
+            nr->header.length      = iaAttrLen;
+            nr->header.nonResident = 1;
+            nr->header.nameLength  = 4;
+            nr->header.nameOffset  = iaNameOff;
+            nr->header.attributeId = hdr->nextAttributeId++;
+            nr->lowestVcn          = 0;
+            nr->highestVcn         = 0;
+            nr->mappingPairsOffset = iaMpOff;
+            nr->allocatedSize      = m_indexBlockSize;
+            nr->realSize           = m_indexBlockSize;
+            nr->initializedSize    = m_indexBlockSize;
+            const uint16_t i30Name[4] = { '$', 'I', '3', '0' };
+            std::memcpy(s_ntfsDirMftBuf + iaOff + iaNameOff, i30Name, sizeof(i30Name));
+            std::memcpy(s_ntfsDirMftBuf + iaOff + iaMpOff, runBuf, runLen);
+
+            return writeMftRecord(dirMftRec, s_ntfsDirMftBuf);
         }
         return false;
     }
@@ -2402,6 +2540,767 @@ public:
         if (!removeFromDirectoryIndex(srcParent.mftRecordNumber, srcLeaf, srcLeafLen)) {
             return false;
         }
+        return true;
+    }
+
+    // ========================================================================
+    // Milestone 139: True On-Disk NTFS 3.1 ADS (Named $DATA 0x80),
+    //                On-Disk $REPARSE_POINT (0xC0 IO_REPARSE_TAG_SYMLINK),
+    //                and On-Disk Non-Resident Sparse Runlists (LCN=-1 Hole)!
+    // ========================================================================
+
+    [[nodiscard]] uint32_t getAdsWrites() const noexcept { return m_adsWrites; }
+    [[nodiscard]] uint32_t getAdsReads() const noexcept { return m_adsReads; }
+    [[nodiscard]] uint32_t getReparseCreated() const noexcept { return m_reparseCreated; }
+    [[nodiscard]] uint32_t getReparseResolved() const noexcept { return m_reparseResolved; }
+    [[nodiscard]] uint32_t getSparseCreated() const noexcept { return m_sparseCreated; }
+
+    /**
+     * @brief Split an NTFS path into base file path and optional Alternate Data Stream name
+     *        (e.g. "C:\\m139_ads.txt:Zone.Identifier" -> base="C:\\m139_ads.txt", stream="Zone.Identifier").
+     *        Handles optional ":$DATA" suffix cleanly and never mistakes "C:" for a stream.
+     */
+    static bool splitPathAndStream(
+        const char* rawPath,
+        char* outBasePath, size_t baseCap,
+        char* outStreamName, size_t streamCap
+    ) noexcept {
+        if (!rawPath || !outBasePath || baseCap == 0 || !outStreamName || streamCap == 0) return false;
+        outBasePath[0]   = '\0';
+        outStreamName[0] = '\0';
+
+        // Skip leading "C:" drive prefix when searching for ':' stream delimiter
+        size_t searchStart = 0u;
+        if (((rawPath[0] >= 'A' && rawPath[0] <= 'Z') || (rawPath[0] >= 'a' && rawPath[0] <= 'z')) && rawPath[1] == ':') {
+            searchStart = 2u;
+        }
+        const char* colon = nullptr;
+        for (size_t i = searchStart; rawPath[i]; ++i) {
+            if (rawPath[i] == ':') { colon = rawPath + i; break; }
+        }
+        if (!colon) {
+            size_t n = 0;
+            while (rawPath[n] && n + 1 < baseCap) { outBasePath[n] = rawPath[n]; ++n; }
+            outBasePath[n] = '\0';
+            return false;
+        }
+
+        size_t bLen = static_cast<size_t>(colon - rawPath);
+        if (bLen >= baseCap) bLen = baseCap - 1;
+        std::memcpy(outBasePath, rawPath, bLen);
+        outBasePath[bLen] = '\0';
+
+        const char* s = colon + 1;
+        size_t sLen = 0;
+        while (s[sLen] && s[sLen] != ':' && sLen + 1 < streamCap) {
+            outStreamName[sLen] = s[sLen];
+            ++sLen;
+        }
+        outStreamName[sLen] = '\0';
+        if (sLen == 0) return false; // "file.txt::$DATA" means default unnamed stream
+        return true;
+    }
+
+    /**
+     * @brief Query byte size of a named Alternate Data Stream ($DATA 0x80 with nameLength > 0)
+     *        directly inside an on-disk NTFS 3.1 MFT record.
+     */
+    bool getNamedDataStreamSize(uint64_t mftRecordNumber, const char* streamName, uint64_t& outSize) noexcept {
+        outSize = 0;
+        if (!m_mounted || !streamName || streamName[0] == '\0') return false;
+        size_t nameLen = 0;
+        while (streamName[nameLen] && nameLen < 60) ++nameLen;
+        if (nameLen == 0) return false;
+
+        if (!readMftRecord(mftRecordNumber, s_ntfsMftBuf, sizeof(s_ntfsMftBuf))) return false;
+        const auto* hdr = reinterpret_cast<const MftRecordHeader*>(s_ntfsMftBuf);
+        size_t off = hdr->firstAttributeOffset;
+        while (off + sizeof(NtfsAttrHeader) <= m_mftRecordSize) {
+            const auto* attr = reinterpret_cast<const NtfsAttrHeader*>(s_ntfsMftBuf + off);
+            if (attr->type == NTFS_ATTR_END || attr->length == 0 || off + attr->length > m_mftRecordSize) break;
+            if (attr->type == NTFS_ATTR_DATA && attr->nameLength == nameLen &&
+                attr->nameOffset + nameLen * 2 <= attr->length) {
+                const auto* u16 = reinterpret_cast<const uint16_t*>(s_ntfsMftBuf + off + attr->nameOffset);
+                if (equalUtf16ToAsciiIgnoreCase(u16, attr->nameLength, streamName, nameLen)) {
+                    if (attr->nonResident == 0) {
+                        const auto* res = reinterpret_cast<const NtfsResidentAttr*>(s_ntfsMftBuf + off);
+                        outSize = res->valueLength;
+                    } else {
+                        const auto* nr = reinterpret_cast<const NtfsNonResidentAttr*>(s_ntfsMftBuf + off);
+                        outSize = nr->realSize;
+                    }
+                    return true;
+                }
+            }
+            off += attr->length;
+        }
+        return false;
+    }
+
+    /**
+     * @brief Read bytes from a named on-disk NTFS 3.1 Alternate Data Stream ($DATA 0x80).
+     */
+    bool readNamedDataStream(
+        uint64_t mftRecordNumber,
+        const char* streamName,
+        uint64_t byteOffset,
+        void* outBuf,
+        size_t maxBytes,
+        size_t& outBytesRead
+    ) noexcept {
+        outBytesRead = 0;
+        if (!m_mounted || !streamName || streamName[0] == '\0' || !outBuf || maxBytes == 0) return false;
+        size_t nameLen = 0;
+        while (streamName[nameLen] && nameLen < 60) ++nameLen;
+        if (nameLen == 0) return false;
+
+        if (!readMftRecord(mftRecordNumber, s_ntfsMftBuf, sizeof(s_ntfsMftBuf))) return false;
+        const auto* hdr = reinterpret_cast<const MftRecordHeader*>(s_ntfsMftBuf);
+        size_t off = hdr->firstAttributeOffset;
+        while (off + sizeof(NtfsAttrHeader) <= m_mftRecordSize) {
+            const auto* attr = reinterpret_cast<const NtfsAttrHeader*>(s_ntfsMftBuf + off);
+            if (attr->type == NTFS_ATTR_END || attr->length == 0 || off + attr->length > m_mftRecordSize) break;
+            if (attr->type == NTFS_ATTR_DATA && attr->nameLength == nameLen &&
+                attr->nameOffset + nameLen * 2 <= attr->length) {
+                const auto* u16 = reinterpret_cast<const uint16_t*>(s_ntfsMftBuf + off + attr->nameOffset);
+                if (equalUtf16ToAsciiIgnoreCase(u16, attr->nameLength, streamName, nameLen)) {
+                    if (attr->nonResident == 0) {
+                        const auto* res = reinterpret_cast<const NtfsResidentAttr*>(s_ntfsMftBuf + off);
+                        if (res->valueOffset + res->valueLength > attr->length) return false;
+                        if (byteOffset >= res->valueLength) { outBytesRead = 0; m_adsReads++; return true; }
+                        size_t avail = static_cast<size_t>(res->valueLength - byteOffset);
+                        size_t toCopy = (avail < maxBytes) ? avail : maxBytes;
+                        std::memcpy(outBuf, s_ntfsMftBuf + off + res->valueOffset + byteOffset, toCopy);
+                        outBytesRead = toCopy;
+                        m_adsReads++;
+                        return true;
+                    }
+                    return false;
+                }
+            }
+            off += attr->length;
+        }
+        return false;
+    }
+
+    /**
+     * @brief Splice or replace a named Resident $DATA (0x80) Alternate Data Stream directly
+     *        inside an existing on-disk NTFS 3.1 MFT record (preserving the unnamed primary $DATA
+     *        stream bit-for-bit!) and commit with USA fixup sealed via NVMe/AHCI DMA.
+     */
+    bool writeNamedDataStream(
+        const char* basePath,
+        const char* streamName,
+        const void* data,
+        size_t dataSize
+    ) noexcept {
+        if (!m_mounted || !basePath || !streamName || streamName[0] == '\0' || dataSize > 384u) return false;
+        size_t nameLen = 0;
+        while (streamName[nameLen] && nameLen < 40) ++nameLen;
+        if (nameLen == 0) return false;
+
+        NtfsDirEntry baseEntry{};
+        if (!findPath(basePath, baseEntry)) {
+            if (!writeFile(basePath, "", 0)) return false;
+            if (!findPath(basePath, baseEntry)) return false;
+        }
+        if (baseEntry.isDirectory) return false;
+
+        alignas(16) uint8_t recBuf[4096]{};
+        if (m_mftRecordSize == 0 || m_mftRecordSize > sizeof(recBuf)) return false;
+        if (!readMftRecord(baseEntry.mftRecordNumber, recBuf, sizeof(recBuf))) return false;
+        auto* hdr = reinterpret_cast<MftRecordHeader*>(recBuf);
+        if ((hdr->flags & 0x01) == 0) return false;
+
+        // First locate any existing named $DATA attribute matching streamName and strip it cleanly
+        size_t off = hdr->firstAttributeOffset;
+        size_t endAttrOff = 0;
+        uint16_t reusedAttrId = hdr->nextAttributeId;
+        while (off + sizeof(NtfsAttrHeader) <= m_mftRecordSize) {
+            const auto* attr = reinterpret_cast<const NtfsAttrHeader*>(recBuf + off);
+            if (attr->type == NTFS_ATTR_END) {
+                endAttrOff = off;
+                break;
+            }
+            if (attr->length == 0 || off + attr->length > m_mftRecordSize) return false;
+            if (attr->type == NTFS_ATTR_DATA && attr->nameLength == nameLen &&
+                attr->nameOffset + nameLen * 2 <= attr->length) {
+                const auto* u16 = reinterpret_cast<const uint16_t*>(recBuf + off + attr->nameOffset);
+                if (equalUtf16ToAsciiIgnoreCase(u16, attr->nameLength, streamName, nameLen)) {
+                    reusedAttrId = attr->attributeId;
+                    size_t rmLen = attr->length;
+                    size_t tailStart = off + rmLen;
+                    size_t tailLen = (hdr->usedSize > tailStart) ? (hdr->usedSize - tailStart) : 0;
+                    if (tailLen > 0) std::memmove(recBuf + off, recBuf + tailStart, tailLen);
+                    hdr->usedSize -= static_cast<uint32_t>(rmLen);
+                    std::memset(recBuf + hdr->usedSize, 0, rmLen);
+                    continue; // re-check at same off
+                }
+            }
+            off += attr->length;
+        }
+        if (endAttrOff == 0) return false;
+
+        // Build packed 8-byte-aligned Resident named $DATA (0x80) attribute
+        constexpr uint16_t nameOff = 24u;
+        uint16_t valOff = static_cast<uint16_t>((nameOff + nameLen * 2u + 7u) & ~7u);
+        uint32_t attrLen = static_cast<uint32_t>((valOff + dataSize + 7u) & ~7u);
+        if (endAttrOff + attrLen + 8u > m_mftRecordSize) return false;
+
+        std::memset(recBuf + endAttrOff, 0, attrLen + 8u);
+        auto* res = reinterpret_cast<NtfsResidentAttr*>(recBuf + endAttrOff);
+        res->header.type        = NTFS_ATTR_DATA;
+        res->header.length      = attrLen;
+        res->header.nonResident = 0;
+        res->header.nameLength  = static_cast<uint8_t>(nameLen);
+        res->header.nameOffset  = nameOff;
+        res->header.flags       = 0;
+        res->header.attributeId = reusedAttrId;
+        res->valueLength        = static_cast<uint32_t>(dataSize);
+        res->valueOffset        = valOff;
+
+        auto* u16Name = reinterpret_cast<uint16_t*>(recBuf + endAttrOff + nameOff);
+        for (size_t i = 0; i < nameLen; ++i) {
+            u16Name[i] = static_cast<uint16_t>(static_cast<unsigned char>(streamName[i]));
+        }
+        if (data && dataSize > 0) {
+            std::memcpy(recBuf + endAttrOff + valOff, data, dataSize);
+        }
+
+        size_t newEndOff = endAttrOff + attrLen;
+        uint32_t endMarker = NTFS_ATTR_END;
+        std::memcpy(recBuf + newEndOff, &endMarker, sizeof(endMarker));
+        hdr->usedSize = static_cast<uint32_t>(newEndOff + 8u);
+        if (reusedAttrId == hdr->nextAttributeId) hdr->nextAttributeId++;
+
+        if (!writeMftRecord(baseEntry.mftRecordNumber, recBuf)) return false;
+        m_adsWrites++;
+        return true;
+    }
+
+    /**
+     * @brief Create a genuine on-disk NTFS 3.1 Symbolic Link MFT record carrying a canonical
+     *        $REPARSE_POINT (0xC0) attribute with IO_REPARSE_TAG_SYMLINK (0xA000000C) &
+     *        REPARSE_DATA_BUFFER UTF-16LE SubstituteName + PrintName, committed via NVMe DMA!
+     */
+    bool createReparseSymlink(const char* linkPath, const char* targetPath, uint64_t& outMftRecord) noexcept {
+        outMftRecord = 0;
+        if (!m_mounted || !linkPath || !targetPath) return false;
+
+        // Parse linkPath into parent + leaf
+        const char* p = linkPath;
+        if (((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':') p += 2;
+        while (*p == '\\' || *p == '/') ++p;
+        if (*p == '\0') return false;
+
+        const char* lastSlash = nullptr;
+        for (const char* q = p; *q; ++q) {
+            if (*q == '\\' || *q == '/') lastSlash = q;
+        }
+        char parentPath[128]{};
+        char leafName[128]{};
+        if (lastSlash) {
+            size_t plen = static_cast<size_t>(lastSlash - p);
+            if (plen + 2 >= sizeof(parentPath)) return false;
+            parentPath[0] = '\\';
+            std::memcpy(parentPath + 1, p, plen);
+            parentPath[plen + 1] = '\0';
+            const char* leaf = lastSlash + 1;
+            size_t l = 0;
+            while (leaf[l] && l + 1 < sizeof(leafName)) { leafName[l] = leaf[l]; ++l; }
+            leafName[l] = '\0';
+        } else {
+            parentPath[0] = '\\';
+            parentPath[1] = '\0';
+            size_t l = 0;
+            while (p[l] && l + 1 < sizeof(leafName)) { leafName[l] = p[l]; ++l; }
+            leafName[l] = '\0';
+        }
+        if (leafName[0] == '\0') return false;
+
+        NtfsDirEntry parentDir{};
+        if (!findPath(parentPath, parentDir) || !parentDir.isDirectory) return false;
+
+        size_t leafLen = 0; while (leafName[leafLen]) ++leafLen;
+        size_t tgtLen  = 0; while (targetPath[tgtLen] && tgtLen < 90) ++tgtLen;
+        if (tgtLen == 0) return false;
+
+        // If link already exists, overwrite its MFT record in place; otherwise allocate new MFT record
+        NtfsDirEntry existing{};
+        bool existed = findChildInDirectory(parentDir.mftRecordNumber, leafName, leafLen, existing);
+        uint64_t recNum = 0;
+        if (existed) {
+            if (existing.isDirectory) return false;
+            reclaimMftDataClusters(existing.mftRecordNumber);
+            recNum = existing.mftRecordNumber;
+        } else {
+            if (!allocateMftRecord(recNum)) return false;
+        }
+
+        alignas(16) uint8_t recBuf[4096]{};
+        if (m_mftRecordSize == 0 || m_mftRecordSize > sizeof(recBuf)) return false;
+        std::memset(recBuf, 0, m_mftRecordSize);
+        constexpr uint64_t NT_TIME = 133769000000000000ULL;
+        constexpr uint16_t USA_OFF = 0x30;
+        uint16_t usaCount = static_cast<uint16_t>(1 + (m_mftRecordSize / 512));
+        size_t pos = 0x38;
+
+        // 1. $STANDARD_INFORMATION (0x10) with FILE_ATTRIBUTE_REPARSE_POINT (0x400)
+        {
+            uint32_t payloadLen = 48u;
+            uint16_t valOff = 24u;
+            uint32_t attrLen = (valOff + payloadLen + 7u) & ~7u;
+            auto* res = reinterpret_cast<NtfsResidentAttr*>(recBuf + pos);
+            res->header.type        = NTFS_ATTR_STANDARD_INFO;
+            res->header.length      = attrLen;
+            res->header.nonResident = 0;
+            res->header.attributeId = 0;
+            res->valueLength        = payloadLen;
+            res->valueOffset        = valOff;
+            uint64_t times[4] = { NT_TIME, NT_TIME, NT_TIME, NT_TIME };
+            std::memcpy(recBuf + pos + valOff, times, sizeof(times));
+            uint32_t dosAttr = 0x00000020u | NTFS_FILE_ATTR_REPARSE_POINT;
+            std::memcpy(recBuf + pos + valOff + 32, &dosAttr, sizeof(dosAttr));
+            pos += attrLen;
+        }
+
+        // 2. $FILE_NAME (0x30) with reparseTag = IO_REPARSE_TAG_SYMLINK (0xA000000C)
+        {
+            uint32_t payloadLen = static_cast<uint32_t>(66u + leafLen * 2u);
+            uint16_t valOff = 24u;
+            uint32_t attrLen = (valOff + payloadLen + 7u) & ~7u;
+            if (pos + attrLen + 64u > m_mftRecordSize) return false;
+            auto* res = reinterpret_cast<NtfsResidentAttr*>(recBuf + pos);
+            res->header.type        = NTFS_ATTR_FILE_NAME;
+            res->header.length      = attrLen;
+            res->header.nonResident = 0;
+            res->header.attributeId = 1;
+            res->valueLength        = payloadLen;
+            res->valueOffset        = valOff;
+            auto* fn = reinterpret_cast<NtfsFileNameAttr*>(recBuf + pos + valOff);
+            fn->parentDirectory  = (1ULL << 48) | (parentDir.mftRecordNumber & 0x0000FFFFFFFFFFFFULL);
+            fn->creationTime     = NT_TIME;
+            fn->modificationTime = NT_TIME;
+            fn->mftChangeTime    = NT_TIME;
+            fn->lastAccessTime   = NT_TIME;
+            fn->allocatedSize    = 0;
+            fn->realSize         = 0;
+            fn->fileAttributes   = 0x00000020u | NTFS_FILE_ATTR_REPARSE_POINT;
+            fn->reparseTag       = NTFS_IO_REPARSE_TAG_SYMLINK;
+            fn->nameLength       = static_cast<uint8_t>(leafLen);
+            fn->nameNamespace    = 3;
+            for (size_t i = 0; i < leafLen; ++i) {
+                fn->name[i] = static_cast<uint16_t>(static_cast<unsigned char>(leafName[i]));
+            }
+            pos += attrLen;
+        }
+
+        // 3. Resident empty $DATA (0x80)
+        {
+            uint32_t attrLen = 24u;
+            auto* res = reinterpret_cast<NtfsResidentAttr*>(recBuf + pos);
+            res->header.type        = NTFS_ATTR_DATA;
+            res->header.length      = attrLen;
+            res->header.nonResident = 0;
+            res->header.attributeId = 2;
+            res->valueLength        = 0;
+            res->valueOffset        = 24u;
+            pos += attrLen;
+        }
+
+        // 4. Canonical Windows NT $REPARSE_POINT (0xC0) with REPARSE_DATA_BUFFER (IO_REPARSE_TAG_SYMLINK)
+        {
+            // REPARSE_DATA_BUFFER layout:
+            //   [0..3]   ReparseTag        = 0xA000000C
+            //   [4..5]   ReparseDataLength = 12 + subBytes + printBytes
+            //   [6..7]   Reserved          = 0
+            //   [8..9]   SubstituteNameOffset = 0
+            //   [10..11] SubstituteNameLength = subBytes
+            //   [12..13] PrintNameOffset      = subBytes
+            //   [14..15] PrintNameLength      = printBytes
+            //   [16..19] Flags                = 0 (absolute target)
+            //   [20..]   PathBuffer (UTF-16LE substitute + print)
+            uint16_t subBytes   = static_cast<uint16_t>(tgtLen * 2u);
+            uint16_t printBytes = subBytes;
+            uint16_t repDataLen = static_cast<uint16_t>(12u + subBytes + printBytes);
+            uint32_t payloadLen = static_cast<uint32_t>(8u + repDataLen);
+            uint16_t valOff     = 24u;
+            uint32_t attrLen    = (valOff + payloadLen + 7u) & ~7u;
+            if (pos + attrLen + 8u > m_mftRecordSize) return false;
+
+            auto* res = reinterpret_cast<NtfsResidentAttr*>(recBuf + pos);
+            res->header.type        = NTFS_ATTR_REPARSE_POINT;
+            res->header.length      = attrLen;
+            res->header.nonResident = 0;
+            res->header.attributeId = 3;
+            res->valueLength        = payloadLen;
+            res->valueOffset        = valOff;
+
+            uint8_t* rp = recBuf + pos + valOff;
+            uint32_t tag = NTFS_IO_REPARSE_TAG_SYMLINK;
+            uint16_t zero16 = 0u;
+            uint32_t flags0 = 0u;
+            std::memcpy(rp + 0,  &tag,        4);
+            std::memcpy(rp + 4,  &repDataLen, 2);
+            std::memcpy(rp + 6,  &zero16,     2);
+            std::memcpy(rp + 8,  &zero16,     2); // SubstituteNameOffset = 0
+            std::memcpy(rp + 10, &subBytes,   2); // SubstituteNameLength
+            std::memcpy(rp + 12, &subBytes,   2); // PrintNameOffset = subBytes
+            std::memcpy(rp + 14, &printBytes, 2); // PrintNameLength
+            std::memcpy(rp + 16, &flags0,     4); // Flags = 0
+            auto* u16Sub   = reinterpret_cast<uint16_t*>(rp + 20);
+            auto* u16Print = reinterpret_cast<uint16_t*>(rp + 20 + subBytes);
+            for (size_t i = 0; i < tgtLen; ++i) {
+                uint16_t ch = static_cast<uint16_t>(static_cast<unsigned char>(targetPath[i]));
+                u16Sub[i]   = ch;
+                u16Print[i] = ch;
+            }
+            pos += attrLen;
+        }
+
+        uint32_t endMarker = NTFS_ATTR_END;
+        std::memcpy(recBuf + pos, &endMarker, sizeof(endMarker));
+        uint32_t usedSize = static_cast<uint32_t>(pos + 8u);
+
+        auto* hdr = reinterpret_cast<MftRecordHeader*>(recBuf);
+        hdr->signature            = NTFS_FILE_MAGIC;
+        hdr->usaOffset            = USA_OFF;
+        hdr->usaCount             = usaCount;
+        hdr->lsn                  = 400 + recNum;
+        hdr->sequenceNumber       = 1;
+        hdr->hardLinkCount        = 1;
+        hdr->firstAttributeOffset = 0x38;
+        hdr->flags                = 0x01; // InUse File
+        hdr->usedSize             = usedSize;
+        hdr->allocatedSize        = m_mftRecordSize;
+        hdr->baseFileRecord       = 0;
+        hdr->nextAttributeId      = 4;
+        hdr->mftRecordNumber      = static_cast<uint32_t>(recNum);
+
+        if (!writeMftRecord(recNum, recBuf)) return false;
+        if (!existed) {
+            if (!insertIntoDirectoryIndex(parentDir.mftRecordNumber, recNum, leafName, 0, 0, false)) return false;
+            m_filesCreated++;
+        }
+        outMftRecord = recNum;
+        m_reparseCreated++;
+        return true;
+    }
+
+    /**
+     * @brief Read an on-disk NTFS $REPARSE_POINT (0xC0) symlink target from an MFT record.
+     */
+    bool readReparseSymlinkTarget(uint64_t mftRecordNumber, char* outTarget, size_t cap) noexcept {
+        if (!m_mounted || !outTarget || cap < 2) return false;
+        outTarget[0] = '\0';
+        if (!readMftRecord(mftRecordNumber, s_ntfsMftBuf, sizeof(s_ntfsMftBuf))) return false;
+        const auto* hdr = reinterpret_cast<const MftRecordHeader*>(s_ntfsMftBuf);
+        size_t off = hdr->firstAttributeOffset;
+        while (off + sizeof(NtfsAttrHeader) <= m_mftRecordSize) {
+            const auto* attr = reinterpret_cast<const NtfsAttrHeader*>(s_ntfsMftBuf + off);
+            if (attr->type == NTFS_ATTR_END || attr->length == 0 || off + attr->length > m_mftRecordSize) break;
+            if (attr->type == NTFS_ATTR_REPARSE_POINT && attr->nonResident == 0) {
+                const auto* res = reinterpret_cast<const NtfsResidentAttr*>(s_ntfsMftBuf + off);
+                if (res->valueLength >= 20u && res->valueOffset + res->valueLength <= attr->length) {
+                    const uint8_t* rp = s_ntfsMftBuf + off + res->valueOffset;
+                    uint32_t tag = 0u;
+                    uint16_t subOff = 0u, subLen = 0u;
+                    std::memcpy(&tag,    rp + 0,  4);
+                    std::memcpy(&subOff, rp + 8,  2);
+                    std::memcpy(&subLen, rp + 10, 2);
+                    if (tag == NTFS_IO_REPARSE_TAG_SYMLINK && subLen >= 2u &&
+                        20u + static_cast<size_t>(subOff) + static_cast<size_t>(subLen) <= res->valueLength) {
+                        const auto* u16 = reinterpret_cast<const uint16_t*>(rp + 20u + subOff);
+                        utf16ToAscii(u16, subLen / 2u, outTarget, cap);
+                        return outTarget[0] != '\0';
+                    }
+                }
+            }
+            off += attr->length;
+        }
+        return false;
+    }
+
+    /**
+     * @brief Transparently resolve on-disk NTFS $REPARSE_POINT (0xC0) symlinks (up to 4 hops).
+     */
+    bool resolveOnDiskReparsePath(const char* rawPath, char* outResolved, size_t cap) noexcept {
+        if (!m_mounted || !rawPath || !outResolved || cap < 4) return false;
+        char cur[128]{};
+        size_t n = 0;
+        while (rawPath[n] && n + 1 < sizeof(cur)) { cur[n] = rawPath[n]; ++n; }
+        cur[n] = '\0';
+
+        // Strip optional ":stream" before checking reparse point, preserve if present
+        char base[128]{}, stream[48]{};
+        bool hasStream = splitPathAndStream(cur, base, sizeof(base), stream, sizeof(stream));
+
+        bool resolvedAny = false;
+        for (int hop = 0; hop < 4; ++hop) {
+            NtfsDirEntry ent{};
+            if (!findPath(base, ent) || ent.isDirectory) break;
+            char nextTarget[128]{};
+            if (!readReparseSymlinkTarget(ent.mftRecordNumber, nextTarget, sizeof(nextTarget))) break;
+            size_t tLen = 0;
+            while (nextTarget[tLen] && tLen + 1 < sizeof(base)) { base[tLen] = nextTarget[tLen]; ++tLen; }
+            base[tLen] = '\0';
+            resolvedAny = true;
+            m_reparseResolved++;
+        }
+        if (!resolvedAny) return false;
+
+        size_t o = 0;
+        for (size_t i = 0; base[i] && o + 1 < cap; ++i) outResolved[o++] = base[i];
+        if (hasStream && stream[0] != '\0' && o + 2 < cap) {
+            outResolved[o++] = ':';
+            for (size_t i = 0; stream[i] && o + 1 < cap; ++i) outResolved[o++] = stream[i];
+        }
+        outResolved[o] = '\0';
+        return true;
+    }
+
+    /**
+     * @brief Create a genuine on-disk NTFS 3.1 Non-Resident Sparse File with a 3-run mapping-pair
+     *        runlist: [Run 0: 1 real cluster @ lcnA] + [Run 1: holeClusters SPARSE offSize=0 / LCN=-1]
+     *        + [Run 2: 1 real cluster @ lcnB]. Allocates ONLY 2 clusters (8 KiB) in $Bitmap for a
+     *        full 1 MiB+ logical file!
+     */
+    bool writeSparseFile(
+        const char* path,
+        const void* headerData, size_t headerLen,
+        uint32_t holeClusters,
+        const void* footerData, size_t footerLen,
+        uint64_t& outMftRecord,
+        uint64_t& outLogicalSize,
+        uint64_t& outAllocatedBytes
+    ) noexcept {
+        outMftRecord      = 0;
+        outLogicalSize    = 0;
+        outAllocatedBytes = 0;
+        if (!m_mounted || !path || holeClusters == 0 || holeClusters > 4096u) return false;
+
+        const char* p = path;
+        if (((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':') p += 2;
+        while (*p == '\\' || *p == '/') ++p;
+        if (*p == '\0') return false;
+
+        const char* lastSlash = nullptr;
+        for (const char* q = p; *q; ++q) {
+            if (*q == '\\' || *q == '/') lastSlash = q;
+        }
+        char parentPath[128]{};
+        char leafName[128]{};
+        if (lastSlash) {
+            size_t plen = static_cast<size_t>(lastSlash - p);
+            if (plen + 2 >= sizeof(parentPath)) return false;
+            parentPath[0] = '\\';
+            std::memcpy(parentPath + 1, p, plen);
+            parentPath[plen + 1] = '\0';
+            const char* leaf = lastSlash + 1;
+            size_t l = 0;
+            while (leaf[l] && l + 1 < sizeof(leafName)) { leafName[l] = leaf[l]; ++l; }
+            leafName[l] = '\0';
+        } else {
+            parentPath[0] = '\\';
+            parentPath[1] = '\0';
+            size_t l = 0;
+            while (p[l] && l + 1 < sizeof(leafName)) { leafName[l] = p[l]; ++l; }
+            leafName[l] = '\0';
+        }
+        if (leafName[0] == '\0') return false;
+
+        NtfsDirEntry parentDir{};
+        if (!findPath(parentPath, parentDir) || !parentDir.isDirectory) return false;
+        size_t leafLen = 0; while (leafName[leafLen]) ++leafLen;
+
+        NtfsDirEntry existing{};
+        bool existed = findChildInDirectory(parentDir.mftRecordNumber, leafName, leafLen, existing);
+        uint64_t recNum = 0;
+        if (existed) {
+            if (existing.isDirectory) return false;
+            reclaimMftDataClusters(existing.mftRecordNumber);
+            recNum = existing.mftRecordNumber;
+        } else {
+            if (!allocateMftRecord(recNum)) return false;
+        }
+
+        // Allocate ONLY 2 physical clusters in $Bitmap (header @ lcnA, footer @ lcnB)
+        uint64_t lcnA = 0, lcnB = 0;
+        if (!allocateClusters(1, lcnA)) return false;
+        if (!allocateClusters(1, lcnB)) {
+            freeClusters(lcnA, 1);
+            return false;
+        }
+
+        // DMA-write header cluster (VCN 0) -> lcnA and footer cluster (VCN 1+holeClusters) -> lcnB
+        std::memset(s_ntfsIoClusterBuf, 0, m_bytesPerCluster);
+        if (headerData && headerLen > 0) {
+            size_t cp = (headerLen < m_bytesPerCluster) ? headerLen : m_bytesPerCluster;
+            std::memcpy(s_ntfsIoClusterBuf, headerData, cp);
+        }
+        if (!writePartitionSectors(lcnA * m_sectorsPerCluster, static_cast<uint16_t>(m_sectorsPerCluster), s_ntfsIoClusterBuf)) {
+            freeClusters(lcnA, 1); freeClusters(lcnB, 1); return false;
+        }
+
+        std::memset(s_ntfsIoClusterBuf, 0, m_bytesPerCluster);
+        if (footerData && footerLen > 0) {
+            size_t cp = (footerLen < m_bytesPerCluster) ? footerLen : m_bytesPerCluster;
+            std::memcpy(s_ntfsIoClusterBuf, footerData, cp);
+        }
+        if (!writePartitionSectors(lcnB * m_sectorsPerCluster, static_cast<uint16_t>(m_sectorsPerCluster), s_ntfsIoClusterBuf)) {
+            freeClusters(lcnA, 1); freeClusters(lcnB, 1); return false;
+        }
+
+        // Encode genuine 3-run NTFS mapping-pair runlist:
+        //   Run 0: len=1, lcnDelta=+lcnA
+        //   Run 1: len=holeClusters, offSize=0 (SPARSE HOLE -> LCN=-1!)
+        //   Run 2: len=1, lcnDelta=(int64_t)lcnB - (int64_t)lcnA (signed delta from currentLcn=lcnA)
+        uint8_t runBuf[48]{};
+        size_t rPos = 0;
+        auto appendRun = [&](uint64_t cnt, int64_t delta, bool isSparse) noexcept {
+            uint8_t lb[8]{};
+            size_t ls = 0;
+            uint64_t c = cnt;
+            do { lb[ls++] = static_cast<uint8_t>(c & 0xFFu); c >>= 8; } while (c > 0 && ls < 8);
+            if (isSparse) {
+                runBuf[rPos++] = static_cast<uint8_t>(ls & 0x0Fu); // offSize = 0 -> SPARSE!
+                for (size_t i = 0; i < ls; ++i) runBuf[rPos++] = lb[i];
+                return;
+            }
+            uint8_t ob[8]{};
+            size_t os = 0;
+            int64_t d = delta;
+            for (;;) {
+                ob[os++] = static_cast<uint8_t>(d & 0xFF);
+                d >>= 8;
+                bool donePos = (delta >= 0 && d == 0 && (ob[os - 1] & 0x80u) == 0u);
+                bool doneNeg = (delta < 0  && d == -1 && (ob[os - 1] & 0x80u) != 0u);
+                if (donePos || doneNeg || os == 8) break;
+            }
+            runBuf[rPos++] = static_cast<uint8_t>((ls & 0x0Fu) | ((os & 0x0Fu) << 4));
+            for (size_t i = 0; i < ls; ++i) runBuf[rPos++] = lb[i];
+            for (size_t i = 0; i < os; ++i) runBuf[rPos++] = ob[i];
+        };
+        appendRun(1ULL, static_cast<int64_t>(lcnA), false);
+        appendRun(static_cast<uint64_t>(holeClusters), 0LL, true);
+        appendRun(1ULL, static_cast<int64_t>(lcnB) - static_cast<int64_t>(lcnA), false);
+        runBuf[rPos++] = 0x00u; // End of runlist
+
+        uint64_t totalClusters = 2ULL + static_cast<uint64_t>(holeClusters);
+        uint64_t logicalSize   = totalClusters * m_bytesPerCluster;
+        uint64_t allocBytes    = 2ULL * m_bytesPerCluster;
+
+        alignas(16) uint8_t recBuf[4096]{};
+        if (m_mftRecordSize == 0 || m_mftRecordSize > sizeof(recBuf)) return false;
+        std::memset(recBuf, 0, m_mftRecordSize);
+        constexpr uint64_t NT_TIME = 133769000000000000ULL;
+        constexpr uint16_t USA_OFF = 0x30;
+        uint16_t usaCount = static_cast<uint16_t>(1 + (m_mftRecordSize / 512));
+        size_t pos = 0x38;
+
+        // 1. $STANDARD_INFORMATION (0x10) with FILE_ATTRIBUTE_SPARSE_FILE (0x200)
+        {
+            uint32_t payloadLen = 48u;
+            uint16_t valOff = 24u;
+            uint32_t attrLen = (valOff + payloadLen + 7u) & ~7u;
+            auto* res = reinterpret_cast<NtfsResidentAttr*>(recBuf + pos);
+            res->header.type        = NTFS_ATTR_STANDARD_INFO;
+            res->header.length      = attrLen;
+            res->header.nonResident = 0;
+            res->header.attributeId = 0;
+            res->valueLength        = payloadLen;
+            res->valueOffset        = valOff;
+            uint64_t times[4] = { NT_TIME, NT_TIME, NT_TIME, NT_TIME };
+            std::memcpy(recBuf + pos + valOff, times, sizeof(times));
+            uint32_t dosAttr = 0x00000020u | NTFS_FILE_ATTR_SPARSE;
+            std::memcpy(recBuf + pos + valOff + 32, &dosAttr, sizeof(dosAttr));
+            pos += attrLen;
+        }
+
+        // 2. $FILE_NAME (0x30)
+        {
+            uint32_t payloadLen = static_cast<uint32_t>(66u + leafLen * 2u);
+            uint16_t valOff = 24u;
+            uint32_t attrLen = (valOff + payloadLen + 7u) & ~7u;
+            if (pos + attrLen + 96u > m_mftRecordSize) return false;
+            auto* res = reinterpret_cast<NtfsResidentAttr*>(recBuf + pos);
+            res->header.type        = NTFS_ATTR_FILE_NAME;
+            res->header.length      = attrLen;
+            res->header.nonResident = 0;
+            res->header.attributeId = 1;
+            res->valueLength        = payloadLen;
+            res->valueOffset        = valOff;
+            auto* fn = reinterpret_cast<NtfsFileNameAttr*>(recBuf + pos + valOff);
+            fn->parentDirectory  = (1ULL << 48) | (parentDir.mftRecordNumber & 0x0000FFFFFFFFFFFFULL);
+            fn->creationTime     = NT_TIME;
+            fn->modificationTime = NT_TIME;
+            fn->mftChangeTime    = NT_TIME;
+            fn->lastAccessTime   = NT_TIME;
+            fn->allocatedSize    = allocBytes;
+            fn->realSize         = logicalSize;
+            fn->fileAttributes   = 0x00000020u | NTFS_FILE_ATTR_SPARSE;
+            fn->reparseTag       = 0;
+            fn->nameLength       = static_cast<uint8_t>(leafLen);
+            fn->nameNamespace    = 3;
+            for (size_t i = 0; i < leafLen; ++i) {
+                fn->name[i] = static_cast<uint16_t>(static_cast<unsigned char>(leafName[i]));
+            }
+            pos += attrLen;
+        }
+
+        // 3. Non-Resident Sparse $DATA (0x80) with ATTR_IS_SPARSE (0x8000) & 3-run mapping pairs
+        {
+            uint16_t mpOff = 64u;
+            uint32_t attrLen = static_cast<uint32_t>((mpOff + rPos + 7u) & ~7u);
+            if (pos + attrLen + 8u > m_mftRecordSize) return false;
+            auto* nr = reinterpret_cast<NtfsNonResidentAttr*>(recBuf + pos);
+            nr->header.type        = NTFS_ATTR_DATA;
+            nr->header.length      = attrLen;
+            nr->header.nonResident = 1;
+            nr->header.flags       = 0x8000u; // ATTR_IS_SPARSE
+            nr->header.attributeId = 2;
+            nr->lowestVcn          = 0;
+            nr->highestVcn         = totalClusters - 1ULL;
+            nr->mappingPairsOffset = mpOff;
+            nr->compressionUnit    = 0;
+            nr->reserved           = 0;
+            nr->allocatedSize      = allocBytes;
+            nr->realSize           = logicalSize;
+            nr->initializedSize    = logicalSize;
+            std::memcpy(recBuf + pos + mpOff, runBuf, rPos);
+            pos += attrLen;
+        }
+
+        uint32_t endMarker = NTFS_ATTR_END;
+        std::memcpy(recBuf + pos, &endMarker, sizeof(endMarker));
+        uint32_t usedSize = static_cast<uint32_t>(pos + 8u);
+
+        auto* hdr = reinterpret_cast<MftRecordHeader*>(recBuf);
+        hdr->signature            = NTFS_FILE_MAGIC;
+        hdr->usaOffset            = USA_OFF;
+        hdr->usaCount             = usaCount;
+        hdr->lsn                  = 500 + recNum;
+        hdr->sequenceNumber       = 1;
+        hdr->hardLinkCount        = 1;
+        hdr->firstAttributeOffset = 0x38;
+        hdr->flags                = 0x01; // InUse File
+        hdr->usedSize             = usedSize;
+        hdr->allocatedSize        = m_mftRecordSize;
+        hdr->baseFileRecord       = 0;
+        hdr->nextAttributeId      = 3;
+        hdr->mftRecordNumber      = static_cast<uint32_t>(recNum);
+
+        if (!writeMftRecord(recNum, recBuf)) {
+            freeClusters(lcnA, 1); freeClusters(lcnB, 1); return false;
+        }
+        if (!existed) {
+            if (!insertIntoDirectoryIndex(parentDir.mftRecordNumber, recNum, leafName, logicalSize, allocBytes, false)) return false;
+            m_filesCreated++;
+        }
+        outMftRecord      = recNum;
+        outLogicalSize    = logicalSize;
+        outAllocatedBytes = allocBytes;
+        m_sparseCreated++;
         return true;
     }
 };

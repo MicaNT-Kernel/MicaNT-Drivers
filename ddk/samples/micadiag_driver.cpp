@@ -31,6 +31,7 @@
 #include "micant/shared/abi/ob_srm_closure136.hpp"
 #include "micant/shared/abi/io_fs_closure137.hpp"
 #include "micant/shared/abi/mm_hotpath138.hpp"
+#include "micant/shared/abi/io_hotpath139.hpp"
 
 extern "C" {
 __declspec(dllimport) int32_t  DbgPrint(const char* msg) noexcept;
@@ -1136,6 +1137,15 @@ __declspec(dllimport) void                        MmProbeAndLockSelectedPages(mi
 __declspec(dllimport) int32_t                     MmMapUserAddressesToPage(void* baseAddress, size_t numberOfBytes, void* pageAddress) noexcept;
 __declspec(dllimport) void                        MmResetDriverPaging(void* addressWithinSection) noexcept;
 __declspec(dllimport) int32_t                     MmQueryWorkingSetEx(uint64_t virtualAddress, uint64_t* outAttrFlags) noexcept;
+// Milestone 139: +8 Authentic Unified Cache Manager (Cc) Fast/MDL/Defer WDK Exports (736 -> 744 WDK, 740 IAT!)
+__declspec(dllimport) int32_t                     CcSetFileSizesEx(void* fileObject, const void* fileSizes) noexcept;
+__declspec(dllimport) void                        CcSetDirtyPageThreshold(void* fileObject, uint32_t dirtyPageThreshold) noexcept;
+__declspec(dllimport) uint8_t                     CcCanIWrite(void* fileObject, uint32_t bytesToWrite, uint8_t wait, uint8_t retrying) noexcept;
+__declspec(dllimport) void                        CcDeferWrite(void* fileObject, void (*postRoutine)(void*, void*), void* ctx1, void* ctx2, uint32_t bytesToWrite, uint8_t retrying) noexcept;
+__declspec(dllimport) void                        CcFastCopyRead(void* fileObject, uint32_t fileOffset, uint32_t length, uint32_t pageCount, void* dstBuffer, micant::abi::MicaIoStatusBlock* ioStatus) noexcept;
+__declspec(dllimport) void                        CcFastCopyWrite(void* fileObject, uint32_t fileOffset, uint32_t length, const void* srcBuffer) noexcept;
+__declspec(dllimport) void                        CcMdlRead(void* fileObject, const int64_t* fileOffset, uint32_t length, micant::abi::MicaWdkMdl** outMdlChain, micant::abi::MicaIoStatusBlock* ioStatus) noexcept;
+__declspec(dllimport) void                        CcMdlReadComplete(void* fileObject, micant::abi::MicaWdkMdl* mdlChain) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -8346,6 +8356,67 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM138WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M139_IOHP_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM139WdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 8 new Milestone 139 Cc* WDK Exports (736 -> 744 WDK, 740 IAT!)
+        uint64_t fakeFoTag = 0x139CC001ULL;
+        void* fakeFo = reinterpret_cast<void*>(fakeFoTag);
+        micant::abi::MicaCcFileSizes fileSizes{ 4096LL, 4096LL, 4096LL };
+        CcInitializeCacheMap(fakeFo, &fileSizes, 0u, nullptr, nullptr);
+
+        int32_t szExSt = CcSetFileSizesEx(fakeFo, &fileSizes);
+        CcSetDirtyPageThreshold(fakeFo, 8u);
+        bool szDirtyOk = (szExSt == 0);
+
+        uint8_t canWr = CcCanIWrite(fakeFo, 512u, 1u, 0u);
+        uint32_t deferFired = 0u;
+        auto deferCb = [](void* c1, void* /*c2*/) noexcept {
+            if (c1) *static_cast<uint32_t*>(c1) = 0x1390BEEFu;
+        };
+        CcDeferWrite(fakeFo, deferCb, &deferFired, nullptr, 512u, 0u);
+        bool canDeferOk = (canWr == 1u && deferFired == 0x1390BEEFu);
+
+        const char txMsg[32] = "MICA_CC_FASTCOPY_M139_OK_744WDK";
+        char rxMsg[32]{};
+        CcFastCopyWrite(fakeFo, 0u, 31u, txMsg);
+        micant::abi::MicaIoStatusBlock fcIos{};
+        CcFastCopyRead(fakeFo, 0u, 31u, 1u, rxMsg, &fcIos);
+        bool fastCopyOk = (fcIos.status == 0 && fcIos.information == 31u && rxMsg[0] == 'M' && rxMsg[30] == 'K');
+
+        int64_t mdlOff = 0LL;
+        micant::abi::MicaWdkMdl* mdlChain = nullptr;
+        micant::abi::MicaIoStatusBlock mdlIos{};
+        CcMdlRead(fakeFo, &mdlOff, 512u, &mdlChain, &mdlIos);
+        bool mdlLocked = (mdlChain != nullptr && mdlIos.status == 0 && mdlIos.information == 512u && (mdlChain->flags & 0x0002u) != 0u);
+        CcMdlReadComplete(fakeFo, mdlChain);
+        bool mdlOk = (mdlLocked && (mdlChain->flags & 0x0002u) == 0u);
+
+        (void)CcUninitializeCacheMap(fakeFo, nullptr, nullptr);
+
+        auto* out = static_cast<micant::abi::MicaM139WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic               = micant::abi::MICA_M139_IOHP_MAGIC;
+        out->statusCode          = (szDirtyOk && canDeferOk && fastCopyOk && mdlOk) ? 0u : 1u;
+        out->ccFileSizesDirtyOk  = szDirtyOk ? 1u : 0u;
+        out->ccCanDeferWriteOk   = canDeferOk ? 1u : 0u;
+        out->ccFastCopyOk        = fastCopyOk ? 1u : 0u;
+        out->ccMdlReadCompleteOk = mdlOk ? 1u : 0u;
+        out->wdkCallCount        = 8u;
+        out->wdkExportCount      = 744u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM139WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }

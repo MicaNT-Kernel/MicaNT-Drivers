@@ -736,3 +736,11 @@ EXPORTS
     MmMapUserAddressesToPage
     MmResetDriverPaging
     MmQueryWorkingSetEx
+    CcSetFileSizesEx
+    CcSetDirtyPageThreshold
+    CcCanIWrite
+    CcDeferWrite
+    CcFastCopyRead
+    CcFastCopyWrite
+    CcMdlRead
+    CcMdlReadComplete
