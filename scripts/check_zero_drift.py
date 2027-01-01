@@ -103,6 +103,7 @@ REQUIRED_CANONICAL_FILES = [
     "include/micant/shared/abi/io_hotpath139.hpp",
     "include/micant/shared/abi/ob_hotpath140.hpp",
     "include/micant/shared/abi/sched_hotpath141.hpp",
+    "include/micant/shared/abi/cpusec_hotpath142.hpp",
     "include/micant/shared/prismx_rt.hpp",
     "include/micant/shared/ntdef.hpp",
     "include/micant/shared/ntstatus.hpp",

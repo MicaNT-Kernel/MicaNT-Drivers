@@ -760,3 +760,11 @@ EXPORTS
     KeSetEventBoostPriority
     KeReadStateMutant
     KeReleaseMutant
+    SeValidateImageHeader
+    SeValidateImageData
+    PsIsProtectedProcess
+    PsIsProtectedProcessLight
+    MmSetAddressRangeModified
+    SeTokenGetNoChildProcessRestricted
+    SeQuerySigningPolicy
+    KeFlushIoBuffers

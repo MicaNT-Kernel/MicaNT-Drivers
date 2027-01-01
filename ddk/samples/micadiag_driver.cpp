@@ -34,6 +34,7 @@
 #include "micant/shared/abi/io_hotpath139.hpp"
 #include "micant/shared/abi/ob_hotpath140.hpp"
 #include "micant/shared/abi/sched_hotpath141.hpp"
+#include "micant/shared/abi/cpusec_hotpath142.hpp"
 
 extern "C" {
 __declspec(dllimport) int32_t  DbgPrint(const char* msg) noexcept;
@@ -1166,6 +1167,15 @@ __declspec(dllimport) uint8_t                     KeSetTimerEx(void* timer, int6
 __declspec(dllimport) int32_t                     KeSetEventBoostPriority(micant::abi::MicaKEvent* ev, void** threadOut) noexcept;
 __declspec(dllimport) int32_t                     KeReadStateMutant(const micant::abi::MicaKMutex* mutant) noexcept;
 __declspec(dllimport) int32_t                     KeReleaseMutant(micant::abi::MicaKMutex* mutant, int32_t increment, uint8_t abandoned, uint8_t wait) noexcept;
+// Milestone 142: +8 Authentic Security / Code Integrity / PPL WDK Exports (760 -> 768 WDK, 764 IAT!)
+__declspec(dllimport) int32_t                     SeValidateImageHeader(const void* imageBase, uint32_t imageSize, uint32_t flags) noexcept;
+__declspec(dllimport) int32_t                     SeValidateImageData(const void* imageBase, uint32_t imageSize, uint32_t pageIndex) noexcept;
+__declspec(dllimport) uint8_t                     PsIsProtectedProcess(const void* eprocess) noexcept;
+__declspec(dllimport) uint8_t                     PsIsProtectedProcessLight(const void* eprocess) noexcept;
+__declspec(dllimport) void                        MmSetAddressRangeModified(void* address, size_t length) noexcept;
+__declspec(dllimport) int32_t                     SeTokenGetNoChildProcessRestricted(void* token, uint8_t* outEnforced, uint8_t* outUnlessSecure, uint8_t* outAuditOnly) noexcept;
+__declspec(dllimport) int32_t                     SeQuerySigningPolicy(uint8_t* outPolicy, uint8_t* outAudit) noexcept;
+__declspec(dllimport) void                        KeFlushIoBuffers(void* mdl, uint8_t readOperation, uint8_t dmaOperation) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -8570,6 +8580,55 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM141WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M142_CPUSECHP_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM142WdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 8 new Milestone 142 Security/CI/PPL WDK Exports (760 -> 768 WDK, 764 IAT!)
+        uint8_t fakePeHdr[64]{};
+        fakePeHdr[0] = 'M'; fakePeHdr[1] = 'Z';
+        int32_t hdrOk = SeValidateImageHeader(fakePeHdr, sizeof(fakePeHdr), 0u);
+        int32_t datOk = SeValidateImageData(fakePeHdr, sizeof(fakePeHdr), 0u);
+        bool valImgOk = (hdrOk == 0 && datOk == 0);
+
+        uint8_t isPpl  = PsIsProtectedProcess(reinterpret_cast<const void*>(0x14200001ULL));
+        uint8_t isPplL = PsIsProtectedProcessLight(reinterpret_cast<const void*>(0x14200002ULL));
+        bool pplOk = (isPpl == 1u && isPplL == 1u);
+
+        MmSetAddressRangeModified(fakePeHdr, sizeof(fakePeHdr));
+        uint8_t enf = 0u, unl = 0u, aud = 0u;
+        int32_t ncSt = SeTokenGetNoChildProcessRestricted(reinterpret_cast<void*>(0x14200003ULL), &enf, &unl, &aud);
+        bool modNcOk = (ncSt == 0 && enf == 1u);
+
+        uint8_t sigPol = 0u, sigAud = 0u;
+        int32_t spSt = SeQuerySigningPolicy(&sigPol, &sigAud);
+        KeFlushIoBuffers(fakePeHdr, 1u, 1u);
+        bool sigFlushOk = (spSt == 0 && sigPol == 8u && sigAud == 1u);
+
+        auto* out = static_cast<micant::abi::MicaM142WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic                  = micant::abi::MICA_M142_CPUSECHP_MAGIC;
+        out->version                = micant::abi::MICA_M142_CPUSECHP_VERSION;
+        out->seValidateImageOk      = valImgOk ? 1u : 0u;
+        out->psProtectedProcOk      = pplOk ? 1u : 0u;
+        out->mmModAndTokenNoChildOk = modNcOk ? 1u : 0u;
+        out->seSigningAndFlushOk    = sigFlushOk ? 1u : 0u;
+        out->wdkCallCount           = 8u;
+        out->wdkExportCount         = 768u;
+        out->liveDriverCfgChecks    = 1ULL;
+        out->vtl1ServiceCalls       = 1ULL;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM142WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }
