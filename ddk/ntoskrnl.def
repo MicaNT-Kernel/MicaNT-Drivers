@@ -776,3 +776,11 @@ EXPORTS
     HalStopProfileInterrupt
     HalSetProfileInterval
     HalSetRealTimeClock
+    HalQuerySystemInformation
+    HalSetSystemInformation
+    KeBugCheckWithTf
+    HalDisplayString
+    HalSetDisplayParameters
+    IoRegisterLastChanceShutdownNotification
+    PoFxCompleteIdleState
+    PoFxActivateComponent

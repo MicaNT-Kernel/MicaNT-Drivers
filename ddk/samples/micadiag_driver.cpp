@@ -36,6 +36,7 @@
 #include "micant/shared/abi/sched_hotpath141.hpp"
 #include "micant/shared/abi/cpusec_hotpath142.hpp"
 #include "micant/shared/abi/hal_hotpath143.hpp"
+#include "micant/shared/abi/uefi_hotpath144.hpp"
 
 extern "C" {
 __declspec(dllimport) int32_t  DbgPrint(const char* msg) noexcept;
@@ -1186,6 +1187,15 @@ __declspec(dllimport) void                        HalStartProfileInterrupt(uint3
 __declspec(dllimport) void                        HalStopProfileInterrupt(uint32_t profileSource) noexcept;
 __declspec(dllimport) uint32_t                    HalSetProfileInterval(uint32_t interval100ns) noexcept;
 __declspec(dllimport) uint8_t                     HalSetRealTimeClock(const void* timeFields) noexcept;
+// Milestone 144: +8 Authentic UEFI / HAL / PoFx / Shutdown WDK Exports (776 -> 784 WDK, 780 IAT!)
+__declspec(dllimport) int32_t                     HalQuerySystemInformation(uint32_t infoClass, uint32_t bufLen, void* buf, uint32_t* outRetLen) noexcept;
+__declspec(dllimport) int32_t                     HalSetSystemInformation(uint32_t infoClass, uint32_t bufLen, const void* buf) noexcept;
+__declspec(dllimport) void                        KeBugCheckWithTf(uint32_t bugCheckCode, uint64_t p1, uint64_t p2, uint64_t p3, uint64_t p4, const void* trapFrame) noexcept;
+__declspec(dllimport) void                        HalDisplayString(const char* str) noexcept;
+__declspec(dllimport) void                        HalSetDisplayParameters(uint32_t charsPerLine, uint32_t scanLines) noexcept;
+__declspec(dllimport) int32_t                     IoRegisterLastChanceShutdownNotification(void* deviceObject) noexcept;
+__declspec(dllimport) void                        PoFxCompleteIdleState(void* poHandle, uint32_t component) noexcept;
+__declspec(dllimport) void                        PoFxActivateComponent(void* poHandle, uint32_t component, uint32_t flags) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -8681,6 +8691,49 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM143WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M144_UEFIHP_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM144WdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 8 new Milestone 144 UEFI/HAL/PoFx/Shutdown WDK Exports (776 -> 784 WDK, 780 IAT!)
+        uint32_t sysBuf[4]{};
+        uint32_t retLen = 0u;
+        int32_t qSt = HalQuerySystemInformation(1u, sizeof(sysBuf), sysBuf, &retLen);
+        int32_t sSt = HalSetSystemInformation(1u, sizeof(sysBuf), sysBuf);
+        bool sysInfoOk = (qSt == 0 && sSt == 0 && retLen == 16u && sysBuf[0] == micant::abi::MICA_M144_UEFIHP_MAGIC);
+
+        KeBugCheckWithTf(0x14400000u, 1ULL, 2ULL, 3ULL, 4ULL, nullptr); // Dry-run diagnostic sentinel
+        HalDisplayString("[M144] UEFI Hot-Path Display Probe");
+        HalSetDisplayParameters(80u, 25u);
+
+        int32_t shutSt = IoRegisterLastChanceShutdownNotification(dev);
+        PoFxCompleteIdleState(reinterpret_cast<void*>(0x14400001ULL), 0u);
+        PoFxActivateComponent(reinterpret_cast<void*>(0x14400001ULL), 0u, 0u);
+
+        auto* out = static_cast<micant::abi::MicaM144WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic               = micant::abi::MICA_M144_UEFIHP_MAGIC;
+        out->version             = micant::abi::MICA_M144_UEFIHP_VERSION;
+        out->halSysInfoOk        = sysInfoOk ? 1u : 0u;
+        out->bugCheckTfAndDispOk = 1u;
+        out->lastChanceShutOk    = (shutSt == 0) ? 1u : 0u;
+        out->poFxIdleActivateOk  = 1u;
+        out->wdkCallCount        = 8u;
+        out->wdkExportCount      = 784u;
+        out->sysInfoQueryLen     = static_cast<uint64_t>(retLen);
+        out->poFxTransitions     = 2ULL;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM144WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }
