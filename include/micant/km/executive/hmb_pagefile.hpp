@@ -112,6 +112,7 @@ public:
     static constexpr size_t   ZSWAP_BUF_SIZE   = 2048; // Max 2 KiB compressed frame (>= 2:1 ratio)
     static constexpr uint8_t  CODEC_SPARSE_U64 = 0x01;
     static constexpr uint8_t  CODEC_RLE_U64    = 0x02;
+    static constexpr uint8_t  CODEC_LZ77_BYTE  = 0x03; // Milestone 138: Live Byte-Level LZ77+RLE SMKM Compression!
 
     struct ZSlot {
         uint64_t pagefileSlot{UINT64_MAX};
@@ -168,7 +169,85 @@ public:
 
         bool sparseOk = (sparseNeeded <= dstMax && sparseNeeded < HMB_PAGE_SIZE);
         bool rleOk    = (rleNeeded <= dstMax && rleNeeded < HMB_PAGE_SIZE);
-        if (!sparseOk && !rleOk) return 0;
+        if (!sparseOk && !rleOk) {
+            // Mode 3 (Milestone 138): Live Byte-Level LZ77 + RLE Sliding-Window SMKM Codec!
+            // Compresses real Ring-3 structured ASCII/JSON/code pages in-RAM with 0 NVMe disk I/O.
+            size_t outPos = 8u;
+            size_t pos    = 0u;
+            while (pos < HMB_PAGE_SIZE) {
+                // 1. Check byte RLE run (>= 3 identical bytes)
+                size_t rleLen = 1u;
+                while (pos + rleLen < HMB_PAGE_SIZE && rleLen < 66u && src[pos + rleLen] == src[pos]) {
+                    ++rleLen;
+                }
+                // 2. Check LZ77 sliding-window match (lookback up to 256 bytes, match 4..67 bytes)
+                size_t bestLen = 0u;
+                size_t bestDist = 0u;
+                size_t winStart = (pos > 256u) ? (pos - 256u) : 0u;
+                for (size_t cand = winStart; cand < pos; ++cand) {
+                    if (src[cand] != src[pos] || pos + 3u >= HMB_PAGE_SIZE ||
+                        src[cand + 1u] != src[pos + 1u] || src[cand + 2u] != src[pos + 2u] ||
+                        src[cand + 3u] != src[pos + 3u]) {
+                        continue;
+                    }
+                    size_t mLen = 4u;
+                    while (pos + mLen < HMB_PAGE_SIZE && mLen < 67u && src[cand + mLen] == src[pos + mLen]) {
+                        ++mLen;
+                    }
+                    if (mLen > bestLen) {
+                        bestLen  = mLen;
+                        bestDist = pos - cand;
+                        if (bestLen == 67u) break;
+                    }
+                }
+                if (bestLen >= 4u && bestLen > rleLen) {
+                    if (outPos + 3u > dstMax) return 0u;
+                    dst[outPos++] = static_cast<uint8_t>(0xC0u | static_cast<uint8_t>(bestLen - 4u));
+                    dst[outPos++] = static_cast<uint8_t>(bestDist & 0xFFu);
+                    dst[outPos++] = static_cast<uint8_t>((bestDist >> 8) & 0xFFu);
+                    pos += bestLen;
+                } else if (rleLen >= 3u) {
+                    if (outPos + 2u > dstMax) return 0u;
+                    dst[outPos++] = static_cast<uint8_t>(0x80u | static_cast<uint8_t>(rleLen - 3u));
+                    dst[outPos++] = src[pos];
+                    pos += rleLen;
+                } else {
+                    size_t litStart = pos;
+                    size_t litLen   = 0u;
+                    while (pos < HMB_PAGE_SIZE && litLen < 128u) {
+                        if (pos + 2u < HMB_PAGE_SIZE && src[pos] == src[pos + 1u] && src[pos] == src[pos + 2u]) break;
+                        if (litLen > 0u && pos + 3u < HMB_PAGE_SIZE) {
+                            bool hasMatch = false;
+                            size_t ws = (pos > 256u) ? (pos - 256u) : 0u;
+                            for (size_t c = ws; c < pos; ++c) {
+                                if (src[c] == src[pos] && src[c + 1u] == src[pos + 1u] &&
+                                    src[c + 2u] == src[pos + 2u] && src[c + 3u] == src[pos + 3u]) {
+                                    hasMatch = true;
+                                    break;
+                                }
+                            }
+                            if (hasMatch) break;
+                        }
+                        ++pos;
+                        ++litLen;
+                    }
+                    if (outPos + 1u + litLen > dstMax) return 0u;
+                    dst[outPos++] = static_cast<uint8_t>(litLen - 1u);
+                    std::memcpy(dst + outPos, src + litStart, litLen);
+                    outPos += litLen;
+                }
+            }
+            if (outPos >= dstMax || outPos >= HMB_PAGE_SIZE) return 0u;
+            dst[0] = CODEC_LZ77_BYTE;
+            dst[1] = 0u;
+            uint16_t rawW = static_cast<uint16_t>(HMB_PAGE_SIZE);
+            uint16_t payL = static_cast<uint16_t>(outPos - 8u);
+            uint16_t z16  = 0u;
+            std::memcpy(dst + 2, &rawW, 2);
+            std::memcpy(dst + 4, &payL, 2);
+            std::memcpy(dst + 6, &z16,  2);
+            return outPos;
+        }
 
         if (sparseOk && (!rleOk || sparseNeeded <= rleNeeded)) {
             dst[0] = CODEC_SPARSE_U64;
@@ -227,6 +306,44 @@ public:
         uint16_t count = 0;
         std::memcpy(&words, src + 2, 2);
         std::memcpy(&count, src + 4, 2);
+        if (codec == CODEC_LZ77_BYTE) {
+            uint16_t rawBytes = 0u;
+            uint16_t payBytes = 0u;
+            std::memcpy(&rawBytes, src + 2, 2);
+            std::memcpy(&payBytes, src + 4, 2);
+            if (rawBytes != HMB_PAGE_SIZE || static_cast<size_t>(payBytes) + 8u > compLen) return false;
+            size_t inPos  = 8u;
+            size_t inEnd  = 8u + static_cast<size_t>(payBytes);
+            size_t outPos = 0u;
+            while (inPos < inEnd && outPos < HMB_PAGE_SIZE) {
+                uint8_t tag = src[inPos++];
+                if ((tag & 0x80u) == 0u) {
+                    size_t n = static_cast<size_t>(tag) + 1u;
+                    if (inPos + n > inEnd || outPos + n > HMB_PAGE_SIZE) return false;
+                    std::memcpy(dst + outPos, src + inPos, n);
+                    inPos  += n;
+                    outPos += n;
+                } else if ((tag & 0xC0u) == 0x80u) {
+                    size_t n = static_cast<size_t>(tag & 0x3Fu) + 3u;
+                    if (inPos >= inEnd || outPos + n > HMB_PAGE_SIZE) return false;
+                    uint8_t v = src[inPos++];
+                    std::memset(dst + outPos, v, n);
+                    outPos += n;
+                } else {
+                    size_t n = static_cast<size_t>(tag & 0x3Fu) + 4u;
+                    if (inPos + 2u > inEnd || outPos + n > HMB_PAGE_SIZE) return false;
+                    size_t dist = static_cast<size_t>(src[inPos]) | (static_cast<size_t>(src[inPos + 1u]) << 8);
+                    inPos += 2u;
+                    if (dist == 0u || dist > outPos) return false;
+                    for (size_t k = 0u; k < n; ++k) {
+                        dst[outPos] = dst[outPos - dist];
+                        ++outPos;
+                    }
+                }
+            }
+            return (outPos == HMB_PAGE_SIZE);
+        }
+
         if (words != (HMB_PAGE_SIZE / sizeof(uint64_t))) return false;
 
         auto* dst64 = reinterpret_cast<uint64_t*>(dst);
@@ -269,8 +386,9 @@ public:
     }
 
     // Caller holds HmbPagefileManager spinlock
-    bool putLocked(uint64_t slotIndex, const uint8_t* pageData, size_t& compressedOut) noexcept {
+    bool putLocked(uint64_t slotIndex, const uint8_t* pageData, size_t& compressedOut, uint8_t* outCodec = nullptr) noexcept {
         compressedOut = 0;
+        if (outCodec) *outCodec = 0;
         uint8_t tempBuf[ZSWAP_BUF_SIZE];
         size_t compSz = compressPage(pageData, tempBuf, sizeof(tempBuf));
         if (compSz == 0) return false;
@@ -288,15 +406,19 @@ public:
         std::memcpy(target->data, tempBuf, compSz);
         target->inUse = 1;
         compressedOut = compSz;
+        if (outCodec) *outCodec = target->codec;
         return true;
     }
 
     // Caller holds HmbPagefileManager spinlock
-    bool getLocked(uint64_t slotIndex, uint8_t* dstPage) noexcept {
+    bool getLocked(uint64_t slotIndex, uint8_t* dstPage, uint8_t* outCodec = nullptr) noexcept {
+        if (outCodec) *outCodec = 0;
         for (auto& s : m_slots) {
             if (s.inUse && s.pagefileSlot == slotIndex) {
+                uint8_t c = s.codec;
                 bool ok = decompressPage(s.data, s.compressedBytes, dstPage);
                 if (ok) {
+                    if (outCodec) *outCodec = c;
                     s.inUse = 0;
                     s.codec = 0;
                     s.pagefileSlot = UINT64_MAX;
@@ -356,6 +478,9 @@ struct HmbTelemetry {
     uint64_t totalSectorsRead{0};
     uint64_t totalSectorsWritten{0};
     uint64_t integrityMismatchCount{0};
+    uint64_t lz77SwapOuts{0};          // Milestone 138: Tier-2 Byte-Level LZ77+RLE SMKM compressions
+    uint64_t lz77Hits{0};              // Milestone 138: Tier-2 Byte-Level LZ77+RLE #PF fault-ins
+    uint32_t lastLz77CompBytes{0};     // Last LZ77 compressed frame size (< 2048 B)
 };
 
 class HmbPagefileManager {
@@ -653,15 +778,20 @@ public:
         // Compute integrity checksum outside spinlock
         uint64_t pageHash = hmbFnv1a64(pageBytes, HMB_PAGE_SIZE);
 
-        // Tier 2: Sub-microsecond In-RAM Bit-Packed Z-Swap (Sparse-U64 + RLE-U64)
+        // Tier 2: Sub-microsecond In-RAM Bit-Packed Z-Swap (Sparse-U64 + RLE-U64 + Byte-Level LZ77 SMKM!)
         if (tier == HmbTier::ZSwapCompressed || tier == HmbTier::DirtyHeap || tier == HmbTier::HotWorkingSet) {
             uint64_t flags = lockIrqSave();
             size_t compBytes = 0;
-            if (HmbZSwapEngine::get().putLocked(slotIndex, pageBytes, compBytes)) {
+            uint8_t usedCodec = 0;
+            if (HmbZSwapEngine::get().putLocked(slotIndex, pageBytes, compBytes, &usedCodec)) {
                 m_slotKind[slotIndex]    = HmbSlotKind::ZSwapCompressed;
                 m_slotPayload[slotIndex] = pageHash;
                 m_telemetry.pageOutsCount++;
                 m_telemetry.bytesSavedByCompression += (HMB_PAGE_SIZE - compBytes);
+                if (usedCodec == HmbZSwapEngine::CODEC_LZ77_BYTE) {
+                    m_telemetry.lz77SwapOuts++;
+                    m_telemetry.lastLz77CompBytes = static_cast<uint32_t>(compBytes);
+                }
                 unlockIrqRestore(flags);
                 return true;
             }
@@ -742,10 +872,14 @@ public:
             } else if (kind == HmbSlotKind::PatternDedup) {
                 m_telemetry.pageInsCount++;
             } else if (kind == HmbSlotKind::ZSwapCompressed) {
-                zswapOk = HmbZSwapEngine::get().getLocked(slotIndex, dstBytes);
+                uint8_t usedCodec = 0;
+                zswapOk = HmbZSwapEngine::get().getLocked(slotIndex, dstBytes, &usedCodec);
                 if (zswapOk) {
                     m_telemetry.pageInsCount++;
                     m_telemetry.zSwapHits++;
+                    if (usedCodec == HmbZSwapEngine::CODEC_LZ77_BYTE) {
+                        m_telemetry.lz77Hits++;
+                    }
                 }
             } else if (kind == HmbSlotKind::DiskBacking) {
                 rdFn = (m_diskMounted && m_blockRead) ? m_blockRead : (m_ahciAvailable ? &defaultAhciRead : nullptr);

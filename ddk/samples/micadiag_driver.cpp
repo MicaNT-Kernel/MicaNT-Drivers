@@ -30,6 +30,7 @@
 #include "micant/shared/abi/mm_closure135.hpp"
 #include "micant/shared/abi/ob_srm_closure136.hpp"
 #include "micant/shared/abi/io_fs_closure137.hpp"
+#include "micant/shared/abi/mm_hotpath138.hpp"
 
 extern "C" {
 __declspec(dllimport) int32_t  DbgPrint(const char* msg) noexcept;
@@ -1126,6 +1127,15 @@ __declspec(dllimport) void                        FsRtlNotifyFullReportChange(vo
 __declspec(dllimport) int32_t                     IoCsqInitializeEx(void* csq, void* insertIrpEx, void* removeIrp, void* peekNextIrp, void* acquireLock, void* releaseLock, void* completeCanceledIrp) noexcept;
 __declspec(dllimport) int32_t                     IoCsqInsertIrpEx(void* csq, void* irp, void* context, void* insertContext) noexcept;
 __declspec(dllimport) void*                       IoCsqRemoveNextIrp(void* csq, void* peekContext) noexcept;
+// Milestone 138: +8 Authentic Memory Manager Section/SystemSpace/WorkingSetEx/DriverPaging WDK Imports (724 -> 732 IAT!)
+__declspec(dllimport) int32_t                     MmCreateSection(void** outSectionObject, uint32_t desiredAccess, const void* objAttr, const uint64_t* maxSize, uint32_t pageProtect, uint32_t allocAttrs, void* fileHandle, void* fileObj) noexcept;
+__declspec(dllimport) int32_t                     MmMapViewInSystemSpace(void* sectionObject, void** outMappedBase, size_t* inOutViewSize) noexcept;
+__declspec(dllimport) int32_t                     MmUnmapViewInSystemSpace(void* mappedBase) noexcept;
+__declspec(dllimport) uint8_t                     MmForceSectionClosed(void* sectionObjPtrs, uint8_t delayClose) noexcept;
+__declspec(dllimport) void                        MmProbeAndLockSelectedPages(micant::abi::MicaWdkMdl* mdl, const void* segmentList, uint8_t accessMode, uint32_t operation) noexcept;
+__declspec(dllimport) int32_t                     MmMapUserAddressesToPage(void* baseAddress, size_t numberOfBytes, void* pageAddress) noexcept;
+__declspec(dllimport) void                        MmResetDriverPaging(void* addressWithinSection) noexcept;
+__declspec(dllimport) int32_t                     MmQueryWorkingSetEx(uint64_t virtualAddress, uint64_t* outAttrFlags) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -8266,6 +8276,76 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM137WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M138_MMHP_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM138WdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 8 new Milestone 138 MM WDK Exports (728 -> 736 WDK, 732 IAT!) + LIVE ExAllocatePoolWithTag('M138')!
+        constexpr uint32_t kTagM138 = 0x3833314Du; // 'M138'
+        void* pLive = ExAllocatePoolWithTag(0u, 256u, kTagM138);
+        uint32_t a1 = 0u, f1 = 0u;
+        uint64_t b1 = 0ULL;
+        int32_t q1 = ExQueryPoolTagUsage(kTagM138, &a1, &f1, &b1);
+        if (pLive) ExFreePoolWithTag(pLive, kTagM138);
+        uint32_t a2 = 0u, f2 = 0u;
+        uint64_t b2 = 0ULL;
+        int32_t q2 = ExQueryPoolTagUsage(kTagM138, &a2, &f2, &b2);
+        bool livePoolTagOk = (pLive != nullptr && q1 == 0 && b1 >= 256ULL && q2 == 0 && a2 >= 1u && f2 == a2 && b2 == 0ULL);
+
+        uint8_t sampleBuf[512]{};
+        micant::abi::MicaWdkMdl mdl{};
+        mdl.magic      = 0x4D444C36u;
+        mdl.startVa    = reinterpret_cast<uint64_t>(sampleBuf) & ~0xFFFULL;
+        mdl.byteOffset = static_cast<uint32_t>(reinterpret_cast<uint64_t>(sampleBuf) & 0xFFFULL);
+        mdl.byteCount  = sizeof(sampleBuf);
+
+        void* secObj = nullptr;
+        uint64_t secSz = 4096ULL;
+        int32_t crSecSt = MmCreateSection(&secObj, 0x001F0000u, nullptr, &secSz, 0x04u, 0x08000000u, nullptr, nullptr);
+        void* sysBase = nullptr;
+        size_t viewSz = 4096u;
+        int32_t mapSysSt = MmMapViewInSystemSpace(secObj, &sysBase, &viewSz);
+        bool mdlBuildSysOk = (crSecSt == 0 && secObj != nullptr && mapSysSt == 0 && sysBase != nullptr && viewSz == 4096u);
+
+        int32_t unmapSysSt = MmUnmapViewInSystemSpace(sysBase);
+        uint8_t closedSec  = MmForceSectionClosed(secObj, 0u);
+        bool mdlAdvPrtOk = (unmapSysSt == 0 && closedSec == 1u);
+
+        MmProbeAndLockSelectedPages(&mdl, sampleBuf, 0u, 0u);
+        int32_t mapUSt = MmMapUserAddressesToPage(sampleBuf, 128u, sampleBuf);
+        bool probeMapOk = ((mdl.flags & 0x0002u) != 0u && mapUSt == 0);
+
+        MmResetDriverPaging(reinterpret_cast<void*>(g_driverSelfBaseVa));
+        uint64_t wsAttr = 0ULL;
+        int32_t wsExSt = MmQueryWorkingSetEx(g_driverSelfBaseVa, &wsAttr);
+        bool resetWsOk = (wsExSt == 0 && (wsAttr & 1ULL) != 0ULL);
+
+        auto* out = static_cast<micant::abi::MicaM138WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic                   = micant::abi::MICA_M138_MMHP_MAGIC;
+        out->statusCode              = (mdlBuildSysOk && mdlAdvPrtOk && probeMapOk && resetWsOk && livePoolTagOk) ? 0u : 1u;
+        out->mdlBuildSysAddrOk       = mdlBuildSysOk ? 1u : 0u;
+        out->mdlAdvanceProtectOk     = mdlAdvPrtOk ? 1u : 0u;
+        out->probeSelectedMapOk      = probeMapOk ? 1u : 0u;
+        out->resetPagingWsExOk       = resetWsOk ? 1u : 0u;
+        out->livePoolTagM138Ok       = livePoolTagOk ? 1u : 0u;
+        out->observedM138Allocs      = a2;
+        out->observedM138Frees       = f2;
+        out->observedM138ActiveBytes = static_cast<uint32_t>(b2);
+        out->wdkCallCount            = 8u;
+        out->wdkExportCount          = 736u;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM138WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }

@@ -728,3 +728,11 @@ EXPORTS
     IoCsqInitializeEx
     IoCsqInsertIrpEx
     IoCsqRemoveNextIrp
+    MmCreateSection
+    MmMapViewInSystemSpace
+    MmUnmapViewInSystemSpace
+    MmForceSectionClosed
+    MmProbeAndLockSelectedPages
+    MmMapUserAddressesToPage
+    MmResetDriverPaging
+    MmQueryWorkingSetEx

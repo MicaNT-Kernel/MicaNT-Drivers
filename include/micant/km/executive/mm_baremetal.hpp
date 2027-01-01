@@ -44,6 +44,8 @@ inline constexpr uint32_t MEM_RESERVE     = 0x00002000;
 inline constexpr uint32_t MEM_DECOMMIT    = 0x00004000;
 inline constexpr uint32_t MEM_RELEASE     = 0x00008000;
 inline constexpr uint32_t MEM_RESET       = 0x00080000;
+inline constexpr uint32_t MEM_WRITE_WATCH = 0x00200000;
+inline constexpr uint32_t MEM_PHYSICAL    = 0x00400000;
 inline constexpr uint32_t MEM_LARGE_PAGES = 0x20000000;
 inline constexpr uint32_t MEM_HUGE_1GB    = 0x40000000;
 // Milestone 83: Windows 10/11 Extended VM Placeholder Flags
@@ -1708,6 +1710,50 @@ public:
     }
 
     /**
+     * @brief Milestone 138: Atomically query and optionally clear hardware x86-64 PTE_DIRTY (Bit 6)
+     *        for live Win32 MEM_WRITE_WATCH (GetWriteWatch / ResetWriteWatch) with INVLPG!
+     */
+    static bool queryAndResetPteDirtyBit(uint64_t cr3Phys, uint64_t va, bool clearDirty) noexcept {
+        if (cr3Phys == 0) return false;
+        uint64_t pml4Idx = (va >> 39) & 0x1FF;
+        uint64_t pdptIdx = (va >> 30) & 0x1FF;
+        uint64_t pdIdx   = (va >> 21) & 0x1FF;
+        uint64_t ptIdx   = (va >> 12) & 0x1FF;
+
+        auto* pml4 = reinterpret_cast<uint64_t*>(cr3Phys & PTE_PHYS_MASK);
+        if (!(pml4[pml4Idx] & PTE_PRESENT)) return false;
+        auto* pdpt = reinterpret_cast<uint64_t*>(pml4[pml4Idx] & PTE_PHYS_MASK);
+        if (!(pdpt[pdptIdx] & PTE_PRESENT) || (pdpt[pdptIdx] & PTE_LARGE_PAGE)) return false;
+        auto* pd = reinterpret_cast<uint64_t*>(pdpt[pdptIdx] & PTE_PHYS_MASK);
+        if (!(pd[pdIdx] & PTE_PRESENT) || (pd[pdIdx] & PTE_LARGE_PAGE)) return false;
+        auto* pt = reinterpret_cast<uint64_t*>(pd[pdIdx] & PTE_PHYS_MASK);
+
+        uint64_t cur = pt[ptIdx];
+        if ((cur & PTE_PRESENT) == 0ULL) return false;
+        bool wasDirty = (cur & PTE_DIRTY) != 0ULL;
+        if (clearDirty && wasDirty) {
+            uint64_t savedCr0 = 0;
+#if defined(__x86_64__) && (!defined(__STDC_HOSTED__) || __STDC_HOSTED__ == 0)
+            __asm__ __volatile__("mov %%cr0, %0" : "=r"(savedCr0));
+            if (savedCr0 & (1ULL << 16)) {
+                uint64_t wpOff = savedCr0 & ~(1ULL << 16);
+                __asm__ __volatile__("mov %0, %%cr0" : : "r"(wpOff) : "memory");
+            }
+#endif
+            pt[ptIdx] = cur & ~PTE_DIRTY;
+#if defined(__x86_64__) && (!defined(__STDC_HOSTED__) || __STDC_HOSTED__ == 0)
+            __asm__ __volatile__("invlpg (%0)" : : "r"(va) : "memory");
+            if (savedCr0 & (1ULL << 16)) {
+                __asm__ __volatile__("mov %0, %%cr0" : : "r"(savedCr0) : "memory");
+            }
+#else
+            (void)savedCr0;
+#endif
+        }
+        return wasDirty;
+    }
+
+    /**
      * @brief Encode an HMB 2.0 Transition PTE (P=0, PTE_TRANSITION=1, SlotId embedded),
      *        preserving exact per-page protection bits (WRITABLE, USER, NO_EXECUTE, COW).
      */
@@ -2772,6 +2818,8 @@ struct BareMetalVad {
     bool     inUse{false};
     bool     isPlaceholder{false};    // True for MEM_RESERVE_PLACEHOLDER VADs (VirtualAlloc2 / MapViewOfFile3)
     bool     isOffered{false};        // True when pages were offered via OfferVirtualMemory
+    bool     isWriteWatch{false};     // Milestone 138: True for MEM_WRITE_WATCH VADs (GetWriteWatch / ResetWriteWatch)
+    bool     isPhysicalAwe{false};    // Milestone 138: True for MEM_PHYSICAL AWE VADs (MapUserPhysicalPages)
 };
 
 class BareMetalVadTable {
@@ -3034,7 +3082,8 @@ public:
         uint64_t& baseAddress,
         size_t size,
         uint32_t allocationType,
-        uint32_t protect
+        uint32_t protect,
+        uint32_t preferredNode = 0xFFFFFFFFu
     ) noexcept {
         if (size == 0 || size > (SIZE_MAX - PAGE_MASK_4KB)) return NtStatus::InvalidParameter;
 
@@ -3176,20 +3225,29 @@ public:
         if (!vad) {
             vad = claimVadSlot(vadIdx);
             if (!vad) return NtStatus::InsufficientResources;
-            vad->startVa = targetVa;
-            vad->endVa = targetVa + alignedSize;
-            vad->allocationType = allocationType;
-            vad->protection = protect;
-            vad->initialProtect = protect;
-            vad->isStack = false;
-            vad->isSectionView = false;
-            vad->isDynamicPrivate = !fromHeapPool;
-            vad->isLargePage = false;
-            vad->isHugePage1Gb = false;
+            bool isAwe = ((allocationType & MEM_PHYSICAL) != 0u);
+            bool isWw  = ((allocationType & MEM_WRITE_WATCH) != 0u);
+            vad->startVa          = targetVa;
+            vad->endVa            = targetVa + alignedSize;
+            vad->allocationType   = allocationType;
+            vad->protection       = protect;
+            vad->initialProtect   = protect;
+            vad->isStack          = false;
+            vad->isSectionView    = false;
+            vad->isDynamicPrivate = (!fromHeapPool && !isAwe);
+            vad->isLargePage      = false;
+            vad->isHugePage1Gb    = false;
+            vad->isWriteWatch     = isWw;
+            vad->isPhysicalAwe    = isAwe;
+            vad->numaNode         = (preferredNode != 0xFFFFFFFFu) ? preferredNode : 0u;
+            if (isAwe) {
+                baseAddress = targetVa;
+                return NtStatus::Success;
+            }
         }
 
         // If MEM_COMMIT requested:
-        if (allocationType & MEM_COMMIT) {
+        if ((allocationType & MEM_COMMIT) && !vad->isPhysicalAwe) {
             uint64_t pteFlags = BareMetalPaging::win32ProtectToUserPteFlags(protect);
             bool twoPhaseLazyCommit = existedBefore && ((allocationType & MEM_RESERVE) == 0) && !fromHeapPool;
 
@@ -3210,7 +3268,10 @@ public:
                 }
             } else {
                 for (uint64_t va = targetVa; va < targetVa + alignedSize; va += PAGE_SIZE_4KB) {
-                    uint64_t phys = BareMetalPfnAllocator::get().allocatePage();
+                    uint32_t actualNode = 0u;
+                    uint64_t phys = (preferredNode != 0xFFFFFFFFu)
+                                  ? BareMetalPfnAllocator::get().allocatePageForNode(preferredNode, &actualNode)
+                                  : BareMetalPfnAllocator::get().allocatePage();
                     if (!phys) return NtStatus::InsufficientResources;
                     if (pteFlags & PTE_GUARD) {
                         if (!BareMetalPaging::setRawLeafPte(cr3Phys, va, (phys & PTE_PHYS_MASK) | (pteFlags & ~PTE_PRESENT))) {
@@ -3220,6 +3281,9 @@ public:
                     } else if (!BareMetalPaging::mapVirtualPage(cr3Phys, va, phys, pteFlags)) {
                         BareMetalPfnAllocator::get().freePage(phys);
                         return NtStatus::InsufficientResources;
+                    }
+                    if (vad->isWriteWatch) {
+                        (void)BareMetalPaging::queryAndResetPteDirtyBit(cr3Phys, va, true);
                     }
                 }
                 vad->allocationType |= MEM_COMMIT;
@@ -3431,6 +3495,12 @@ public:
             } else if (snap.isLargePage) {
                 for (uint64_t va = snap.startVa; va < snap.endVa; va += PAGE_SIZE_2MB) {
                     BareMetalPaging::unmapLargePage2Mb(cr3Phys, va, true);
+                }
+                releaseVadSlotByIdx(foundIdx);
+            } else if (snap.isPhysicalAwe) {
+                // Unmap AWE window PTEs WITHOUT freeing physical PFNs (owned by FreeUserPhysicalPages!)
+                for (uint64_t va = snap.startVa; va < snap.endVa; va += PAGE_SIZE_4KB) {
+                    BareMetalPaging::unmapVirtualPage(cr3Phys, va, false);
                 }
                 releaseVadSlotByIdx(foundIdx);
             } else if (!inHeapPool) {
@@ -4598,13 +4668,21 @@ public:
     /**
      * @brief Handle NtAllocateVirtualMemory system call.
      */
-    NtStatus allocateVirtualMemory(uint64_t& baseAddress, size_t size, uint32_t allocType, uint32_t protect) noexcept {
+    NtStatus allocateVirtualMemory(
+        uint64_t& baseAddress,
+        size_t size,
+        uint32_t allocType,
+        uint32_t protect,
+        uint32_t preferredNode = 0xFFFFFFFFu
+    ) noexcept {
         uint64_t cr3 = 0;
 #if defined(__x86_64__) && (!defined(__STDC_HOSTED__) || __STDC_HOSTED__ == 0)
         __asm__ __volatile__("mov %%cr3, %0" : "=r"(cr3));
 #endif
         uint64_t cr3Phys = cr3 & PTE_PHYS_MASK;
-        NtStatus status = BareMetalVadTable::get().allocateVirtualMemory(cr3Phys, baseAddress, size, allocType, protect);
+        NtStatus status = BareMetalVadTable::get().allocateVirtualMemory(
+            cr3Phys, baseAddress, size, allocType, protect, preferredNode
+        );
         if (NT_SUCCESS(status)) {
             if ((allocType & MEM_RESET) != 0u) {
                 uint64_t pages = (size + PAGE_MASK_4KB) >> PAGE_SHIFT_4KB;
@@ -4783,7 +4861,47 @@ private:
     uint64_t m_totalAllocs{0};
     uint64_t m_totalFrees{0};
     uint64_t m_bytesInUse{0};
+    // Milestone 138: Live Per-Tag Pool Usage Accounting Wired Directly Into Real Pool Alloc/Free!
+    static constexpr size_t MAX_LIVE_POOL_TAGS = 64u;
+    struct LivePoolTagEntry {
+        bool     inUse{false};
+        uint32_t tag{0};
+        uint32_t allocs{0};
+        uint32_t frees{0};
+        uint64_t activeBytes{0};
+    };
+    LivePoolTagEntry  m_liveTagStats[MAX_LIVE_POOL_TAGS]{};
+    uint32_t          m_liveTagCount{0};
     mutable volatile uint32_t m_lock{0};
+
+    void recordLiveTagAllocLocked(uint32_t tag, uint64_t bytes) noexcept {
+        if (tag == 0u) return;
+        int freeIdx = -1;
+        for (size_t i = 0u; i < MAX_LIVE_POOL_TAGS; ++i) {
+            if (m_liveTagStats[i].inUse && m_liveTagStats[i].tag == tag) {
+                m_liveTagStats[i].allocs++;
+                m_liveTagStats[i].activeBytes += bytes;
+                return;
+            }
+            if (!m_liveTagStats[i].inUse && freeIdx < 0) freeIdx = static_cast<int>(i);
+        }
+        if (freeIdx >= 0) {
+            m_liveTagStats[freeIdx] = LivePoolTagEntry{ true, tag, 1u, 0u, bytes };
+            m_liveTagCount++;
+        }
+    }
+
+    void recordLiveTagFreeLocked(uint32_t tag, uint64_t bytes) noexcept {
+        if (tag == 0u) return;
+        for (size_t i = 0u; i < MAX_LIVE_POOL_TAGS; ++i) {
+            if (m_liveTagStats[i].inUse && m_liveTagStats[i].tag == tag) {
+                m_liveTagStats[i].frees++;
+                m_liveTagStats[i].activeBytes = (m_liveTagStats[i].activeBytes >= bytes)
+                                              ? (m_liveTagStats[i].activeBytes - bytes) : 0ULL;
+                return;
+            }
+        }
+    }
 
     uint64_t lockIrqSave() const noexcept {
         uint64_t flags = 0;
@@ -4846,6 +4964,8 @@ public:
         m_totalAllocs = 0;
         m_totalFrees  = 0;
         m_bytesInUse  = 0;
+        for (size_t i = 0u; i < MAX_LIVE_POOL_TAGS; ++i) m_liveTagStats[i] = LivePoolTagEntry{};
+        m_liveTagCount = 0;
         unlockIrqRestore(flags);
     }
 
@@ -4869,6 +4989,7 @@ public:
                     m_activeSlots++;
                     m_totalAllocs++;
                     m_bytesInUse += m_bigPool[i].byteSize;
+                    recordLiveTagAllocLocked(tag, m_bigPool[i].byteSize);
                     recorded = true;
                     break;
                 }
@@ -4954,6 +5075,7 @@ public:
             m_activeSlots++;
             m_totalAllocs++;
             m_bytesInUse += stride;
+            recordLiveTagAllocLocked(tag, stride);
             unlockIrqRestore(flags);
             std::memset(ptr, 0, stride);
             return ptr;
@@ -4974,6 +5096,7 @@ public:
                 m_activeSlots++;
                 m_totalAllocs++;
                 m_bytesInUse += targetStride;
+                recordLiveTagAllocLocked(tag, targetStride);
                 ptr = reinterpret_cast<void*>(newSlabPhys);
                 break;
             }
@@ -5005,7 +5128,9 @@ public:
             int b = static_cast<int>(idx & 63u);
             if (m_smallBitmap[w] & (1ULL << b)) {
                 m_smallBitmap[w] &= ~(1ULL << b);
+                uint32_t oldTag = m_smallTags[idx];
                 m_smallTags[idx] = 0;
+                recordLiveTagFreeLocked(oldTag, SMALL_STRIDE);
                 if (m_activeSlots > 0) m_activeSlots--;
                 if (m_bytesInUse >= SMALL_STRIDE) m_bytesInUse -= SMALL_STRIDE;
                 m_totalFrees++;
@@ -5017,7 +5142,9 @@ public:
             int b = static_cast<int>(idx & 63u);
             if (m_mediumBitmap[w] & (1ULL << b)) {
                 m_mediumBitmap[w] &= ~(1ULL << b);
+                uint32_t oldTag = m_mediumTags[idx];
                 m_mediumTags[idx] = 0;
+                recordLiveTagFreeLocked(oldTag, MEDIUM_STRIDE);
                 if (m_activeSlots > 0) m_activeSlots--;
                 if (m_bytesInUse >= MEDIUM_STRIDE) m_bytesInUse -= MEDIUM_STRIDE;
                 m_totalFrees++;
@@ -5027,7 +5154,9 @@ public:
             size_t idx = (addr - lBase) >> 12;
             if (idx < LARGE_SLOTS && (m_largeBitmap & (1ULL << idx))) {
                 m_largeBitmap &= ~(1ULL << idx);
+                uint32_t oldTag = m_largeTags[idx];
                 m_largeTags[idx] = 0;
+                recordLiveTagFreeLocked(oldTag, LARGE_STRIDE);
                 if (m_activeSlots > 0) m_activeSlots--;
                 if (m_bytesInUse >= LARGE_STRIDE) m_bytesInUse -= LARGE_STRIDE;
                 m_totalFrees++;
@@ -5044,6 +5173,7 @@ public:
                         uint32_t b = static_cast<uint32_t>(off / m_dynSlabs[i].stride);
                         if (b < m_dynSlabs[i].maxSlots && (m_dynSlabs[i].bitmap & (1ULL << b))) {
                             m_dynSlabs[i].bitmap &= ~(1ULL << b);
+                            recordLiveTagFreeLocked(m_dynSlabs[i].tag, m_dynSlabs[i].stride);
                             m_dynFrees++;
                             if (m_activeSlots > 0) m_activeSlots--;
                             if (m_bytesInUse >= m_dynSlabs[i].stride) m_bytesInUse -= m_dynSlabs[i].stride;
@@ -5066,7 +5196,9 @@ public:
                         bigPhysToFree  = m_bigPool[i].physAddr;
                         bigPagesToFree = m_bigPool[i].pageCount;
                         size_t bs      = m_bigPool[i].byteSize;
+                        uint32_t oldTag = m_bigPool[i].tag;
                         m_bigPool[i]   = BigPoolEntry{};
+                        recordLiveTagFreeLocked(oldTag, bs);
                         if (m_bigActive > 0) m_bigActive--;
                         m_bigFrees++;
                         if (m_bigBytesInUse >= bs) m_bigBytesInUse -= bs;
@@ -5137,6 +5269,24 @@ public:
     [[nodiscard]] uint64_t getBigPoolAllocs() const noexcept { return m_bigAllocs; }
     [[nodiscard]] uint64_t getBigPoolFrees() const noexcept { return m_bigFrees; }
     [[nodiscard]] uint64_t getBigPoolBytesInUse() const noexcept { return m_bigBytesInUse; }
+    [[nodiscard]] uint32_t getLivePoolTagCount() const noexcept  { return m_liveTagCount; }
+
+    bool queryLivePoolTag(uint32_t tag, uint32_t& outAllocs, uint32_t& outFrees, uint64_t& outActiveBytes) const noexcept {
+        outAllocs = 0u; outFrees = 0u; outActiveBytes = 0ULL;
+        uint64_t flags = lockIrqSave();
+        bool found = false;
+        for (size_t i = 0u; i < MAX_LIVE_POOL_TAGS; ++i) {
+            if (m_liveTagStats[i].inUse && m_liveTagStats[i].tag == tag) {
+                outAllocs      = m_liveTagStats[i].allocs;
+                outFrees       = m_liveTagStats[i].frees;
+                outActiveBytes = m_liveTagStats[i].activeBytes;
+                found = true;
+                break;
+            }
+        }
+        unlockIrqRestore(flags);
+        return found;
+    }
 };
 
 } // namespace micant::km::mm_baremetal
