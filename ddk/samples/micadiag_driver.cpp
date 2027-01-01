@@ -35,6 +35,7 @@
 #include "micant/shared/abi/ob_hotpath140.hpp"
 #include "micant/shared/abi/sched_hotpath141.hpp"
 #include "micant/shared/abi/cpusec_hotpath142.hpp"
+#include "micant/shared/abi/hal_hotpath143.hpp"
 
 extern "C" {
 __declspec(dllimport) int32_t  DbgPrint(const char* msg) noexcept;
@@ -1176,6 +1177,15 @@ __declspec(dllimport) void                        MmSetAddressRangeModified(void
 __declspec(dllimport) int32_t                     SeTokenGetNoChildProcessRestricted(void* token, uint8_t* outEnforced, uint8_t* outUnlessSecure, uint8_t* outAuditOnly) noexcept;
 __declspec(dllimport) int32_t                     SeQuerySigningPolicy(uint8_t* outPolicy, uint8_t* outAudit) noexcept;
 __declspec(dllimport) void                        KeFlushIoBuffers(void* mdl, uint8_t readOperation, uint8_t dmaOperation) noexcept;
+// Milestone 143: +8 Authentic Hardware HAL / DMA / Profile / RTC WDK Exports (768 -> 776 WDK, 772 IAT!)
+__declspec(dllimport) void                        HalPutDmaAdapter(void* dmaAdapter) noexcept;
+__declspec(dllimport) uint8_t                     HalFlushCommonBuffer(void* dmaAdapter, uint32_t length, uint64_t logicalAddress, void* virtualAddress, uint8_t cacheEnabled) noexcept;
+__declspec(dllimport) uint32_t                    HalReadDmaCounter(void* dmaAdapter) noexcept;
+__declspec(dllimport) void                        HalRequestSoftwareInterrupt(uint8_t requestIrql) noexcept;
+__declspec(dllimport) void                        HalStartProfileInterrupt(uint32_t profileSource) noexcept;
+__declspec(dllimport) void                        HalStopProfileInterrupt(uint32_t profileSource) noexcept;
+__declspec(dllimport) uint32_t                    HalSetProfileInterval(uint32_t interval100ns) noexcept;
+__declspec(dllimport) uint8_t                     HalSetRealTimeClock(const void* timeFields) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -8629,6 +8639,48 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM142WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M143_HALHP_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM143WdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 8 new Milestone 143 Hardware HAL / DMA / Profile / RTC WDK Exports (768 -> 776 WDK, 772 IAT!)
+        uint8_t dmaBuf[64]{};
+        void* fakeAdapter = reinterpret_cast<void*>(0x14300001ULL);
+        uint8_t flushOk   = HalFlushCommonBuffer(fakeAdapter, sizeof(dmaBuf), micant::abi::MICA_VTD143_NVME_IOVA, dmaBuf, 1u);
+        uint32_t dmaCnt   = HalReadDmaCounter(fakeAdapter);
+        HalPutDmaAdapter(fakeAdapter);
+
+        HalRequestSoftwareInterrupt(2u); // DISPATCH_LEVEL
+        uint32_t profInt = HalSetProfileInterval(5000u);
+        HalStartProfileInterrupt(0u);
+        HalStopProfileInterrupt(0u);
+
+        uint16_t rtcFields[8]{ 2027u, 1u, 1u, 12u, 0u, 0u, 0u, 5u };
+        uint8_t rtcOk = HalSetRealTimeClock(rtcFields);
+
+        auto* out = static_cast<micant::abi::MicaM143WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic                = micant::abi::MICA_M143_HALHP_MAGIC;
+        out->version              = micant::abi::MICA_M143_HALHP_VERSION;
+        out->halDmaAdapterFlushOk = (flushOk == 1u && dmaCnt == 4096u) ? 1u : 0u;
+        out->halSwIntProfileOk    = (profInt == 5000u) ? 1u : 0u;
+        out->halSetRtcOk          = (rtcOk == 1u) ? 1u : 0u;
+        out->wdkCallCount         = 8u;
+        out->wdkExportCount       = 776u;
+        out->dmaCounterObserved   = static_cast<uint64_t>(dmaCnt);
+        out->profileIntervalSet   = static_cast<uint64_t>(profInt);
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM143WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }
