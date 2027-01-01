@@ -744,3 +744,11 @@ EXPORTS
     CcFastCopyWrite
     CcMdlRead
     CcMdlReadComplete
+    ObQueryObjectAuditingByHandle
+    ObMakeTemporaryObject
+    ObSetSecurityDescriptorInfo
+    SeAccessCheckEx
+    SeAuditHardLinkCreation
+    SeCreateClientSecurityEx
+    SeQuerySecurityDescriptorInfo
+    SeSetSecurityDescriptorInfo

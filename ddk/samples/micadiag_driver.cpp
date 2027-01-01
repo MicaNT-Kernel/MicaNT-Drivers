@@ -32,6 +32,7 @@
 #include "micant/shared/abi/io_fs_closure137.hpp"
 #include "micant/shared/abi/mm_hotpath138.hpp"
 #include "micant/shared/abi/io_hotpath139.hpp"
+#include "micant/shared/abi/ob_hotpath140.hpp"
 
 extern "C" {
 __declspec(dllimport) int32_t  DbgPrint(const char* msg) noexcept;
@@ -1146,6 +1147,15 @@ __declspec(dllimport) void                        CcFastCopyRead(void* fileObjec
 __declspec(dllimport) void                        CcFastCopyWrite(void* fileObject, uint32_t fileOffset, uint32_t length, const void* srcBuffer) noexcept;
 __declspec(dllimport) void                        CcMdlRead(void* fileObject, const int64_t* fileOffset, uint32_t length, micant::abi::MicaWdkMdl** outMdlChain, micant::abi::MicaIoStatusBlock* ioStatus) noexcept;
 __declspec(dllimport) void                        CcMdlReadComplete(void* fileObject, micant::abi::MicaWdkMdl* mdlChain) noexcept;
+// Milestone 140: +8 Authentic Ob & SRM Security WDK Exports (744 -> 752 WDK, 748 IAT!)
+__declspec(dllimport) int32_t                     ObQueryObjectAuditingByHandle(void* handle, uint8_t* outGenerateOnClose) noexcept;
+__declspec(dllimport) void                        ObMakeTemporaryObject(void* object) noexcept;
+__declspec(dllimport) int32_t                     ObSetSecurityDescriptorInfo(void* object, const uint32_t* securityInformation, const void* securityDescriptor, void** objectsSecurityDescriptor, uint32_t poolType, const void* genericMapping) noexcept;
+__declspec(dllimport) uint8_t                     SeAccessCheckEx(const micant::abi::MicaSecurityDescriptor* sd, const micant::abi::MicaSeSubjectContext* subjectContext, uint8_t subjectContextLocked, uint32_t desiredAccess, uint32_t previouslyGrantedAccess, uint32_t* outGrantedAccess, int32_t* outAccessStatus) noexcept;
+__declspec(dllimport) void                        SeAuditHardLinkCreation(const char* fileName, const char* linkName, uint8_t bSuccess) noexcept;
+__declspec(dllimport) int32_t                     SeCreateClientSecurityEx(void* clientThread, const void* clientSecurityQos, uint8_t remoteSession, void* outClientContext) noexcept;
+__declspec(dllimport) int32_t                     SeQuerySecurityDescriptorInfo(const uint32_t* securityInformation, void* outSecurityDescriptor, uint32_t* inOutLength, void** objectsSecurityDescriptor) noexcept;
+__declspec(dllimport) int32_t                     SeSetSecurityDescriptorInfo(void* object, const uint32_t* securityInformation, const void* securityDescriptor, void** objectsSecurityDescriptor, uint32_t poolType, const void* genericMapping) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -8417,6 +8427,81 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM139WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M140_OBHP_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM140WdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 8 new Milestone 140 Ob/SRM WDK Exports (744 -> 752 WDK, 748 IAT!)
+        uint8_t genOnClose = 0u;
+        int32_t audSt = ObQueryObjectAuditingByHandle(reinterpret_cast<void*>(0x14000001ULL), &genOnClose);
+        ObMakeTemporaryObject(reinterpret_cast<void*>(0x14000002ULL));
+        bool obAuditTempOk = (audSt == 0 && genOnClose == 1u);
+
+        micant::abi::MicaSecurityDescriptor sd{};
+        sd.revision = 1u;
+        sd.control  = 0u; // NULL DACL -> Allow
+        sd.mandatoryIntegrityRid = micant::abi::MICA_SECURITY_MANDATORY_LOW_RID;
+        uint32_t secInfo = 0x00000004u; // DACL_SECURITY_INFORMATION
+        void* objSdPtr = nullptr;
+        int32_t obSetSdSt = ObSetSecurityDescriptorInfo(
+            reinterpret_cast<void*>(0x14000003ULL), &secInfo, &sd, &objSdPtr, 0u, nullptr
+        );
+        bool obSetSdOk = (obSetSdSt == 0 && objSdPtr == &sd);
+
+        micant::abi::MicaSeSubjectContext subj{};
+        SeCaptureSubjectContext(&subj);
+        uint32_t granted = 0u;
+        int32_t accSt = -1;
+        uint8_t accOk = SeAccessCheckEx(
+            &sd, &subj, 0u, micant::abi::MICA_ACCESS_GENERIC_READ, 0u, &granted, &accSt
+        );
+        SeReleaseSubjectContext(&subj);
+        bool seAccExOk = (accOk == 1u && accSt == 0 && (granted & micant::abi::MICA_ACCESS_GENERIC_READ) != 0u);
+
+        SeAuditHardLinkCreation("C:\\m140_src.txt", "C:\\m140_hl.txt", 1u);
+        bool seAuditHlOk = true;
+
+        uint64_t cliSecCtx[4]{};
+        int32_t cliSecSt = SeCreateClientSecurityEx(
+            reinterpret_cast<void*>(0x14000004ULL), nullptr, 0u, cliSecCtx
+        );
+        bool seCliSecOk = (cliSecSt == 0 && cliSecCtx[0] == 0x14000004ULL && cliSecCtx[1] == 2u);
+
+        void* seObjSdPtr = nullptr;
+        int32_t seSetSt = SeSetSecurityDescriptorInfo(
+            reinterpret_cast<void*>(0x14000005ULL), &secInfo, &sd, &seObjSdPtr, 0u, nullptr
+        );
+        micant::abi::MicaSecurityDescriptor sdOut{};
+        uint32_t sdLen = sizeof(sdOut);
+        int32_t seQrySt = SeQuerySecurityDescriptorInfo(&secInfo, &sdOut, &sdLen, &seObjSdPtr);
+        bool seQrySetOk = (seSetSt == 0 && seQrySt == 0 && sdLen == sizeof(sdOut) &&
+                           sdOut.mandatoryIntegrityRid == micant::abi::MICA_SECURITY_MANDATORY_LOW_RID);
+
+        auto* out = static_cast<micant::abi::MicaM140WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic                = micant::abi::MICA_M140_OBHP_MAGIC;
+        out->version              = micant::abi::MICA_M140_OBHP_VERSION;
+        out->obAuditAndTempOk     = obAuditTempOk ? 1u : 0u;
+        out->obSetSdOk            = obSetSdOk ? 1u : 0u;
+        out->seAccessCheckExOk    = seAccExOk ? 1u : 0u;
+        out->seAuditHardLinkOk    = seAuditHlOk ? 1u : 0u;
+        out->seClientSecurityExOk = seCliSecOk ? 1u : 0u;
+        out->seQuerySetSdOk       = seQrySetOk ? 1u : 0u;
+        out->wdkCallCount         = 8u;
+        out->wdkExportCount       = 752u;
+        out->totalObHotPathOps    = 8ULL;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM140WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }
