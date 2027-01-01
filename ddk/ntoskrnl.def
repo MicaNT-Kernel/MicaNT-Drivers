@@ -752,3 +752,11 @@ EXPORTS
     SeCreateClientSecurityEx
     SeQuerySecurityDescriptorInfo
     SeSetSecurityDescriptorInfo
+    KeSetBasePriorityThread
+    KeQueryPriorityThread
+    KeQueryUnbiasedInterruptTimePrecise
+    KeSetIdealProcessorThread
+    KeSetTimerEx
+    KeSetEventBoostPriority
+    KeReadStateMutant
+    KeReleaseMutant

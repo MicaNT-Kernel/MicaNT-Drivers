@@ -33,6 +33,7 @@
 #include "micant/shared/abi/mm_hotpath138.hpp"
 #include "micant/shared/abi/io_hotpath139.hpp"
 #include "micant/shared/abi/ob_hotpath140.hpp"
+#include "micant/shared/abi/sched_hotpath141.hpp"
 
 extern "C" {
 __declspec(dllimport) int32_t  DbgPrint(const char* msg) noexcept;
@@ -1156,6 +1157,15 @@ __declspec(dllimport) void                        SeAuditHardLinkCreation(const 
 __declspec(dllimport) int32_t                     SeCreateClientSecurityEx(void* clientThread, const void* clientSecurityQos, uint8_t remoteSession, void* outClientContext) noexcept;
 __declspec(dllimport) int32_t                     SeQuerySecurityDescriptorInfo(const uint32_t* securityInformation, void* outSecurityDescriptor, uint32_t* inOutLength, void** objectsSecurityDescriptor) noexcept;
 __declspec(dllimport) int32_t                     SeSetSecurityDescriptorInfo(void* object, const uint32_t* securityInformation, const void* securityDescriptor, void** objectsSecurityDescriptor, uint32_t poolType, const void* genericMapping) noexcept;
+// Milestone 141: +8 Authentic Kernel Scheduler & Mutant WDK Exports (752 -> 760 WDK, 756 IAT!)
+__declspec(dllimport) int32_t                     KeSetBasePriorityThread(void* thread, int32_t increment) noexcept;
+__declspec(dllimport) int32_t                     KeQueryPriorityThread(void* thread) noexcept;
+__declspec(dllimport) uint64_t                    KeQueryUnbiasedInterruptTimePrecise(uint64_t* outQpcTimeStamp) noexcept;
+__declspec(dllimport) uint8_t                     KeSetIdealProcessorThread(void* thread, uint8_t processor) noexcept;
+__declspec(dllimport) uint8_t                     KeSetTimerEx(void* timer, int64_t dueTime100ns, int32_t periodMs, void* dpc) noexcept;
+__declspec(dllimport) int32_t                     KeSetEventBoostPriority(micant::abi::MicaKEvent* ev, void** threadOut) noexcept;
+__declspec(dllimport) int32_t                     KeReadStateMutant(const micant::abi::MicaKMutex* mutant) noexcept;
+__declspec(dllimport) int32_t                     KeReleaseMutant(micant::abi::MicaKMutex* mutant, int32_t increment, uint8_t abandoned, uint8_t wait) noexcept;
 
 int32_t DriverEntry(micant::abi::MicaDriverObject* drv, const char* regPath) noexcept;
 
@@ -8502,6 +8512,64 @@ int32_t DiagDeviceControl(micant::abi::MicaDeviceObject* dev, micant::abi::MicaI
 
         irp->ioStatus.status      = 0;
         irp->ioStatus.information = sizeof(micant::abi::MicaM140WdkAuditReply);
+        IoCompleteRequest(irp, 0);
+        return 0;
+    }
+
+    if (irp->currentStack.ioControlCode == micant::abi::MICA_IOCTL_DIAG_M141_SCHEDHP_AUDIT) {
+        if (!irp->currentStack.systemBuffer ||
+            irp->currentStack.outputLength < sizeof(micant::abi::MicaM141WdkAuditReply)) {
+            irp->ioStatus.status = static_cast<int32_t>(0xC0000023u);
+            irp->ioStatus.information = 0;
+            IoCompleteRequest(irp, 0);
+            return irp->ioStatus.status;
+        }
+
+        // Exercise ALL 8 new Milestone 141 Scheduler/Mutant WDK Exports (752 -> 760 WDK, 756 IAT!)
+        int32_t fakeThreadPrio = 8;
+        int32_t prevInc = KeSetBasePriorityThread(&fakeThreadPrio, 4);
+        int32_t curPrio = KeQueryPriorityThread(&fakeThreadPrio);
+        bool prioOk = (prevInc == 0 && curPrio == 12);
+
+        uint64_t qpc1 = 0ULL, qpc2 = 0ULL;
+        uint64_t t1 = KeQueryUnbiasedInterruptTimePrecise(&qpc1);
+        KeStallExecutionProcessor(5u);
+        uint64_t t2 = KeQueryUnbiasedInterruptTimePrecise(&qpc2);
+        bool timeOk = (t1 > 0ULL && t2 >= t1 && qpc2 >= qpc1);
+
+        uint8_t prevIdeal = KeSetIdealProcessorThread(&fakeThreadPrio, 2u);
+        uint64_t fakeTimer[2]{ 0ULL, 0ULL };
+        uint8_t tmIns1 = KeSetTimerEx(fakeTimer, -100000LL, 10, nullptr);
+        uint8_t tmIns2 = KeSetTimerEx(fakeTimer, -100000LL, 10, nullptr);
+        micant::abi::MicaKEvent boostEv{};
+        KeInitializeEvent(&boostEv, 0u, 0u);
+        int32_t evPrev = KeSetEventBoostPriority(&boostEv, nullptr);
+        bool idealTmBoostOk = (prevIdeal < 4u && tmIns1 == 0u && tmIns2 == 1u && evPrev == 0 && boostEv.signalState == 1);
+
+        micant::abi::MicaKMutex mtx{};
+        KeInitializeMutex(&mtx, 0u);
+        int32_t stFree = KeReadStateMutant(&mtx);
+        mtx.signalState = 0; // Mark acquired
+        int32_t stOwned = KeReadStateMutant(&mtx);
+        int32_t relPrev = KeReleaseMutant(&mtx, 1, 0u, 0u);
+        int32_t stAfter = KeReadStateMutant(&mtx);
+        bool mutOk = (stFree == 1 && stOwned == 0 && relPrev == 0 && stAfter == 1);
+
+        auto* out = static_cast<micant::abi::MicaM141WdkAuditReply*>(irp->currentStack.systemBuffer);
+        memset(out, 0, sizeof(*out));
+        out->magic             = micant::abi::MICA_M141_SCHEDHP_MAGIC;
+        out->version           = micant::abi::MICA_M141_SCHEDHP_VERSION;
+        out->setQueryPrioOk    = prioOk ? 1u : 0u;
+        out->unbiasedTimeOk    = timeOk ? 1u : 0u;
+        out->idealTimerBoostOk = idealTmBoostOk ? 1u : 0u;
+        out->mutantStateRelOk  = mutOk ? 1u : 0u;
+        out->wdkCallCount      = 8u;
+        out->wdkExportCount    = 760u;
+        out->lastUnbiased100ns = t2;
+        out->totalSchedMcsAcqs = 1ULL;
+
+        irp->ioStatus.status      = 0;
+        irp->ioStatus.information = sizeof(micant::abi::MicaM141WdkAuditReply);
         IoCompleteRequest(irp, 0);
         return 0;
     }
